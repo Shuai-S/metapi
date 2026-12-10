@@ -32,6 +32,14 @@ describe('account tokens sync routes with site status', () => {
   let schema: DbModule['schema'];
   let maskToken: AccountTokenServiceModule['maskToken'];
   let ensureDefaultTokenForAccount: AccountTokenServiceModule['ensureDefaultTokenForAccount'];
+  let resetGroupRefreshState: () => void;
+  let waitForGroupRefresh: () => Promise<void>;
+  let executeScheduledGroupRefresh: () => Promise<{
+    scanned: number;
+    refreshed: number;
+    failed: number;
+    skipped: number;
+  }>;
   let seedId = 0;
 
   const nextSeed = () => {
@@ -66,9 +74,14 @@ describe('account tokens sync routes with site status', () => {
 
     ({ db, schema } = await migrateTestDb());
     const accountTokenServiceModule = await import('../../services/accountTokenService.js');
+    const accountTokenGroupServiceModule = await import('../../services/accountTokenGroupService.js');
+    const accountTokenGroupSchedulerModule = await import('../../services/accountTokenGroupRefreshScheduler.js');
     const routesModule = await import('./accountTokens.js');
     maskToken = accountTokenServiceModule.maskToken;
     ensureDefaultTokenForAccount = accountTokenServiceModule.ensureDefaultTokenForAccount;
+    resetGroupRefreshState = accountTokenGroupServiceModule.resetAccountTokenGroupRefreshStateForTests;
+    waitForGroupRefresh = accountTokenGroupServiceModule.waitForAccountTokenGroupRefresh;
+    executeScheduledGroupRefresh = accountTokenGroupSchedulerModule.executeAccountTokenGroupScheduledRefresh;
 
     app = await createRouteApp(routesModule.accountTokensRoutes);
   });
@@ -80,6 +93,7 @@ describe('account tokens sync routes with site status', () => {
     getUserGroupsMock.mockReset();
     getUserGroupDetailsMock.mockReset();
     deleteApiTokenMock.mockReset();
+    resetGroupRefreshState();
     seedId = 0;
 
     await db.delete(schema.accountTokens).run();
@@ -1031,6 +1045,147 @@ describe('account tokens sync routes with site status', () => {
         ],
       },
     });
+  });
+
+  it('serves persisted group snapshots without hitting upstream', async () => {
+    const { account } = await seedAccount({ siteStatus: 'active' });
+    await db.update(schema.accounts).set({
+      extraConfig: mergeAccountExtraConfig(null, {
+        accountTokenGroups: {
+          groups: [
+            { value: 'default', name: 'default', rateMultiplier: 1 },
+            { value: 'vip', name: 'VIP', rateMultiplier: 2 },
+          ],
+          updatedAt: Date.now(),
+        },
+      }),
+    }).where(eq(schema.accounts.id, account.id)).run();
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/account-tokens/groups',
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json();
+    expect(body).toMatchObject({
+      success: true,
+      refreshing: false,
+      eligibleAccountIds: [account.id],
+      snapshots: [
+        {
+          accountId: account.id,
+          groups: [
+            { value: 'default', name: 'default', rateMultiplier: 1 },
+            { value: 'vip', name: 'VIP', rateMultiplier: 2 },
+          ],
+        },
+      ],
+    });
+    expect(body.snapshots[0].updatedAt).toBeGreaterThan(0);
+    expect(getUserGroupDetailsMock).not.toHaveBeenCalled();
+    expect(getUserGroupsMock).not.toHaveBeenCalled();
+  });
+
+  it('refreshes group snapshots on demand and persists them', async () => {
+    const { account } = await seedAccount({ siteStatus: 'active' });
+    await seedAccount({ siteStatus: 'active', accessToken: '' });
+    getUserGroupDetailsMock.mockResolvedValue([
+      { value: 'default', name: 'default', rateMultiplier: 1 },
+      { value: 'vip', name: 'VIP', rateMultiplier: 2 },
+    ]);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/account-tokens/groups/refresh',
+      payload: { wait: true },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      success: true,
+      queued: false,
+      refreshed: 1,
+      failed: 0,
+      failures: [],
+      snapshots: [
+        {
+          accountId: account.id,
+          groups: [
+            { value: 'default', name: 'default', rateMultiplier: 1 },
+            { value: 'vip', name: 'VIP', rateMultiplier: 2 },
+          ],
+        },
+      ],
+    });
+    expect(getUserGroupDetailsMock).toHaveBeenCalledTimes(1);
+
+    const updatedAccount = await db.select()
+      .from(schema.accounts)
+      .where(eq(schema.accounts.id, account.id))
+      .get();
+    expect(JSON.parse(updatedAccount?.extraConfig || '{}')).toMatchObject({
+      accountTokenGroups: {
+        groups: [
+          { value: 'default', name: 'default', rateMultiplier: 1 },
+          { value: 'vip', name: 'VIP', rateMultiplier: 2 },
+        ],
+      },
+    });
+  });
+
+  it('queues a group snapshot refresh and returns 202 immediately', async () => {
+    const { account } = await seedAccount({ siteStatus: 'active' });
+    getUserGroupDetailsMock.mockResolvedValue([{ value: 'default', name: 'default' }]);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/account-tokens/groups/refresh',
+      payload: {},
+    });
+
+    expect(response.statusCode).toBe(202);
+    expect(response.json()).toMatchObject({
+      success: true,
+      queued: true,
+      refreshing: true,
+    });
+
+    await waitForGroupRefresh();
+    const updatedAccount = await db.select()
+      .from(schema.accounts)
+      .where(eq(schema.accounts.id, account.id))
+      .get();
+    expect(JSON.parse(updatedAccount?.extraConfig || '{}')).toMatchObject({
+      accountTokenGroups: { groups: [{ value: 'default', name: 'default' }] },
+    });
+  });
+
+  it('skips accounts that recently failed when the scheduler runs again', async () => {
+    const { account } = await seedAccount({ siteStatus: 'active' });
+    getUserGroupDetailsMock.mockRejectedValue(new Error('上游 502'));
+
+    const firstPass = await executeScheduledGroupRefresh();
+    expect(firstPass).toMatchObject({ scanned: 1, refreshed: 0, failed: 1, skipped: 0 });
+    expect(getUserGroupDetailsMock).toHaveBeenCalledTimes(1);
+
+    const secondPass = await executeScheduledGroupRefresh();
+    expect(secondPass).toMatchObject({ scanned: 1, refreshed: 0, failed: 0, skipped: 1 });
+    expect(getUserGroupDetailsMock).toHaveBeenCalledTimes(1);
+
+    const snapshotResponse = await app.inject({
+      method: 'GET',
+      url: '/api/account-tokens/groups',
+    });
+    expect(snapshotResponse.statusCode).toBe(200);
+    expect(snapshotResponse.json()).toMatchObject({
+      success: true,
+      refreshing: false,
+      lastRefreshAt: expect.any(Number),
+      staleAccountIds: [],
+      failures: [{ accountId: account.id, message: '上游 502' }],
+    });
+    expect(getUserGroupDetailsMock).toHaveBeenCalledTimes(1);
   });
 
   it('deletes upstream token before removing local token', async () => {

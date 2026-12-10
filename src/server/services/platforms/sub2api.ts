@@ -359,10 +359,20 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       item.rate,
     );
 
+    const description = (() => {
+      for (const candidate of [item.description, item.desc, item.remark, item.note]) {
+        if (typeof candidate !== 'string') continue;
+        const normalized = candidate.trim();
+        if (normalized) return normalized;
+      }
+      return undefined;
+    })();
+
     return {
       value: valueCandidate,
       ...(id ? { id } : {}),
       name: name || valueCandidate,
+      ...(description ? { description } : {}),
       ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
     };
   }
@@ -372,9 +382,11 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       const value = String(group.value || '').trim();
       if (!value) continue;
       const name = String(group.name || value).trim() || value;
+      const description = typeof group.description === 'string' ? group.description.trim() : '';
       const normalized: ApiTokenGroupInfo = {
         value,
         name,
+        ...(description ? { description } : {}),
         ...(group.id ? { id: String(group.id).trim() } : {}),
         ...(typeof group.rateMultiplier === 'number' && Number.isFinite(group.rateMultiplier)
           ? { rateMultiplier: group.rateMultiplier }
@@ -391,6 +403,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
         name: existing.name === existing.value && normalized.name !== normalized.value
           ? normalized.name
           : existing.name,
+        description: existing.description || normalized.description,
         rateMultiplier: existing.rateMultiplier ?? normalized.rateMultiplier,
       });
     }

@@ -264,7 +264,7 @@ describe('accountExtraConfig', () => {
   it('parses stored account token group metadata from generic extra config', () => {
     const extraConfig = mergeAccountExtraConfig(null, {
       accountTokenGroups: buildStoredAccountTokenGroups([
-        { value: 'vip', name: 'VIP', rateMultiplier: 2 },
+        { value: 'vip', name: 'VIP', description: 'VIP 专用分组', rateMultiplier: 2 },
         { value: 'default', name: 'default', rateMultiplier: 1 },
       ], 1760000000000),
     });
@@ -272,13 +272,14 @@ describe('accountExtraConfig', () => {
     expect(getAccountTokenGroupsFromExtraConfig(extraConfig)).toEqual({
       updatedAt: 1760000000000,
       groups: [
-        { value: 'vip', name: 'VIP', rateMultiplier: 2 },
+        { value: 'vip', name: 'VIP', description: 'VIP 专用分组', rateMultiplier: 2 },
         { value: 'default', name: 'default', rateMultiplier: 1 },
       ],
     });
     expect(resolveAccountTokenGroupInfo(extraConfig, 'VIP')).toEqual({
       value: 'vip',
       name: 'VIP',
+      description: 'VIP 专用分组',
       rateMultiplier: 2,
     });
   });

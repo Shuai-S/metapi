@@ -26,16 +26,19 @@ import {
 } from '../../services/accountTokenService.js';
 import { getAdapter } from '../../services/platforms/index.js';
 import {
-  buildStoredAccountTokenGroups,
   getProxyUrlFromExtraConfig,
-  mergeAccountExtraConfig,
   resolvePlatformUserId,
   isApiKeyConnection,
 } from '../../services/accountExtraConfig.js';
 import { startBackgroundTask } from '../../services/backgroundTaskService.js';
 import { withAccountProxyOverride } from '../../services/siteProxy.js';
 import { type ModelRefreshResult } from '../../services/modelService.js';
-import { type ApiTokenGroupInfo } from '../../services/platforms/base.js';
+import {
+  AccountTokenGroupError,
+  getAccountTokenGroupSnapshotView,
+  refreshAccountTokenGroupSnapshotById,
+  startAccountTokenGroupRefresh,
+} from '../../services/accountTokenGroupService.js';
 import {
   type CoverageBatchRebuildResult,
   convergeAccountMutation,
@@ -178,39 +181,6 @@ function parseExpiredTime(value: unknown): number | undefined {
   return seconds > 0 ? seconds : undefined;
 }
 
-function normalizeGroupDetails(groups: ApiTokenGroupInfo[]): ApiTokenGroupInfo[] {
-  const byValue = new Map<string, ApiTokenGroupInfo>();
-  for (const group of groups) {
-    const value = String(group.value || '').trim();
-    if (!value) continue;
-    const name = String(group.name || value).trim() || value;
-    const rateMultiplier = group.rateMultiplier;
-    const normalized: ApiTokenGroupInfo = {
-      value,
-      name,
-      ...(group.id ? { id: String(group.id).trim() } : {}),
-      ...(typeof rateMultiplier === 'number' && Number.isFinite(rateMultiplier)
-        ? { rateMultiplier }
-        : {}),
-    };
-    const existing = byValue.get(value);
-    byValue.set(value, existing
-      ? {
-          ...existing,
-          id: existing.id || normalized.id,
-          name: existing.name === existing.value && normalized.name !== normalized.value
-            ? normalized.name
-            : existing.name,
-          rateMultiplier: existing.rateMultiplier ?? normalized.rateMultiplier,
-        }
-      : normalized);
-  }
-  return Array.from(byValue.values());
-}
-
-function groupDetailsFromGroupValues(groups: string[]): ApiTokenGroupInfo[] {
-  return groups.map((group) => ({ value: group, name: group }));
-}
 async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?: { modelAllowlist: string | null; enabled: boolean }): Promise<SyncExecutionResult> {
   const accountId = row.accounts.id;
   const base = {
@@ -1013,76 +983,69 @@ export async function accountTokensRoutes(app: FastifyInstance) {
     };
   });
 
+  app.get('/api/account-tokens/groups', async (_request, reply) => {
+    const view = await getAccountTokenGroupSnapshotView();
+    reply.header('Cache-Control', 'no-store');
+    return {
+      success: true,
+      generatedAt: new Date().toISOString(),
+      ttlMs: view.ttlMs,
+      refreshing: view.refreshing,
+      lastRefreshAt: view.lastRefreshAt,
+      snapshots: view.snapshots,
+      failures: view.failures,
+      staleAccountIds: view.staleAccountIds,
+      eligibleAccountIds: view.eligibleAccountIds,
+    };
+  });
+
+  app.post<{ Body: unknown }>('/api/account-tokens/groups/refresh', async (request, reply) => {
+    const payload = (request.body && typeof request.body === 'object' && !Array.isArray(request.body))
+      ? request.body as Record<string, unknown>
+      : {};
+    const accountIds = parseBatchIds(payload.accountIds);
+    const target = accountIds.length > 0 ? { accountIds } : {};
+
+    if (parseOptionalBoolean(payload.wait) !== true) {
+      startAccountTokenGroupRefresh(target).catch(() => undefined);
+      return reply.code(202).send({
+        success: true,
+        queued: true,
+        refreshing: true,
+        message: '已开始刷新上游分组快照',
+      });
+    }
+
+    const result = await startAccountTokenGroupRefresh(target);
+    const view = await getAccountTokenGroupSnapshotView();
+    return {
+      success: true,
+      queued: false,
+      refreshing: view.refreshing,
+      refreshed: result.refreshedAccountIds.length,
+      failed: result.failures.length,
+      failures: result.failures,
+      lastRefreshAt: view.lastRefreshAt,
+      snapshots: view.snapshots,
+    };
+  });
+
   app.get<{ Params: { accountId: string } }>('/api/account-tokens/groups/:accountId', async (request, reply) => {
     const accountId = Number.parseInt(request.params.accountId, 10);
     if (Number.isNaN(accountId)) {
       return reply.code(400).send({ success: false, message: '账号 ID 无效' });
     }
 
-    const row = await db.select()
-      .from(schema.accounts)
-      .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-      .where(eq(schema.accounts.id, accountId))
-      .get();
-    if (!row) {
-      return reply.code(404).send({ success: false, message: '账号不存在' });
-    }
-
-    if (isApiKeyConnection(row.accounts)) {
-      return reply.code(400).send({ success: false, message: 'API Key 连接不支持拉取账号令牌分组' });
-    }
-
-    const account = row.accounts;
-    const site = row.sites;
-    const adapter = getAdapter(site.platform);
-    if (!adapter) {
-      return reply.code(400).send({ success: false, message: `不支持的平台: ${site.platform}` });
-    }
-    if (!account.accessToken?.trim()) {
-      return reply.code(400).send({ success: false, message: '账号缺少访问令牌，无法拉取分组' });
-    }
-
     try {
-      const platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
-      const groupDetails = await withAccountProxyOverride(
-        getProxyUrlFromExtraConfig(account.extraConfig),
-        async () => {
-          if (typeof adapter.getUserGroupDetails === 'function') {
-            return adapter.getUserGroupDetails(site.url, account.accessToken, platformUserId);
-          }
-          const groups = await adapter.getUserGroups(site.url, account.accessToken, platformUserId);
-          return groupDetailsFromGroupValues(
-            Array.from(new Set((groups || []).map((item) => String(item || '').trim()).filter(Boolean))),
-          );
-        },
-      );
-      const normalizedDetails = normalizeGroupDetails(
-        (groupDetails || []).length > 0
-          ? groupDetails
-          : [{ value: 'default', name: 'default' }],
-      );
-      const groupOptions = normalizedDetails.length > 0
-        ? normalizedDetails
-        : [{ value: 'default', name: 'default' }];
-      const stored = buildStoredAccountTokenGroups(groupOptions);
-      if (stored) {
-        await db.update(schema.accounts)
-          .set({
-            extraConfig: mergeAccountExtraConfig(account.extraConfig, {
-              accountTokenGroups: stored,
-            }),
-            updatedAt: new Date().toISOString(),
-          })
-          .where(eq(schema.accounts.id, account.id))
-          .run();
-      }
+      const groupOptions = await refreshAccountTokenGroupSnapshotById(accountId);
       return {
         success: true,
         groups: groupOptions.map((group) => group.value),
         groupOptions,
       };
     } catch (error: any) {
-      return reply.code(502).send({
+      const statusCode = error instanceof AccountTokenGroupError ? error.statusCode : 502;
+      return reply.code(statusCode).send({
         success: false,
         message: error?.message || '拉取分组失败',
       });

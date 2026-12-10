@@ -868,7 +868,7 @@ describe('Sub2ApiAdapter', () => {
           code: 0,
           message: 'success',
           data: [
-            { id: 5, name: 'basic' },
+            { id: 5, name: 'basic', description: '基础分组' },
             { id: 6, name: 'pro' },
           ],
         }));
@@ -881,7 +881,7 @@ describe('Sub2ApiAdapter', () => {
     expect(groups).toEqual(['5', '6']);
     const groupDetails = await adapter.getUserGroupDetails(baseUrl, 'jwt-token');
     expect(groupDetails).toEqual([
-      { value: '5', id: '5', name: 'basic' },
+      { value: '5', id: '5', name: 'basic', description: '基础分组' },
       { value: '6', id: '6', name: 'pro' },
     ]);
   });

@@ -593,7 +593,7 @@ describe('NewApiAdapter', () => {
             success: true,
             data: {
               default: 1,
-              vip: { name: 'VIP', ratio: 2 },
+              vip: { name: 'VIP', ratio: 2, desc: 'VIP 专用分组' },
             },
           }));
           return;
@@ -951,6 +951,15 @@ describe('NewApiAdapter', () => {
         tokenGroupName: 'VIP',
         tokenGroupRateMultiplier: 2,
       },
+    ]);
+  });
+
+  it('keeps group description from the group map', async () => {
+    const adapter = new NewApiAdapter();
+    const groups = await adapter.getUserGroupDetails(baseUrl, GROUP_METADATA_TOKEN);
+
+    expect(groups).toEqual([
+      { value: 'vip', name: 'VIP', description: 'VIP 专用分组', rateMultiplier: 2 },
     ]);
   });
 

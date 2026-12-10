@@ -58,6 +58,10 @@ import {
   startSub2ApiManagedRefreshScheduler,
   stopSub2ApiManagedRefreshScheduler,
 } from './services/sub2apiRefreshScheduler.js';
+import {
+  startAccountTokenGroupRefreshScheduler,
+  stopAccountTokenGroupRefreshScheduler,
+} from './services/accountTokenGroupRefreshScheduler.js';
 import { startUpdateCenterPolling, stopUpdateCenterPolling } from './services/updateCenterPollingService.js';
 import {
   startAdminSnapshotWarmScheduler,
@@ -279,6 +283,7 @@ startSiteAnnouncementPolling();
 startModelAvailabilityProbeScheduler();
 startChannelRecoveryProbeScheduler();
 startSub2ApiManagedRefreshScheduler();
+startAccountTokenGroupRefreshScheduler();
 startUpdateCenterPolling();
 startUsageAggregationProjectorScheduler();
 startAdminSnapshotWarmScheduler();
@@ -299,6 +304,7 @@ app.addHook('onClose', async () => {
   await stopUsageAggregationProjectorScheduler();
   await stopAdminSnapshotWarmScheduler();
   await stopSub2ApiManagedRefreshScheduler();
+  await stopAccountTokenGroupRefreshScheduler();
   await stopOAuthLoopbackCallbackServers();
 });
 
