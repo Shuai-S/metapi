@@ -151,11 +151,16 @@ async function executePasswordRelogin(input: {
     };
   }
 
-  const username = String(loginResult.username || input.username).trim() || input.username;
+  // Keep the credential and the display name apart: the identifier we sent to
+  // the login endpoint (an email for Sub2API) must survive as the stored
+  // re-login credential, while `username` from the payload is only the
+  // site-side display name shown in the UI.
+  const loginIdentifier = String(loginResult.loginIdentifier || input.username).trim() || input.username;
+  const loginDisplayName = String(loginResult.username || '').trim() || loginIdentifier;
   const platformUserId = (
     loginResult.platformUserId
-    || resolvePlatformUserId(account.extraConfig, username)
-    || guessPlatformUserIdFromUsername(username)
+    || resolvePlatformUserId(account.extraConfig, loginDisplayName)
+    || guessPlatformUserIdFromUsername(loginDisplayName)
   );
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
   let directApiToken: string | null = null;
@@ -185,7 +190,7 @@ async function executePasswordRelogin(input: {
   const extraConfigPatch: Record<string, unknown> = {
     credentialMode: 'session',
     autoRelogin: {
-      username,
+      username: loginIdentifier,
       passwordCipher: input.passwordCipher || encryptAccountPassword(input.password),
       updatedAt: new Date().toISOString(),
     },
@@ -208,7 +213,7 @@ async function executePasswordRelogin(input: {
   await db.update(schema.accounts)
     .set({
       accessToken,
-      username,
+      username: loginDisplayName,
       ...(preferredApiToken ? { apiToken: preferredApiToken } : {}),
       status: account.status === 'disabled' ? 'disabled' : 'active',
       extraConfig,
@@ -251,7 +256,7 @@ async function executePasswordRelogin(input: {
   return {
     success: true,
     accountId: account.id,
-    username,
+    username: loginDisplayName,
     accessToken,
     preferredApiToken,
     apiTokens,

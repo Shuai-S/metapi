@@ -612,6 +612,7 @@ describe('Sub2ApiAdapter', () => {
     expect(result.accessToken).toBe('jwt-token');
     expect(result.refreshToken).toBe('rt-1');
     expect(result.username).toBe('alice');
+    expect(result.loginIdentifier).toBe('alice@example.com');
     expect(result.platformUserId).toBe(42);
     expect(result.tokenExpiresAt).toBeGreaterThan(Date.now());
   });
@@ -647,6 +648,7 @@ describe('Sub2ApiAdapter', () => {
     expect(result.success).toBe(true);
     expect(result.platformUserId).toBe(7);
     expect(result.username).toBe('bob');
+    expect(result.loginIdentifier).toBe('bob@example.com');
   });
 
   it('reports invalid credentials from the login endpoint', async () => {

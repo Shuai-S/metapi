@@ -53,7 +53,19 @@ export function emptyBalance(): BalanceInfo {
 export interface LoginResult {
   success: boolean;
   accessToken?: string;
+  /**
+   * Site-side display name (what the site calls the user). Sub2API returns
+   * values such as "海绵宝宝"; that is not a credential and must never be
+   * sent back to the login endpoint. Persist it as the account display name.
+   */
   username?: string;
+  /**
+   * Identifier the adapter actually authenticated with: the email for
+   * Sub2API, the username for New API compatible sites. Callers persist this
+   * as the automatic re-login credential so the next attempt sends the same
+   * value the site accepted, even when `username` is a display name.
+   */
+  loginIdentifier?: string;
   tokenExpiresAt?: number;
   message?: string;
   /**
@@ -258,6 +270,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
           success: true,
           accessToken: typeof res.data === 'string' ? res.data : res.data.token || res.data.access_token,
           username,
+          loginIdentifier: username,
           platformUserId: this.extractLoginUserId(res),
         };
       }

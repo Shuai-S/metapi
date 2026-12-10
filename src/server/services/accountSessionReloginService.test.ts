@@ -212,6 +212,59 @@ describe('account session password relogin service', () => {
     });
   });
 
+  it('keeps the login identifier as the relogin credential and the display name on the account', async () => {
+    const account = {
+      id: 12,
+      siteId: 6,
+      username: '1397762773@qq.com',
+      accessToken: 'expired-token',
+      apiToken: null,
+      status: 'expired',
+      extraConfig: JSON.stringify({
+        credentialMode: 'session',
+        autoRelogin: {
+          username: '1397762773@qq.com',
+          passwordCipher: 'stored-cipher',
+        },
+      }),
+    };
+    const site = {
+      id: 6,
+      name: 'Display Name Site',
+      url: 'https://display.example.com',
+      platform: 'sub2api',
+      status: 'active',
+    };
+    selectGetMock
+      .mockReturnValueOnce({ accounts: account, sites: site })
+      .mockImplementation(() => account);
+    updateSetMock.mockImplementation((updates) => Object.assign(account, updates));
+    decryptPasswordMock.mockReturnValue('current-password');
+    adapterMock.login.mockResolvedValue({
+      success: true,
+      accessToken: 'fresh-access-token',
+      username: '海绵宝宝',
+      loginIdentifier: '1397762773@qq.com',
+    });
+    adapterMock.getApiToken.mockResolvedValue(null);
+    adapterMock.getApiTokens.mockResolvedValue([]);
+
+    const service = await import('./accountSessionReloginService.js');
+    const result = await service.autoReloginAccountWithStoredPasswordSingleflight(12);
+
+    expect(result.success).toBe(true);
+    expect(adapterMock.login).toHaveBeenCalledWith(
+      site.url,
+      '1397762773@qq.com',
+      'current-password',
+    );
+    const persisted = updateSetMock.mock.calls.find((call) => call[0]?.accessToken)?.[0];
+    const extra = JSON.parse(String(persisted?.extraConfig || '{}'));
+    expect(persisted).toMatchObject({ username: '海绵宝宝' });
+    expect(extra.autoRelogin).toMatchObject({ username: '1397762773@qq.com' });
+    expect(result).toMatchObject({ username: '海绵宝宝' });
+  });
+
   it('reports that a password is required when no stored credential exists', async () => {
     selectGetMock.mockReturnValueOnce({
       accounts: {

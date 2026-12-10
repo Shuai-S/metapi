@@ -50,6 +50,29 @@ describe('account login persistence', () => {
     expect(JSON.parse(saved.extraConfig).sub2apiAuth).toBeUndefined();
   });
 
+  it('stores the display name on the account and the identifier as the relogin credential', async () => {
+    const { site } = await fixture();
+    login.mockResolvedValue({
+      success: true,
+      accessToken: 'new-session',
+      username: '海绵宝宝',
+      loginIdentifier: 'login@example.test',
+    });
+
+    const result = await workflow.loginAndPersistAccount({
+      siteId: site.id,
+      username: 'login@example.test',
+      password: 'fixture-password',
+    });
+
+    expect(result).toMatchObject({ success: true, account: { username: '海绵宝宝' } });
+    const saved = await database.db.select().from(database.schema.accounts).all();
+    const created = saved.find((row) => row.username === '海绵宝宝');
+    expect(created).toBeTruthy();
+    expect(JSON.parse(String(created?.extraConfig || '{}')).autoRelogin.username)
+      .toBe('login@example.test');
+  });
+
   it('重绑期间账号身份已替换时保留新凭据并返回登录冲突', async () => {
     const { account, input } = await fixture();
     const { db, schema } = database;

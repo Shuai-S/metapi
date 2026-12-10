@@ -918,6 +918,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       refreshToken: session.refreshToken,
       ...(session.tokenExpiresAt ? { tokenExpiresAt: session.tokenExpiresAt } : {}),
       username: displayName || identifier,
+      loginIdentifier: identifier,
       ...(platformUserId ? { platformUserId } : {}),
     };
   }

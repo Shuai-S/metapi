@@ -1,5 +1,5 @@
 import { getNextAccountSortOrder } from './accountSortOrder.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import type { AccountLoginPayload } from '../contracts/accountsRoutePayloads.js';
@@ -81,6 +81,14 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     };
   }
 
+  // `username` in the login payload is the site-side display name (Sub2API
+  // answers with values like "海绵宝宝"), while the value to persist as the
+  // re-login credential is the identifier that authenticated. Keep the two
+  // apart so the next automatic login does not send a display name as email.
+  const loginIdentifier = String(loginResult.loginIdentifier || username).trim() || username;
+  const displayName = String(loginResult.username || '').trim() || loginIdentifier;
+  const lookupUsernames = Array.from(new Set([username, displayName].filter(Boolean)));
+
   // The id reported by the site itself is authoritative; guessing from the
   // username only works when it ends with the id (e.g. `linuxdo_80305`)
   // and silently fails for addresses like `alice@example.com`.
@@ -128,7 +136,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     .where(
       and(
         eq(schema.accounts.siteId, siteId),
-        eq(schema.accounts.username, username),
+        inArray(schema.accounts.username, lookupUsernames),
       ),
     )
     .get();
@@ -154,7 +162,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
     ...(input.note !== undefined ? { note: input.note } : {}),
     autoRelogin: {
-      username,
+      username: loginIdentifier,
       passwordCipher: encryptAccountPassword(password),
       updatedAt: new Date().toISOString(),
     },
@@ -197,6 +205,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
         verifiedPlatformUserId: guessedPlatformUserId,
         refreshModels: false,
         updates: {
+          username: displayName,
           accessToken,
           ...(preferredApiToken ? { apiToken: preferredApiToken } : {}),
           status: existing.status === 'disabled' ? 'disabled' : 'active',
@@ -222,7 +231,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
       values: {
         siteId,
         status: input.status ?? "active",
-        username,
+        username: displayName,
         accessToken,
         apiToken: preferredApiToken || undefined,
         checkinEnabled: input.checkinEnabled ?? true,

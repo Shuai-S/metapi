@@ -15,6 +15,7 @@ import {
 } from "../../services/accountMutationWorkflow.js";
 import {
   getCredentialModeFromExtraConfig,
+  getAutoReloginConfig,
   getSub2ApiAuthFromExtraConfig,
   guessPlatformUserIdFromUsername,
   mergeAccountExtraConfig,
@@ -951,11 +952,18 @@ export async function accountsRoutes(app: FastifyInstance) {
       const requestedPassword =
         typeof body.password === "string" ? body.password.trim() : "";
       if (requestedPassword) {
-        const nextUsername =
-          typeof updates.username === "string"
-            ? updates.username.trim()
-            : String(account.username || "").trim();
-        if (!nextUsername) {
+        const explicitUsername =
+          typeof updates.username === "string" ? updates.username.trim() : "";
+        // The account row stores the display name; the credential for a
+        // password login is the stored identifier (Sub2API needs the email).
+        const storedReloginUsername = String(
+          getAutoReloginConfig(account.extraConfig)?.username || "",
+        ).trim();
+        const credentialUsername =
+          explicitUsername
+          || storedReloginUsername
+          || String(account.username || "").trim();
+        if (!credentialUsername) {
           return reply
             .code(400)
             .send({ message: "Password login requires username." });
@@ -972,7 +980,7 @@ export async function accountsRoutes(app: FastifyInstance) {
 
         const loginResult = await adapter.login(
           site.url,
-          nextUsername,
+          credentialUsername,
           requestedPassword,
         );
         if (!loginResult.success || !loginResult.accessToken) {
@@ -984,8 +992,14 @@ export async function accountsRoutes(app: FastifyInstance) {
           });
         }
 
+        const loginIdentifier =
+          String(loginResult.loginIdentifier || credentialUsername).trim()
+          || credentialUsername;
+        const loginDisplayName =
+          String(loginResult.username || "").trim() || loginIdentifier;
         const guessedPlatformUserId =
-          guessPlatformUserIdFromUsername(nextUsername);
+          loginResult.platformUserId
+          || guessPlatformUserIdFromUsername(loginDisplayName);
         let apiToken: string | null = null;
         let apiTokens: Array<{
           name?: string | null;
@@ -1018,7 +1032,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         const extraConfigPatch: Record<string, unknown> = {
           credentialMode: "session",
           autoRelogin: {
-            username: nextUsername,
+            username: loginIdentifier,
             passwordCipher: encryptAccountPassword(requestedPassword),
             updatedAt: new Date().toISOString(),
           },
@@ -1052,6 +1066,9 @@ export async function accountsRoutes(app: FastifyInstance) {
         }
 
         updates.accessToken = loginResult.accessToken;
+        if (!explicitUsername) {
+          updates.username = loginDisplayName;
+        }
         const hasExplicitApiTokenUpdate = Object.prototype.hasOwnProperty.call(
           updates,
           "apiToken",
