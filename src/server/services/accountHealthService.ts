@@ -174,6 +174,56 @@ function applyRuntimeHealthToExtraConfig(extraConfig: string | null | undefined,
   });
 }
 
+const AUTHORITATIVE_HEALTH_SOURCES = new Set(['manual', 'system']);
+const CREDENTIAL_HEALTH_SOURCES = new Set(['auth', 'password-relogin']);
+const BALANCE_HEALTH_SOURCES = new Set(['balance']);
+const MODEL_HEALTH_SOURCES = new Set(['model-discovery', 'post-refresh-probe', 'manual-probe']);
+
+function healthSourceKey(health: RuntimeHealthInfo): string {
+  return health.source.trim().toLowerCase() || 'unknown';
+}
+
+/**
+ * Runtime health is written by several independent probes. A successful probe
+ * may only clear failures it actually re-tested: a balance refresh proves the
+ * credential, not that model discovery works, and model discovery does not
+ * prove the balance is sufficient. Keep unrelated failures sticky until their
+ * own source reports success (or an operator/system event overrides them).
+ */
+export function shouldReplaceRuntimeHealth(
+  existing: RuntimeHealthInfo | null,
+  incoming: RuntimeHealthInfo,
+): boolean {
+  if (!existing) return true;
+  if (incoming.state === 'disabled') return true;
+  // A previously disabled account/site became active again: let the newest
+  // observation replace the synthesized disabled state.
+  if (existing.state === 'disabled') return true;
+  if (incoming.state === 'unhealthy') return true;
+
+  const incomingSource = healthSourceKey(incoming);
+  if (AUTHORITATIVE_HEALTH_SOURCES.has(incomingSource)) return true;
+  if (incoming.state === 'unknown') return existing.state === 'unknown';
+  if (existing.state !== 'unhealthy') return true;
+
+  const existingSource = healthSourceKey(existing);
+  if (AUTHORITATIVE_HEALTH_SOURCES.has(existingSource)) return false;
+  if (existingSource === incomingSource) return true;
+  if (BALANCE_HEALTH_SOURCES.has(incomingSource)
+    && (BALANCE_HEALTH_SOURCES.has(existingSource) || CREDENTIAL_HEALTH_SOURCES.has(existingSource))) {
+    return true;
+  }
+  if (CREDENTIAL_HEALTH_SOURCES.has(incomingSource) && CREDENTIAL_HEALTH_SOURCES.has(existingSource)) {
+    return true;
+  }
+  if (MODEL_HEALTH_SOURCES.has(incomingSource)
+    && (MODEL_HEALTH_SOURCES.has(existingSource) || CREDENTIAL_HEALTH_SOURCES.has(existingSource))) {
+    return true;
+  }
+  // Health recorded before the source was known must not pin a failure forever.
+  return existingSource === 'none' || existingSource === 'unknown';
+}
+
 export async function setAccountRuntimeHealth(
   accountId: number,
   input: {
@@ -190,6 +240,8 @@ export async function setAccountRuntimeHealth(
     if (input.expectedIdentityRevision !== undefined && input.expectedIdentityRevision !== account.identityRevision) return null;
 
     const health = buildRuntimeHealthPatch(input);
+    const existingHealth = extractRuntimeHealth(account.extraConfig);
+    if (!shouldReplaceRuntimeHealth(existingHealth, health)) return existingHealth;
     const nextExtraConfig = applyRuntimeHealthToExtraConfig(account.extraConfig, health);
 
     const saved = await db.update(schema.accounts)

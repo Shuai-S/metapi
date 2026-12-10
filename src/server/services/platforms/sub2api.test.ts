@@ -466,6 +466,22 @@ describe('Sub2ApiAdapter', () => {
     ]);
   });
 
+  it('reports upstream model endpoint failures through discovery diagnostics', async () => {
+    await startServer((req, res) => {
+      if (req.url?.includes('models')) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 'INSUFFICIENT_BALANCE', message: '余额不足' }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const diagnostics = { failures: [] as string[], successfulResponse: false };
+    expect(await adapter.getModels(baseUrl, 'test-session', undefined, undefined, diagnostics)).toEqual([]);
+    expect(diagnostics.successfulResponse).toBe(false);
+    expect(diagnostics.failures[0]).toBe('HTTP 403 INSUFFICIENT_BALANCE: 余额不足');
+  });
+
   it('discovers an api key for gemini /v1beta/models when session JWT cannot call the endpoint directly', async () => {
     await startServer((req, res) => {
       const auth = req.headers.authorization || '';

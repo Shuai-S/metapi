@@ -1,4 +1,4 @@
-﻿import { isRecord, parseQueryFlag } from "../../shared/values.js";
+import { isRecord, parseQueryFlag } from "../../shared/values.js";
 import { toRoundedMicroNumber } from "../../services/statsShared.js";
 import { FastifyInstance } from "fastify";
 import { readResourceCounts, readDashboardResourceSummary, connectedMarketplaceTokenFilter, connectedMarketplaceAccountFilter } from '../../services/dashboardResourceSummary.js';
@@ -1656,7 +1656,12 @@ export async function statsRoutes(app: FastifyInstance) {
       }
 
       const refresh = await refreshModelsForAccount(accountId);
-      const rebuild = await routeRefreshWorkflow.rebuildRoutesOnly();
+      // Failed/skipped refreshes did not write a new availability snapshot, so
+      // rebuilding here would only amplify the failure (and can wipe every
+      // route for the account). Rebuild only after a successful discovery.
+      const rebuild = refresh.status === 'success'
+        ? await routeRefreshWorkflow.rebuildRoutesOnly()
+        : null;
       return { success: true, refresh, rebuild };
     },
   );

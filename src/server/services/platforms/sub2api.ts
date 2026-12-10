@@ -11,6 +11,7 @@ import {
   BalanceInfo,
   CreateApiTokenOptions,
   LoginResult,
+  type ModelDiscoveryDiagnostics,
   type PlatformDetectionContext,
   SubscriptionPlanSummary,
   SubscriptionSummary,
@@ -90,6 +91,29 @@ function parseSub2ApiVerificationFailure(error: unknown): Sub2ApiFailure {
     ...(reason ? { code: reason } : {}),
     message: message || rawMessage.trim(),
   };
+}
+
+/** Describe one model-endpoint failure for the discovery diagnostics channel. */
+function formatSub2ApiModelFailure(error: unknown): string {
+  const failure = parseSub2ApiVerificationFailure(error);
+  const status = Number.isFinite(failure.status) ? `HTTP ${failure.status}` : '';
+  const code = failure.code?.trim() || '';
+  const message = failure.message?.trim() || '';
+  const head = [status, code].filter(Boolean).join(' ');
+  const detail = message && message !== code ? message : '';
+  const text = head
+    ? (detail ? `${head}: ${detail}` : head)
+    : (detail || '模型接口请求失败');
+  return text.slice(0, 300);
+}
+
+function recordModelDiscoveryFailure(
+  diagnostics: ModelDiscoveryDiagnostics | undefined,
+  error: unknown,
+): void {
+  if (!diagnostics) return;
+  const failure = formatSub2ApiModelFailure(error);
+  if (failure && !diagnostics.failures.includes(failure)) diagnostics.failures.push(failure);
 }
 
 /**
@@ -665,22 +689,33 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return [];
   }
 
-  private async fetchModelsByToken(baseUrl: string, token: string, contextSourceScope?: string): Promise<string[]> {
+  private async fetchModelsByToken(
+    baseUrl: string,
+    token: string,
+    contextSourceScope?: string,
+    diagnostics?: ModelDiscoveryDiagnostics,
+  ): Promise<string[]> {
     const authToken = this.normalizeTokenKeyForCompare(token);
-    if (!authToken) return [];
+    if (!authToken) {
+      recordModelDiscoveryFailure(diagnostics, new Error('缺少可用的 API Token'));
+      return [];
+    }
 
     for (const url of this.resolveModelEndpoints(baseUrl)) {
       try {
         const res = await this.fetchJson<any>(url, {
           headers: { Authorization: `Bearer ${authToken}` },
         });
+        if (diagnostics) diagnostics.successfulResponse = true;
         setModelContextLengths(
           extractContextLengthsFromPayload(res),
           contextSourceScope || buildEndpointModelContextLengthScope(baseUrl),
         );
         const models = this.extractModelIds(res);
         if (models.length > 0) return models;
-      } catch {}
+      } catch (error) {
+        recordModelDiscoveryFailure(diagnostics, error);
+      }
     }
 
     return [];
@@ -1094,9 +1129,10 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     apiToken: string,
     _platformUserId?: number,
     contextSourceScope?: string,
+    diagnostics?: ModelDiscoveryDiagnostics,
   ): Promise<string[]> {
     const normalizedBase = stripTrailingSlashes(baseUrl);
-    const directModels = await this.fetchModelsByToken(normalizedBase, apiToken, contextSourceScope);
+    const directModels = await this.fetchModelsByToken(normalizedBase, apiToken, contextSourceScope, diagnostics);
     if (directModels.length > 0) return directModels;
 
     // Discover a user key without discarding a possible deployment prefix.
@@ -1108,7 +1144,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       const tokenKey = this.normalizeTokenKeyForCompare(discoveredApiToken);
       if (triedTokens.has(tokenKey)) continue;
       triedTokens.add(tokenKey);
-      const models = await this.fetchModelsByToken(normalizedBase, discoveredApiToken, contextSourceScope);
+      const models = await this.fetchModelsByToken(normalizedBase, discoveredApiToken, contextSourceScope, diagnostics);
       if (models.length > 0) return models;
     }
     return [];

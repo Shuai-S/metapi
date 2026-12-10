@@ -177,7 +177,13 @@ export async function refreshAccountIdentityCoverage(accountId: number, expected
   if (account.identityRevision !== expectedRevision) throw new ResourceIdentityError(409, '连接身份已变更，请重新读取');
   const { refreshModelsForAccount } = await import('./modelService.js');
   const { rebuildRoutesOnly } = await import('./routeRefreshWorkflow.js');
-  const result = await refreshModelsForAccount(accountId, { allowInactive: true, expectedIdentityRevision: expectedRevision });
+  const result = await refreshModelsForAccount(accountId, {
+    allowInactive: true,
+    // The old availability belongs to the previous identity and must not be
+    // restored when discovery against the new identity fails.
+    preserveAvailabilityOnFailure: false,
+    expectedIdentityRevision: expectedRevision,
+  });
   if (result.status !== 'success') return { success: false, message: result.errorMessage || '模型发现未完成', result };
   await rebuildRoutesOnly();
   invalidateSiteCaches();

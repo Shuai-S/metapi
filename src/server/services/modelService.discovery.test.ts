@@ -385,7 +385,46 @@ describe('refreshModelsForAccount credential discovery', () => {
       'session-token',
       undefined,
       expect.stringMatching(/^account:\d+:refresh:[^:]+:scan:\d+$/),
+      expect.any(Object),
     );
+  });
+
+  it('classifies upstream balance failures reported through adapter diagnostics', async () => {
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockImplementation(async (
+      _baseUrl: string,
+      _token: string,
+      _platformUserId: number | undefined,
+      _scope: string,
+      diagnostics: { failures: string[] },
+    ) => {
+      diagnostics.failures.push('HTTP 403 INSUFFICIENT_BALANCE: 余额不足');
+      return [];
+    });
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-balance-zero',
+      url: 'https://site-balance-zero.example.com',
+      platform: 'sub2api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'balance-zero-user',
+      accessToken: 'session-token',
+      apiToken: null,
+      status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+
+    const result = await refreshModelsForAccount(account.id);
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      errorCode: 'insufficient_balance',
+      errorMessage: '模型获取失败：上游账号余额不足',
+    });
   });
 
   it('deduplicates discovered model names before writing availability rows', async () => {
@@ -528,7 +567,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     expect(parsed.runtimeHealth?.checkedAt).toMatch(/\d{4}-\d{2}-\d{2}T/);
   });
 
-  it('clears stale context lengths when a refresh discovers no models', async () => {
+  it('clears stale context lengths when a failed refresh discards availability', async () => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockResolvedValue([]);
 
@@ -549,7 +588,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     const contextScope = buildAccountModelContextLengthScope(account.id);
     setModelContextLengths(new Map([['stale-model', 256000]]), contextScope);
 
-    const result = await refreshModelsForAccount(account.id);
+    const result = await refreshModelsForAccount(account.id, { preserveAvailabilityOnFailure: false });
 
     expect(result.status).toBe('failed');
     expect(getModelContextLength('stale-model', contextScope)).toBe(1_000_000);
@@ -804,6 +843,86 @@ describe('refreshModelsForAccount credential discovery', () => {
       status: 'failed',
       modelCount: 0,
       discoveredByCredential: false,
+    });
+
+    const modelRows = await db.select().from(schema.modelAvailability)
+      .where(eq(schema.modelAvailability.accountId, account.id))
+      .all();
+    expect(modelRows).toHaveLength(1);
+    expect(modelRows[0]).toMatchObject({
+      accountId: account.id,
+      modelName: 'gpt-4.1',
+      available: true,
+    });
+
+    const tokenRows = await db.select().from(schema.tokenModelAvailability)
+      .where(eq(schema.tokenModelAvailability.tokenId, token.id))
+      .all();
+    expect(tokenRows).toHaveLength(1);
+    expect(tokenRows[0]).toMatchObject({
+      tokenId: token.id,
+      modelName: 'gpt-4.1',
+      available: true,
+    });
+    expect(getModelContextLength('gpt-4.1', contextScope)).toBe(128000);
+  });
+
+  it('preserves existing availability when a normal refresh fails', async () => {
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockRejectedValue(new Error('upstream unavailable'));
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-normal-refresh-failure',
+      url: 'https://site-normal-refresh-failure.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'normal-refresh-user',
+      accessToken: 'session-token',
+      apiToken: null,
+      status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+
+    const token = await db.insert(schema.accountTokens).values({
+      accountId: account.id,
+      name: 'default',
+      token: 'sk-stored-token',
+      source: 'manual',
+      enabled: true,
+      isDefault: true,
+      valueStatus: 'ready' as any,
+    }).returning().get();
+
+    await db.insert(schema.modelAvailability).values({
+      accountId: account.id,
+      modelName: 'gpt-4.1',
+      available: true,
+      latencyMs: 120,
+      checkedAt: '2026-03-21T11:30:00.000Z',
+    }).run();
+    const contextScope = buildAccountModelContextLengthScope(account.id);
+    setModelContextLengths(new Map([['gpt-4.1', 128000]]), contextScope);
+
+    await db.insert(schema.tokenModelAvailability).values({
+      tokenId: token.id,
+      modelName: 'gpt-4.1',
+      available: true,
+      latencyMs: 90,
+      checkedAt: '2026-03-21T11:30:00.000Z',
+    }).run();
+
+    const result = await refreshModelsForAccount(account.id);
+
+    expect(result).toMatchObject({
+      accountId: account.id,
+      refreshed: true,
+      status: 'failed',
+      modelCount: 0,
+      availabilityRestored: true,
     });
 
     const modelRows = await db.select().from(schema.modelAvailability)
@@ -1538,7 +1657,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       accountId: account.id,
       refreshed: true,
       status: 'failed',
-      errorCode: 'unknown',
+      errorCode: 'upstream_unavailable',
       discoveredByCredential: false,
     });
     expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
@@ -1618,7 +1737,12 @@ describe('refreshModelsForAccount credential discovery', () => {
     const rows = await db.select().from(schema.modelAvailability)
       .where(eq(schema.modelAvailability.accountId, account.id))
       .all();
-    expect(rows).toEqual([]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      accountId: account.id,
+      modelName: 'gpt-5.2-codex',
+      available: true,
+    });
 
     const latest = await db.select().from(schema.accounts)
       .where(eq(schema.accounts.id, account.id))

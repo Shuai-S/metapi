@@ -196,6 +196,17 @@ export type PlatformDetectionContext = {
   siteProxy?: SiteProxyConfigLike | null;
 };
 
+/**
+ * Optional side channel for model discovery. Adapters keep returning a plain
+ * model list, but may describe per-endpoint failures here so callers can show
+ * the real upstream reason instead of a generic "no models" message.
+ */
+export interface ModelDiscoveryDiagnostics {
+  failures: string[];
+  /** True when at least one endpoint answered with an HTTP success. */
+  successfulResponse: boolean;
+}
+
 export interface PlatformAdapter {
   readonly platformName: string;
   readonly supportsCheckinPresets: boolean;
@@ -227,7 +238,7 @@ export interface PlatformAdapter {
   verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult>;
   checkin(baseUrl: string, accessToken: string, platformUserId?: number): Promise<CheckinResult>;
   getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo>;
-  getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
+  getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string, diagnostics?: ModelDiscoveryDiagnostics): Promise<string[]>;
   getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null>;
   getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenInfo[]>;
   getSiteAnnouncements(baseUrl: string, accessToken: string, platformUserId?: number): Promise<SiteAnnouncement[]>;
@@ -245,7 +256,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   abstract detect(url: string, context?: PlatformDetectionContext): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;
   abstract getBalance(baseUrl: string, accessToken: string): Promise<BalanceInfo>;
-  abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
+  abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string, diagnostics?: ModelDiscoveryDiagnostics): Promise<string[]>;
 
   async verifyToken(baseUrl: string, token: string, _platformUserId?: number): Promise<TokenVerifyResult> {
     // 1. Try as session/access token first (for management APIs)

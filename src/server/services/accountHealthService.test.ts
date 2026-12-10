@@ -1,6 +1,6 @@
 import '../test-fixtures/isolatedDb.js';
 import { describe, expect, it } from 'vitest';
-import { buildRuntimeHealthForAccount } from './accountHealthService.js';
+import { buildRuntimeHealthForAccount, shouldReplaceRuntimeHealth } from './accountHealthService.js';
 
 describe('accountHealthService', () => {
   it('marks disabled when site or account is disabled', () => {
@@ -155,6 +155,62 @@ describe('accountHealthService', () => {
     expect(health).toMatchObject({
       state: 'unknown',
       source: 'none',
+    });
+  });
+
+  describe('shouldReplaceRuntimeHealth', () => {
+    const health = (state: 'healthy' | 'unhealthy' | 'degraded' | 'unknown' | 'disabled', source: string) => ({
+      state,
+      source,
+      reason: `${source}:${state}`,
+      checkedAt: '2026-12-11T00:00:00.000Z',
+    });
+
+    it('keeps a model failure when balance refresh succeeds', () => {
+      expect(shouldReplaceRuntimeHealth(
+        health('unhealthy', 'model-discovery'),
+        health('healthy', 'balance'),
+      )).toBe(false);
+    });
+
+    it('lets balance success clear balance and credential failures', () => {
+      expect(shouldReplaceRuntimeHealth(health('unhealthy', 'balance'), health('healthy', 'balance'))).toBe(true);
+      expect(shouldReplaceRuntimeHealth(health('unhealthy', 'auth'), health('healthy', 'balance'))).toBe(true);
+    });
+
+    it('lets model discovery clear model and credential failures but not balance failures', () => {
+      expect(shouldReplaceRuntimeHealth(
+        health('unhealthy', 'post-refresh-probe'),
+        health('healthy', 'model-discovery'),
+      )).toBe(true);
+      expect(shouldReplaceRuntimeHealth(health('unhealthy', 'auth'), health('healthy', 'model-discovery'))).toBe(true);
+      expect(shouldReplaceRuntimeHealth(
+        health('unhealthy', 'balance'),
+        health('healthy', 'model-discovery'),
+      )).toBe(false);
+    });
+
+    it('lets password relogin clear credential failures only', () => {
+      expect(shouldReplaceRuntimeHealth(
+        health('unhealthy', 'auth'),
+        health('healthy', 'password-relogin'),
+      )).toBe(true);
+      expect(shouldReplaceRuntimeHealth(
+        health('unhealthy', 'model-discovery'),
+        health('healthy', 'password-relogin'),
+      )).toBe(false);
+    });
+
+    it('always accepts a new failure and lets manual/system clear any failure', () => {
+      expect(shouldReplaceRuntimeHealth(health('healthy', 'balance'), health('unhealthy', 'model-discovery'))).toBe(true);
+      expect(shouldReplaceRuntimeHealth(health('unhealthy', 'model-discovery'), health('healthy', 'manual'))).toBe(true);
+      expect(shouldReplaceRuntimeHealth(health('unhealthy', 'balance'), health('healthy', 'system'))).toBe(true);
+    });
+
+    it('does not let unknown or disabled suppress newer observations', () => {
+      expect(shouldReplaceRuntimeHealth(health('unhealthy', 'balance'), health('unknown', 'none'))).toBe(false);
+      expect(shouldReplaceRuntimeHealth(health('healthy', 'balance'), health('disabled', 'system'))).toBe(true);
+      expect(shouldReplaceRuntimeHealth(health('disabled', 'system'), health('healthy', 'balance'))).toBe(true);
     });
   });
 });

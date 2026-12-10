@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { db, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
 import { getAdapter } from './platforms/index.js';
+import type { ModelDiscoveryDiagnostics } from './platforms/base.js';
 import {
   ACCOUNT_TOKEN_VALUE_STATUS_READY,
   ensureDefaultTokenForAccount,
@@ -73,7 +74,16 @@ let inFlightRefreshModelsAndRebuildRoutes: Promise<{
   rebuild: Awaited<ReturnType<typeof rebuildTokenRoutesFromAvailability>>;
 }> | null = null;
 
-type ModelRefreshErrorCode = 'timeout' | 'unauthorized' | 'empty_models' | 'unknown';
+type ModelRefreshErrorCode =
+  | 'timeout'
+  | 'unauthorized'
+  | 'empty_models'
+  | 'insufficient_balance'
+  | 'group_unavailable'
+  | 'endpoint_migrated'
+  | 'dns_error'
+  | 'upstream_unavailable'
+  | 'unknown';
 type ModelRefreshSkipCode = 'site_disabled' | 'adapter_or_status';
 
 export type ModelRefreshAccountNotFoundResult = {
@@ -109,6 +119,7 @@ export type ModelRefreshFailureResult = {
   tokenScanned: number;
   discoveredByCredential: boolean;
   discoveredApiToken: boolean;
+  availabilityRestored?: boolean;
 };
 
 export type ModelRefreshSuccessResult = {
@@ -139,6 +150,17 @@ export type ModelRefreshResult =
   | ModelRefreshSkippedResult
   | ModelRefreshFailureResult
   | ModelRefreshSuccessResult;
+
+export type ModelRefreshOptions = {
+  allowInactive?: boolean;
+  /**
+   * Keep the last successful model availability when discovery fails.
+   * Defaults to true so one failed refresh cannot remove every route for the
+   * account. Identity changes must opt out explicitly.
+   */
+  preserveAvailabilityOnFailure?: boolean;
+  expectedIdentityRevision?: number;
+};
 
 type ModelDiscoveryAccountRow = typeof schema.accounts.$inferSelect;
 const REFRESHED_OAUTH_ACCOUNT = Symbol('refreshedOauthAccount');
@@ -190,11 +212,42 @@ function looksLikeShieldChallenge(message: string): boolean {
 
 function classifyModelDiscoveryError(message: string): ModelRefreshErrorCode {
   const lowered = message.toLowerCase();
+  if (lowered.includes('insufficient_balance') || lowered.includes('insufficient balance')
+    || lowered.includes('余额不足')) return 'insufficient_balance';
+  if (lowered.includes('group_deleted') || lowered.includes('group_disabled')
+    || lowered.includes('group deleted') || lowered.includes('group disabled')
+    || lowered.includes('分组已删除') || lowered.includes('分组已停用')) return 'group_unavailable';
+  if (lowered.includes('endpoint_migrated') || lowered.includes('http 410')
+    || lowered.includes('http 404')) return 'endpoint_migrated';
+  if (lowered.includes('enotfound') || lowered.includes('eai_again')
+    || lowered.includes('getaddrinfo') || lowered.includes('nodename nor servname')) return 'dns_error';
+  if (/\bhttp 5\d\d\b/.test(lowered) || lowered.includes('fetch failed')
+    || lowered.includes('bad gateway') || lowered.includes('service unavailable')) return 'upstream_unavailable';
   if (lowered.includes('timeout') || lowered.includes('timed out') || lowered.includes('请求超时')) return 'timeout';
   if (lowered.includes('http 401') || lowered.includes('http 403')
     || lowered.includes('unauthorized') || lowered.includes('invalid')
     || lowered.includes('无权') || lowered.includes('未提供令牌')) return 'unauthorized';
   return 'unknown';
+}
+
+const MODEL_DISCOVERY_FAILURE_PRIORITY: ModelRefreshErrorCode[] = [
+  'insufficient_balance',
+  'group_unavailable',
+  'endpoint_migrated',
+  'dns_error',
+  'upstream_unavailable',
+  'timeout',
+  'unauthorized',
+  'unknown',
+];
+
+/** Pick the most actionable failure; ties keep the first endpoint's wording. */
+function selectModelFailureMessage(messages: string[]): string {
+  for (const code of MODEL_DISCOVERY_FAILURE_PRIORITY) {
+    const hit = messages.find((message) => classifyModelDiscoveryError(message) === code);
+    if (hit) return hit;
+  }
+  return '';
 }
 
 function buildModelFailureMessage(code: ModelRefreshErrorCode, fallback?: string, platform?: string | null) {
@@ -209,6 +262,11 @@ function buildModelFailureMessage(code: ModelRefreshErrorCode, fallback?: string
   if (code === 'timeout') return '模型获取失败（请求超时）';
   if (code === 'unauthorized') return '模型获取失败，API Key 已无效';
   if (code === 'empty_models') return '模型获取失败：未获取到可用模型';
+  if (code === 'insufficient_balance') return '模型获取失败：上游账号余额不足';
+  if (code === 'group_unavailable') return '模型获取失败：API Key 分组已删除或停用';
+  if (code === 'endpoint_migrated') return '模型获取失败：上游接口已迁移或不存在，请检查站点地址';
+  if (code === 'dns_error') return '模型获取失败：站点域名无法解析';
+  if (code === 'upstream_unavailable') return '模型获取失败：上游站点不可用';
   return fallback || '模型获取失败';
 }
 
@@ -294,6 +352,7 @@ function buildFailedRefreshResult(input: {
   tokenScanned: number;
   discoveredByCredential: boolean;
   discoveredApiToken: boolean;
+  availabilityRestored?: boolean;
 }): ModelRefreshFailureResult {
   return {
     accountId: input.accountId,
@@ -306,6 +365,7 @@ function buildFailedRefreshResult(input: {
     tokenScanned: input.tokenScanned,
     discoveredByCredential: input.discoveredByCredential,
     discoveredApiToken: input.discoveredApiToken,
+    ...(input.availabilityRestored ? { availabilityRestored: true } : {}),
   };
 }
 
@@ -592,7 +652,7 @@ const pendingAccountModelRefreshes = new Map<number, Promise<ModelRefreshResult>
 
 export async function refreshModelsForAccount(
   accountId: number,
-  options?: { allowInactive?: boolean; expectedIdentityRevision?: number },
+  options?: ModelRefreshOptions,
 ): Promise<ModelRefreshResult> {
   const previous = pendingAccountModelRefreshes.get(accountId);
   const current = (async () => {
@@ -626,7 +686,7 @@ export async function refreshModelsForAccount(
 
 async function refreshAccountModelAvailability(
   accountId: number,
-  options?: { allowInactive?: boolean; expectedIdentityRevision?: number },
+  options?: ModelRefreshOptions,
 ): Promise<ModelRefreshResult> {
   const row = await db.select().from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
@@ -650,7 +710,7 @@ async function refreshAccountModelAvailability(
   const withAvailabilityWrite = <T>(operation: (database: typeof db) => Promise<T>): Promise<T> =>
     withAccountIdentityTransaction(accountId, account.identityRevision, operation);
 
-  const restoreAvailabilityOnFailure = options?.allowInactive === true;
+  const restoreAvailabilityOnFailure = options?.preserveAvailabilityOnFailure !== false;
   const previousModelContextLengths = restoreAvailabilityOnFailure
     ? new Map(getAllModelContextLengths(modelContextScope))
     : null;
@@ -1136,7 +1196,7 @@ async function refreshAccountModelAvailability(
   const failureMessages: string[] = [];
   const recordFailure = (err: unknown) => {
     const message = getErrorMessage(err);
-    if (message) failureMessages.push(message);
+    if (message && !failureMessages.includes(message)) failureMessages.push(message);
   };
 
   const mergeDiscoveredModels = (models: string[], latencyMs: number | null) => {
@@ -1175,12 +1235,13 @@ async function refreshAccountModelAvailability(
 
     const startedAt = Date.now();
     const credentialContextScope = beginModelContextScanScope();
+    const diagnostics: ModelDiscoveryDiagnostics = { failures: [], successfulResponse: false };
     let models: string[] = [];
     try {
       models = normalizeModels(
         await withTimeout(
           () => withAccountProxyOverride(accountProxyUrl,
-            () => adapter.getModels(aiBaseUrl, credential, platformUserId, credentialContextScope)),
+            () => adapter.getModels(aiBaseUrl, credential, platformUserId, credentialContextScope, diagnostics)),
           MODEL_DISCOVERY_TIMEOUT_MS,
           `model discovery timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
           { onLateSettlement: () => clearModelContextLengthCache(credentialContextScope) },
@@ -1190,6 +1251,7 @@ async function refreshAccountModelAvailability(
       recordFailure(err);
       models = [];
     } finally {
+      for (const failure of diagnostics.failures) recordFailure(new Error(failure));
       collectModelContextLengthsFromScope(credentialContextScope);
     }
     if (models.length === 0) return;
@@ -1205,13 +1267,14 @@ async function refreshAccountModelAvailability(
   for (const token of enabledTokens) {
     const startedAt = Date.now();
     const tokenContextScope = beginModelContextScanScope();
+    const diagnostics: ModelDiscoveryDiagnostics = { failures: [], successfulResponse: false };
     let models: string[] = [];
 
     try {
       models = normalizeModels(
         await withTimeout(
           () => withAccountProxyOverride(accountProxyUrl,
-            () => adapter.getModels(aiBaseUrl, token.token, platformUserId, tokenContextScope)),
+            () => adapter.getModels(aiBaseUrl, token.token, platformUserId, tokenContextScope, diagnostics)),
           MODEL_DISCOVERY_TIMEOUT_MS,
           `model discovery timeout (${Math.round(MODEL_DISCOVERY_TIMEOUT_MS / 1000)}s)`,
           { onLateSettlement: () => clearModelContextLengthCache(tokenContextScope) },
@@ -1221,6 +1284,7 @@ async function refreshAccountModelAvailability(
       recordFailure(err);
       models = [];
     } finally {
+      for (const failure of diagnostics.failures) recordFailure(new Error(failure));
       collectModelContextLengthsFromScope(tokenContextScope);
     }
 
@@ -1250,7 +1314,7 @@ async function refreshAccountModelAvailability(
     await withAvailabilityWrite(async () => {
       setModelContextLengths(previousModelContextLengths ?? new Map(), modelContextScope);
     });
-    const firstMessage = failureMessages[0] || '';
+    const firstMessage = selectModelFailureMessage(failureMessages);
     const errorCode = firstMessage ? classifyModelDiscoveryError(firstMessage) : 'empty_models';
     const errorMessage = buildModelFailureMessage(errorCode, firstMessage, site.platform);
     await setAccountRuntimeHealth(account.id, {
@@ -1268,6 +1332,7 @@ async function refreshAccountModelAvailability(
       tokenScanned: scannedTokenCount,
       discoveredByCredential,
       discoveredApiToken: !!discoveredApiToken,
+      availabilityRestored: restoreAvailabilityOnFailure,
     });
   }
 
