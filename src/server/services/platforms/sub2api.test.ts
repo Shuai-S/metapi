@@ -2,7 +2,7 @@ import '../../test-fixtures/isolatedDb.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { AddressInfo } from 'node:net';
-import { Sub2ApiAdapter } from './sub2api.js';
+import { Sub2ApiAdapter, formatSub2ApiModelFailure } from './sub2api.js';
 import {
   clearModelContextLengthCache,
   getModelContextLength,
@@ -480,6 +480,15 @@ describe('Sub2ApiAdapter', () => {
     expect(await adapter.getModels(baseUrl, 'test-session', undefined, undefined, diagnostics)).toEqual([]);
     expect(diagnostics.successfulResponse).toBe(false);
     expect(diagnostics.failures[0]).toBe('HTTP 403 INSUFFICIENT_BALANCE: 余额不足');
+  });
+
+  it('keeps the transport cause code in model failure diagnostics', () => {
+    const cause = Object.assign(new Error('getaddrinfo ENOTFOUND mhapi.cn'), {
+      code: 'ENOTFOUND',
+    });
+    const error = Object.assign(new TypeError('fetch failed'), { cause });
+
+    expect(formatSub2ApiModelFailure(error)).toBe('fetch failed (ENOTFOUND)');
   });
 
   it('discovers an api key for gemini /v1beta/models when session JWT cannot call the endpoint directly', async () => {

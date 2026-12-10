@@ -427,6 +427,44 @@ describe('refreshModelsForAccount credential discovery', () => {
     });
   });
 
+  it('classifies transport DNS failures reported through adapter diagnostics', async () => {
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockImplementation(async (
+      _baseUrl: string,
+      _token: string,
+      _platformUserId: number | undefined,
+      _scope: string,
+      diagnostics: { failures: string[] },
+    ) => {
+      diagnostics.failures.push('fetch failed (ENOTFOUND)');
+      return [];
+    });
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-dns-failure',
+      url: 'https://site-dns-failure.example.com',
+      platform: 'sub2api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'dns-failure-user',
+      accessToken: 'session-token',
+      apiToken: null,
+      status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+
+    const result = await refreshModelsForAccount(account.id);
+
+    expect(result).toMatchObject({
+      status: 'failed',
+      errorCode: 'dns_error',
+      errorMessage: '模型获取失败：站点域名无法解析',
+    });
+  });
+
   it('deduplicates discovered model names before writing availability rows', async () => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockResolvedValue(['? ', '?', 'GPT-4.1', 'gpt-4.1']);

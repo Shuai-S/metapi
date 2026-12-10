@@ -94,17 +94,27 @@ function parseSub2ApiVerificationFailure(error: unknown): Sub2ApiFailure {
 }
 
 /** Describe one model-endpoint failure for the discovery diagnostics channel. */
-function formatSub2ApiModelFailure(error: unknown): string {
+export function formatSub2ApiModelFailure(error: unknown): string {
   const failure = parseSub2ApiVerificationFailure(error);
   const status = Number.isFinite(failure.status) ? `HTTP ${failure.status}` : '';
   const code = failure.code?.trim() || '';
   const message = failure.message?.trim() || '';
   const head = [status, code].filter(Boolean).join(' ');
   const detail = message && message !== code ? message : '';
+  const causeCode = readErrorCauseCode(error);
   const text = head
     ? (detail ? `${head}: ${detail}` : head)
-    : (detail || '模型接口请求失败');
+    : `${detail || '模型接口请求失败'}${causeCode ? ` (${causeCode})` : ''}`;
   return text.slice(0, 300);
+}
+
+/** Preserve the transport cause code (ENOTFOUND, ECONNREFUSED, ...). */
+function readErrorCauseCode(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const cause = (error as Error & { cause?: unknown }).cause;
+  if (!cause || typeof cause !== 'object') return undefined;
+  const code = (cause as { code?: unknown }).code;
+  return typeof code === 'string' && code.trim() ? code.trim() : undefined;
 }
 
 function recordModelDiscoveryFailure(
