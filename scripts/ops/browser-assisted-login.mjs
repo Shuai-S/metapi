@@ -1,0 +1,276 @@
+#!/usr/bin/env node
+/**
+ * 一次性“浏览器协助登录”脚本（metapi × sub2api 站点）
+ *
+ * 背景：部分 sub2api 站点在登录接口前挂了 Cloudflare Turnstile，服务端无法伪造，
+ * 导致 metapi 的自动重登录必然失败。本脚本用真浏览器（bsk 驱动的 Chrome）打开站点
+ * 登录页，等 Turnstile 自动通过后，在页面内 fetch 调用 /api/v1/auth/login 拿
+ * access_token/refresh_token。
+ *
+ * 回写方式：只把新 refresh_token 注入账号（PUT /api/accounts/:id），再触发一次
+ * POST /api/accounts/:id/balance，让 metapi 自己的托管刷新链
+ * （src/server/services/sub2apiManagedAuth.ts）去换 access_token 并把账号置回 active。
+ * 不走 rebind-session：那条路径会做 platformUserId 身份判定，历史上按用户名尾号
+ * 猜出来的 id 会被误判成“身份迁移”，进而重建 extraConfig、隔离全部令牌。
+ *
+ * 账号凭据来源（二选一）：
+ *   1) metapi 账号 extraConfig.autoRelogin.passwordCipher（脚本用 AUTH_TOKEN 解密）
+ *   2) --creds 指定的 JSON 文件 [{id,email,password}]
+ *
+ * 用法：
+ *   METAPI_AUTH_TOKEN=$(ssh home-1 'docker exec metapi-prod printenv AUTH_TOKEN') \\
+ *     node scripts/ops/browser-assisted-login.mjs --ids 11,68,93 --dry-run
+ *
+ * 参数：
+ *   --metapi <url>      metapi 地址（默认 http://10.10.10.8:4002）
+ *   --token <token>     metapi AUTH_TOKEN（默认读 METAPI_AUTH_TOKEN）
+ *   --ids <a,b,c>       只处理这些账号 id（默认：status=expired 且有密码的 sub2api 账号）
+ *   --creds <file>      明文凭据文件 [{id,email,password}]
+ *   --dry-run           只登录取 token，不回写 metapi
+ *   --limit <n>         最多处理 n 个账号
+ *   --out <file>        报告输出路径（默认 /tmp/browser-assisted-login-report.json）
+ *   --fix-metadata      登录成功后顺带修正 autoRelogin.username 与账号显示名
+ *   --verbose           打印 bsk 输出摘要
+ */
+import { spawnSync } from 'node:child_process';
+import { createHash, createDecipheriv } from 'node:crypto';
+import fs from 'node:fs';
+
+const BSK = process.env.BSK || '/vol1/@appshare/Harness/.local/bin/bsk';
+const BSK_ENV = { ...process.env, PATH: `${process.env.PATH || ''}:/vol1/@appshare/Harness/.local/bin` };
+const BASE = (argValue('metapi') || process.env.METAPI_BASE_URL || 'http://10.10.10.8:4002').replace(/\/$/, '');
+const TOKEN = argValue('token') || process.env.METAPI_AUTH_TOKEN || '';
+const SECRET = process.env.METAPI_CREDENTIAL_SECRET || TOKEN;
+const DRY_RUN = hasFlag('dry-run');
+const FIX_METADATA = hasFlag('fix-metadata');
+const VERBOSE = hasFlag('verbose');
+const OUT = argValue('out') || '/tmp/browser-assisted-login-report.json';
+const LIMIT = Number(argValue('limit') || 0);
+const ONLY_IDS = (argValue('ids') || '').split(',').map((v) => Number(v.trim())).filter((v) => Number.isFinite(v) && v > 0);
+const CREDS_FILE = argValue('creds');
+
+function argValue(name) {
+  const i = process.argv.indexOf(`--${name}`);
+  if (i >= 0 && i + 1 < process.argv.length) return process.argv[i + 1];
+  const p = process.argv.find((a) => a.startsWith(`--${name}=`));
+  return p ? p.slice(name.length + 3) : '';
+}
+function hasFlag(name) { return process.argv.includes(`--${name}`); }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function decryptSecret(cipherText) {
+  if (!SECRET) return null;
+  const parts = String(cipherText || '').split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1') return null;
+  try {
+    const key = createHash('sha256').update(SECRET.trim()).digest();
+    const d = createDecipheriv('aes-256-gcm', key, Buffer.from(parts[1], 'base64url'));
+    d.setAuthTag(Buffer.from(parts[2], 'base64url'));
+    return Buffer.concat([d.update(Buffer.from(parts[3], 'base64url')), d.final()]).toString('utf8');
+  } catch { return null; }
+}
+
+async function api(path, init = {}) {
+  const res = await fetch(`${BASE}${path}`, {
+    ...init,
+    headers: { Authorization: `Bearer ${TOKEN}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers || {}) },
+  });
+  const text = await res.text();
+  let data = null; try { data = JSON.parse(text); } catch { data = text; }
+  return { status: res.status, data };
+}
+
+function bsk(args, timeoutMs = 120000) {
+  const res = spawnSync(BSK, args, { encoding: 'utf8', timeout: timeoutMs, env: BSK_ENV, maxBuffer: 32 * 1024 * 1024 });
+  return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '', error: res.error };
+}
+function bskJson(args, timeoutMs) {
+  const r = bsk([...args, '--json'], timeoutMs);
+  const text = r.stdout.trim();
+  const start = text.indexOf('{');
+  if (start < 0) return { ok: false, error: (r.stderr || text).slice(0, 400), raw: r };
+  try { return { ok: true, value: JSON.parse(text.slice(start)) }; }
+  catch (e) { return { ok: false, error: `bad json: ${e.message}: ${text.slice(0, 200)}`, raw: r }; }
+}
+
+const PAGE_PROBE = `(() => { const ts = window.turnstile; let resp = null; try { resp = ts && ts.getResponse ? ts.getResponse() : null; } catch (e) { resp = null; } return JSON.stringify({ url: location.href, title: document.title, ready: document.readyState, turnstile: typeof ts, token: resp ? String(resp) : null, text: (document.body ? document.body.innerText : '').slice(0, 400) }); })()`;
+
+async function probePage(scope) {
+  const r = bskJson(['evaluate', '--scope', scope, '--unverified', PAGE_PROBE], 60000);
+  if (!r.ok) return { ok: false, error: r.error };
+  try { return { ok: true, data: JSON.parse(r.value.value) }; }
+  catch { return { ok: false, error: 'probe parse failed' }; }
+}
+
+const WAF_MARKERS = ['Sorry, you have been blocked', 'Attention Required', 'Just a moment', 'Enable JavaScript and cookies'];
+function classifyBlock(text) {
+  const hit = WAF_MARKERS.find((m) => text.includes(m));
+  return hit || null;
+}
+
+function parseCfg(raw) {
+  try { return JSON.parse(raw || '{}'); } catch { return {}; }
+}
+
+/** 历史版本会把用户名末尾数字（如 1397762773 → 97762773）当作 platformUserId 存下来。 */
+function guessTailId(username) {
+  const m = String(username || '').trim().match(/(\d{3,8})$/);
+  return m ? Number(m[1]) : 0;
+}
+
+function describeIdentity(cfg, username, reportedUserId) {
+  const siteUserId = Number(reportedUserId) || 0;
+  const storedUserId = Number(cfg.platformUserId) || 0;
+  const guessId = guessTailId(username);
+  const idState = !siteUserId ? 'unknown'
+    : !storedUserId ? 'missing'
+      : storedUserId === siteUserId ? 'match'
+        : storedUserId === guessId ? 'guessed' : 'conflict';
+  return { siteUserId, storedUserId, idState };
+}
+
+async function loginOnSite({ siteUrl, email, password, scope }) {
+  bsk(['close', '--scope', scope], 30000);
+  const opened = bskJson(['open', `${siteUrl.replace(/\/$/, '')}/login`, '--scope', scope, '--timeout-ms', '45000'], 90000);
+  if (!opened.ok) return { ok: false, stage: 'open', error: opened.error };
+
+  const deadline = Date.now() + 45000;
+  let probe = null;
+  let lastProbeError = '';
+  while (Date.now() < deadline) {
+    const p = await probePage(scope);
+    if (p.ok) {
+      probe = p.data;
+      const blocked = classifyBlock(probe.text || '');
+      if (blocked) return { ok: false, stage: 'waf', error: `Cloudflare 拦截: ${blocked}` };
+      if (probe.token) break;
+    } else {
+      lastProbeError = p.error || '';
+    }
+    await sleep(1500);
+  }
+  if (!probe) return { ok: false, stage: 'probe', error: `页面探测失败: ${lastProbeError}` };
+  const token = probe.token || '';
+
+  const payload = { email, password, turnstile_token: token };
+  const expr = `(async () => { const resp = await fetch('/api/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: ${JSON.stringify(JSON.stringify(payload))} }); const text = await resp.text(); let data = null; try { data = JSON.parse(text); } catch {} const d = data && data.data; return JSON.stringify({ status: resp.status, code: data && data.code, message: data && (data.message || data.reason || ''), access_token: d && d.access_token, refresh_token: d && d.refresh_token || null, expires_in: d && d.expires_in || null, requires_2fa: !!(d && d.requires_2fa), user_id: d && d.user && (d.user.id ?? d.user.user_id ?? null), username: d && d.user && d.user.username || null }); })()`;
+  const r = bskJson(['evaluate', '--scope', scope, '--unverified', expr], 60000);
+  if (!r.ok) return { ok: false, stage: 'login', error: r.error };
+  let result;
+  try { result = JSON.parse(r.value.value); } catch { return { ok: false, stage: 'login', error: 'login 结果解析失败' }; }
+  if (result.status === 200 && result.access_token) return { ok: true, result, turnstile: !!token };
+  return { ok: false, stage: 'login', error: `HTTP ${result.status} ${result.message || ''}`.trim(), result };
+}
+
+async function main() {
+  if (!TOKEN) { console.error('缺少 metapi AUTH_TOKEN（--token 或 METAPI_AUTH_TOKEN）'); process.exit(2); }
+  const list = await api('/api/accounts');
+  if (list.status !== 200) { console.error(`读取账号失败: HTTP ${list.status}`); process.exit(2); }
+  const accounts = list.data.accounts || [];
+  const plainCreds = new Map();
+  if (CREDS_FILE) {
+    for (const c of JSON.parse(fs.readFileSync(CREDS_FILE, 'utf8'))) plainCreds.set(Number(c.id), c);
+  }
+  const candidates = accounts.filter((a) => {
+    if (ONLY_IDS.length) return ONLY_IDS.includes(a.id);
+    if (a.site?.platform !== 'sub2api') return false;
+    if (a.status !== 'expired') return false;
+    const cfg = parseCfg(a.extraConfig);
+    return Boolean(cfg.autoRelogin?.passwordCipher) || plainCreds.has(a.id);
+  });
+  const selected = LIMIT > 0 ? candidates.slice(0, LIMIT) : candidates;
+  console.log(`待处理账号 ${selected.length} 个: ${selected.map((a) => a.id).join(',') || '(无)'}`);
+  const results = [];
+  for (const account of selected) {
+    const cfg = parseCfg(account.extraConfig);
+    const plain = plainCreds.get(account.id);
+    const email = String(plain?.email || cfg.autoRelogin?.username || (account.username || '')).trim();
+    const password = plain?.password || decryptSecret(cfg.autoRelogin?.passwordCipher);
+    const base = { id: account.id, site: account.site?.name, url: account.site?.url, email };
+    if (!/@/.test(email)) { results.push({ ...base, ok: false, stage: 'credential', error: '缺少邮箱登录标识' }); console.log(`#${account.id} 跳过：缺少邮箱`); continue; }
+    if (!password) { results.push({ ...base, ok: false, stage: 'credential', error: '缺少密码（无 autoRelogin 且未提供 --creds）' }); console.log(`#${account.id} 跳过：缺少密码`); continue; }
+    const scope = `bal-${account.id}`;
+    process.stdout.write(`#${account.id} ${account.site?.name} ... `);
+    const login = await loginOnSite({ siteUrl: account.site.url, email, password, scope });
+    bsk(['close', '--scope', scope], 30000);
+    if (!login.ok) {
+      results.push({ ...base, ok: false, stage: login.stage, error: login.error });
+      console.log(`失败(${login.stage}) ${login.error}`);
+      continue;
+    }
+    const t = login.result;
+    if (t.requires_2fa) {
+      results.push({ ...base, ok: false, stage: '2fa', error: '站点启用了 2FA，需要 TOTP' });
+      console.log('需要 2FA');
+      continue;
+    }
+    if (DRY_RUN) {
+      const idInfo = describeIdentity(cfg, account.username, t.user_id);
+      results.push({ ...base, ok: true, dryRun: true, ...idInfo, hasRefresh: !!t.refresh_token });
+      console.log(`登录成功（dry-run，userId=${idInfo.siteUserId}，stored=${idInfo.storedUserId || '-'}，idState=${idInfo.idState}，refresh=${t.refresh_token ? 'yes' : 'no'}）`);
+      continue;
+    }
+    const idInfo = describeIdentity(cfg, account.username, t.user_id);
+    if (!t.refresh_token) {
+      results.push({ ...base, ok: false, stage: 'refresh-token', error: '登录响应未返回 refresh_token', ...idInfo });
+      console.log('跳过：登录响应未返回 refresh_token');
+      continue;
+    }
+    // 注入新 refresh token 并把访问令牌标记为到期，交给 metapi 托管刷新链
+    // (refreshSub2ApiManagedSession) 换取 access token。该链路不做身份判定，
+    // 不会像 rebind-session 那样把历史上按用户名尾号猜出来的 platformUserId
+    // 误判成“身份迁移”并重建 extraConfig。
+    const inject = await api(`/api/accounts/${account.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ refreshToken: t.refresh_token, tokenExpiresAt: Date.now() }),
+    });
+    if (inject.status !== 200) {
+      const injectMsg = typeof inject.data?.message === 'string' ? inject.data.message : '';
+      results.push({ ...base, ok: false, stage: 'inject', error: `写入 refresh token 失败 HTTP ${inject.status} ${injectMsg}`.trim(), ...idInfo });
+      console.log(`写入 refresh token 失败 HTTP ${inject.status} ${injectMsg}`.trim());
+      continue;
+    }
+    const readAccount = async () => {
+      const list = await api('/api/accounts');
+      return (list.data?.accounts || []).find((item) => item.id === account.id) || {};
+    };
+    let balance = { status: 0 };
+    let saved = {};
+    // 后台调度器可能在本轮处理前把账号快照为 expired，失败回写会覆盖刚恢复的状态，
+    // 所以刷新后短暂复查，必要时重发一次余额请求（此时 access token 已有效）。
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      balance = await api(`/api/accounts/${account.id}/balance`, { method: 'POST' });
+      await sleep(1500);
+      saved = await readAccount();
+      if (balance.status === 200 && saved.status === 'active') break;
+      await sleep(4000);
+    }
+    const savedCfg = parseCfg(saved.extraConfig);
+    if (balance.status !== 200 || saved.status !== 'active') {
+      const msg = typeof balance.data?.message === 'string' ? balance.data.message : `HTTP ${balance.status}`;
+      results.push({ ...base, ok: false, stage: 'balance', error: msg, status: saved.status, health: saved.runtimeHealth?.state, ...idInfo });
+      console.log(`刷新失败 ${msg}（status=${saved.status}）`);
+      continue;
+    }
+    if (FIX_METADATA && email && savedCfg.autoRelogin?.username !== email) {
+      const nextCfg = { ...savedCfg, autoRelogin: { ...(savedCfg.autoRelogin || {}), username: email } };
+      const put = await api(`/api/accounts/${account.id}`, { method: 'PUT', body: JSON.stringify({ extraConfig: nextCfg }) });
+      if (put.status !== 200) console.log(`(元数据修正失败 HTTP ${put.status})`);
+    }
+    results.push({ ...base, ok: true, userId: idInfo.siteUserId, status: saved.status, balance: saved.balance, ...idInfo });
+    console.log(`成功 userId=${idInfo.siteUserId} status=${saved.status} balance=${saved.balance}`);
+  }
+  const summary = {
+    at: new Date().toISOString(),
+    dryRun: DRY_RUN,
+    total: results.length,
+    ok: results.filter((r) => r.ok).length,
+    failed: results.filter((r) => !r.ok).length,
+    results,
+  };
+  fs.writeFileSync(OUT, JSON.stringify(summary, null, 2));
+  console.log(`\n完成：成功 ${summary.ok} / 失败 ${summary.failed}，报告 ${OUT}`);
+  for (const r of results.filter((x) => !x.ok)) console.log(`  #${r.id} ${r.site}: [${r.stage}] ${r.error}`);
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
