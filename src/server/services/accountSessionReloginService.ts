@@ -156,7 +156,11 @@ async function executePasswordRelogin(input: {
   // re-login credential, while `username` from the payload is only the
   // site-side display name shown in the UI.
   const loginIdentifier = String(loginResult.loginIdentifier || input.username).trim() || input.username;
-  const loginDisplayName = String(loginResult.username || '').trim() || loginIdentifier;
+  const siteDisplayName = String(loginResult.username || '').trim();
+  const loginDisplayName = siteDisplayName || loginIdentifier;
+  // Only a display name that differs from the identifier is a real site-side
+  // name; an echoed email must not replace the stored account label.
+  const hasSiteDisplayName = Boolean(siteDisplayName) && siteDisplayName !== loginIdentifier;
   const platformUserId = (
     loginResult.platformUserId
     || resolvePlatformUserId(account.extraConfig, loginDisplayName)
@@ -213,7 +217,7 @@ async function executePasswordRelogin(input: {
   await db.update(schema.accounts)
     .set({
       accessToken,
-      username: loginDisplayName,
+      username: hasSiteDisplayName ? loginDisplayName : account.username,
       ...(preferredApiToken ? { apiToken: preferredApiToken } : {}),
       status: account.status === 'disabled' ? 'disabled' : 'active',
       extraConfig,

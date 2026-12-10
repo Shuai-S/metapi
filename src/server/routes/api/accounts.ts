@@ -995,8 +995,12 @@ export async function accountsRoutes(app: FastifyInstance) {
         const loginIdentifier =
           String(loginResult.loginIdentifier || credentialUsername).trim()
           || credentialUsername;
-        const loginDisplayName =
-          String(loginResult.username || "").trim() || loginIdentifier;
+        const siteDisplayName = String(loginResult.username || "").trim();
+        const loginDisplayName = siteDisplayName || loginIdentifier;
+        // An echoed email is not a display name and must not overwrite the
+        // account label on rebind.
+        const hasSiteDisplayName =
+          Boolean(siteDisplayName) && siteDisplayName !== loginIdentifier;
         const guessedPlatformUserId =
           loginResult.platformUserId
           || guessPlatformUserIdFromUsername(loginDisplayName);
@@ -1066,7 +1070,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         }
 
         updates.accessToken = loginResult.accessToken;
-        if (!explicitUsername) {
+        if (!explicitUsername && hasSiteDisplayName) {
           updates.username = loginDisplayName;
         }
         const hasExplicitApiTokenUpdate = Object.prototype.hasOwnProperty.call(

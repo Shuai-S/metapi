@@ -86,7 +86,11 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
   // re-login credential is the identifier that authenticated. Keep the two
   // apart so the next automatic login does not send a display name as email.
   const loginIdentifier = String(loginResult.loginIdentifier || username).trim() || username;
-  const displayName = String(loginResult.username || '').trim() || loginIdentifier;
+  const siteDisplayName = String(loginResult.username || '').trim();
+  const displayName = siteDisplayName || loginIdentifier;
+  // A site display name is only a real name when it differs from the
+  // identifier; otherwise the login payload merely echoed the email back.
+  const hasSiteDisplayName = Boolean(siteDisplayName) && siteDisplayName !== loginIdentifier;
   const lookupUsernames = Array.from(new Set([username, displayName].filter(Boolean)));
 
   // The id reported by the site itself is authoritative; guessing from the
@@ -205,7 +209,8 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
         verifiedPlatformUserId: guessedPlatformUserId,
         refreshModels: false,
         updates: {
-          username: displayName,
+          // Never clobber a label the user (or an older binding) already set.
+          username: hasSiteDisplayName ? displayName : existing.username,
           accessToken,
           ...(preferredApiToken ? { apiToken: preferredApiToken } : {}),
           status: existing.status === 'disabled' ? 'disabled' : 'active',
