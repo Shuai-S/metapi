@@ -2,9 +2,10 @@ import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { decryptAccountPassword } from './accountCredentialService.js';
-import { getAutoReloginConfig, mergeAccountExtraConfig, resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
+import { getAutoReloginConfig, mergeAccountExtraConfig, resolveProxyUrlFromExtraConfig, toStoredManagedSession } from './accountExtraConfig.js';
 import { getAdapter } from './platforms/index.js';
 import type { PlatformAdapter } from './platforms/base.js';
+import { revokeOtherManagedSessions } from './managedSessionService.js';
 import { withAccountProxyOverride } from './siteProxy.js';
 
 type AutoReloginResult = {
@@ -37,8 +38,17 @@ export async function tryAutoRelogin(
   const owner = and(eq(schema.accounts.id, account.id), eq(schema.accounts.identityRevision, account.identityRevision));
   const latest = await db.select().from(schema.accounts).where(owner).get();
   if (!latest || latest.status === 'disabled') return null;
-  const reloginExtraConfig = result.platformUserId
-    ? mergeAccountExtraConfig(latest.extraConfig, { platformUserId: result.platformUserId })
+  // Keep the renewable dashboard session the login handed back so the next
+  // recovery can refresh instead of logging in with the password again.
+  const managedSession = result.session
+    && (result.session.refreshToken || result.session.sessionId)
+    ? toStoredManagedSession(result.session)
+    : undefined;
+  const reloginExtraConfig = result.platformUserId || managedSession
+    ? mergeAccountExtraConfig(latest.extraConfig, {
+      ...(result.platformUserId ? { platformUserId: result.platformUserId } : {}),
+      ...(managedSession ? { managedSession } : {}),
+    })
     : undefined;
 
   const saved = await db.update(schema.accounts)
@@ -56,6 +66,11 @@ export async function tryAutoRelogin(
     ))
     .run();
   if (saved.changes !== 1) return null;
+
+  // Automatic recovery only: the login left the previous dashboard sessions
+  // open and sites cap concurrent sessions. Best effort — a failed revoke never
+  // fails the login.
+  await revokeOtherManagedSessions({ account: latest, site, accessToken: result.accessToken, adapter });
 
   return {
     accessToken: result.accessToken,

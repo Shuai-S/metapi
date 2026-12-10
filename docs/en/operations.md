@@ -158,6 +158,16 @@ If account status is abnormal (`unhealthy`), on the Account Management page:
 2. If credentials have expired, the system will attempt automatic re-login
 3. Manually disable/enable the account
 
+### Reuse the login session {#登录态复用}
+
+new-api style sites cap how many concurrent login sessions one user may hold, so logging in with the password again and again fills the quota and finally fails with `AUTH_SESSION_LIMIT`. Metapi stores the renewable session a successful login hands back (account `extraConfig.managedSession`) and prefers to reuse it:
+
+1. When the access token nears expiry (two minutes ahead) or a balance / check-in call comes back unauthorized, Metapi refreshes the token through the site instead of logging in again
+2. After an automatic password re-login succeeds, Metapi also revokes the user's other sessions to give the quota back; re-binding a password in the UI does not revoke anything
+3. A background sweep renews due sessions every five minutes; adjust it with `METAPI_MANAGED_SESSION_REFRESH_INTERVAL_MS` (60 seconds minimum)
+
+This only applies to platforms that expose a refresh endpoint (new-api and anyrouter today); other platforms keep recovering through a password login.
+
 ### Force refresh models {#强制刷新模型}
 
 Manually trigger the following in Admin:

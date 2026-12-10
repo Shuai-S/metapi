@@ -1233,6 +1233,13 @@ describe('backupService', () => {
                 refreshToken: 'sub2-refresh-token',
                 tokenExpiresAt: 1735689600000,
               },
+              managedSession: {
+                kind: 'new-api-refresh-cookie',
+                refreshToken: 'session-refresh-99',
+                sessionId: 'sid-99',
+                tokenExpiresAt: 1735776000000,
+                updatedAt: '2026-02-08T00:00:00.000Z',
+              },
               checkIn: {
                 autoCheckInEnabled: true,
               },
@@ -1412,6 +1419,13 @@ describe('backupService', () => {
         sub2apiAuth: {
           refreshToken: 'sub2-refresh-token',
           tokenExpiresAt: 1735689600000,
+        },
+        managedSession: {
+          kind: 'new-api-refresh-cookie',
+          refreshToken: 'session-refresh-99',
+          sessionId: 'sid-99',
+          tokenExpiresAt: 1735776000000,
+          updatedAt: '2026-02-08T00:00:00.000Z',
         },
       });
 

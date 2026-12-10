@@ -5,7 +5,7 @@ import { insertAndGetById } from '../db/insertHelpers.js';
 import type { AccountLoginPayload } from '../contracts/accountsRoutePayloads.js';
 import { getAdapter } from './platforms/index.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
-import { getSub2ApiAuthFromExtraConfig, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, mergeAccountExtraConfig, resolvePlatformUserIdFromLogin } from './accountExtraConfig.js';
+import { getSub2ApiAuthFromExtraConfig, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, mergeAccountExtraConfig, resolvePlatformUserIdFromLogin, toStoredManagedSession } from './accountExtraConfig.js';
 import { encryptAccountPassword } from './accountCredentialService.js';
 import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
 import { AccountUpdateConflictError, persistAccountUpdates } from './accountUpdateWorkflow.js';
@@ -189,6 +189,12 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
   } else {
     // 新会话不能继承上一会话的刷新凭据。
     extraConfigPatch.sub2apiAuth = undefined;
+  }
+  // Keep the renewable dashboard session so a later renewal can refresh the
+  // access token instead of asking for the password again. Sites that only
+  // return an access token leave whatever is already stored untouched.
+  if (loginResult.session && (loginResult.session.refreshToken || loginResult.session.sessionId)) {
+    extraConfigPatch.managedSession = toStoredManagedSession(loginResult.session);
   }
   const extraConfig = mergeAccountExtraConfig(
     existing?.extraConfig,

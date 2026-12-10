@@ -9,6 +9,11 @@ import { runPresetCheckin, parseCheckinDetection, type PresetExecution } from '.
 import { detectSiteCheckin, hasCheckinSession } from './checkinDetectionService.js';
 import { checkinDetectionLabels } from '../../shared/checkinDetection.js';
 import { refreshSub2ApiManagedSessionSingleflight } from './sub2apiRefreshSingleflight.js';
+import {
+  ManagedSessionRefreshError,
+  refreshManagedAccountSessionSingleflight,
+  supportsManagedSessionRefresh,
+} from './managedSessionService.js';
 import { eq, and } from 'drizzle-orm';
 import { sendNotification } from './notifyService.js';
 import { isCloudflareChallenge, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
@@ -17,6 +22,7 @@ import { refreshBalance } from './balanceService.js';
 import { parseCheckinRewardAmount } from './checkinRewardParser.js';
 import {
   getSub2ApiAuthFromExtraConfig,
+  getManagedSessionFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
   guessPlatformUserIdFromUsername,
   mergeAccountExtraConfig,
@@ -166,7 +172,7 @@ function inferRewardFromBalanceDelta(previousBalance: unknown, latestBalance: un
 type CheckinAccountRecord = typeof schema.accounts.$inferSelect;
 type CheckinSiteRecord = typeof schema.sites.$inferSelect;
 
-/** Run the adapter's check-in, retrying once if automatic re-login succeeds. */
+/** Run the adapter's check-in, retrying once after a session refresh or automatic re-login. */
 async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSiteRecord, adapter: PlatformAdapter) {
   let platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
 
@@ -176,29 +182,54 @@ async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSite
     () => adapter.checkin(site.url, activeAccessToken, platformUserId));
 
   if (!result.success && shouldAttemptAutoRelogin(result.message)) {
-    // Prefer the stored-password relogin recovery chain (single-flight dedupe
-    // shared with balanceService/alertService); fall back to the upstream
-    // tryAutoRelogin helper when it cannot run or fails.
-    const relogin = await autoReloginAccountWithStoredPasswordSingleflight(account.id);
-    if (relogin.success) {
-      activeAccessToken = relogin.accessToken;
-      if (relogin.extraConfig) account.extraConfig = relogin.extraConfig;
-      const adoptedPlatformUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
-      if (adoptedPlatformUserId) platformUserId = adoptedPlatformUserId;
+    // Renewing the stored dashboard session beats a password login: the site
+    // rotates the credential on login and caps concurrent sessions, so a
+    // re-login can be rejected while one refresh request succeeds.
+    let renewedFromManagedSession = false;
+    if (supportsManagedSessionRefresh(adapter) && getManagedSessionFromExtraConfig(account.extraConfig)) {
+      try {
+        const refreshed = await refreshManagedAccountSessionSingleflight(account.id);
+        activeAccessToken = refreshed.accessToken;
+        if (refreshed.extraConfig) account.extraConfig = refreshed.extraConfig;
+        const adoptedPlatformUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
+        if (adoptedPlatformUserId) platformUserId = adoptedPlatformUserId;
+        renewedFromManagedSession = true;
+      } catch (error) {
+        if (error instanceof ManagedSessionRefreshError && error.code === 'credentials_changed') {
+          // 另一个 worker 已替换登录态，本次失败判定已过期，放弃本次签到。
+          return result;
+        }
+        console.warn(`[Checkin] 账号 #${account.id} 的登录态刷新失败`, error instanceof Error ? error.name : typeof error);
+      }
+    }
+    if (renewedFromManagedSession) {
       result = await withAccountProxyOverride(accountProxyUrl,
         () => adapter.checkin(site.url, activeAccessToken, platformUserId));
     } else {
-      const fallback = await tryAutoRelogin(account, site, adapter);
-      if (fallback) {
-        activeAccessToken = fallback.accessToken;
-        // Adopt whatever the re-login reported before retrying, and refresh our
-        // in-memory copy of extraConfig — the merge writes further down start from
-        // `account.extraConfig`, so leaving the stale copy here would overwrite the
-        // id tryAutoRelogin() just persisted.
-        if (fallback.platformUserId) platformUserId = fallback.platformUserId;
-        if (fallback.extraConfig) account.extraConfig = fallback.extraConfig;
+      // Prefer the stored-password relogin recovery chain (single-flight dedupe
+      // shared with balanceService/alertService); fall back to the upstream
+      // tryAutoRelogin helper when it cannot run or fails.
+      const relogin = await autoReloginAccountWithStoredPasswordSingleflight(account.id);
+      if (relogin.success) {
+        activeAccessToken = relogin.accessToken;
+        if (relogin.extraConfig) account.extraConfig = relogin.extraConfig;
+        const adoptedPlatformUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
+        if (adoptedPlatformUserId) platformUserId = adoptedPlatformUserId;
         result = await withAccountProxyOverride(accountProxyUrl,
           () => adapter.checkin(site.url, activeAccessToken, platformUserId));
+      } else {
+        const fallback = await tryAutoRelogin(account, site, adapter);
+        if (fallback) {
+          activeAccessToken = fallback.accessToken;
+          // Adopt whatever the re-login reported before retrying, and refresh our
+          // in-memory copy of extraConfig — the merge writes further down start from
+          // `account.extraConfig`, so leaving the stale copy here would overwrite the
+          // id tryAutoRelogin() just persisted.
+          if (fallback.platformUserId) platformUserId = fallback.platformUserId;
+          if (fallback.extraConfig) account.extraConfig = fallback.extraConfig;
+          result = await withAccountProxyOverride(accountProxyUrl,
+            () => adapter.checkin(site.url, activeAccessToken, platformUserId));
+        }
       }
     }
   }

@@ -11,6 +11,8 @@ import {
   type CheckinResult,
   type CreateApiTokenOptions,
   type LoginResult,
+  type ManagedSessionCredential,
+  type ManagedSessionRefreshResult,
   type PlatformDetectionContext,
   type SiteAnnouncement,
   type TokenVerifyResult,
@@ -22,6 +24,14 @@ import {
   NEW_API_ESA_BROWSER_CHALLENGE_MESSAGE,
   hasUsableSessionCookie,
 } from './newApiShield.js';
+import {
+  buildNewApiManagedSession,
+  parseNewApiAccessExpiresAt,
+  readNewApiRefreshCookie,
+  refreshNewApiSession,
+  revokeOtherNewApiSessions,
+} from './newApiSession.js';
+
 import {
   buildEndpointModelContextLengthScope,
   extractContextLengthsFromPayload,
@@ -44,6 +54,18 @@ const TOKEN_GROUP_FIELDS = ['group', 'group_name', 'token_group'] as const;
 export class NewApiAdapter extends BasePlatformAdapter {
   override readonly supportsCheckin: boolean = true;
   readonly platformName: string = 'new-api';
+  readonly supportsManagedSessionRefresh: boolean = true;
+
+  async refreshSession(
+    baseUrl: string,
+    session: ManagedSessionCredential,
+  ): Promise<ManagedSessionRefreshResult> {
+    return refreshNewApiSession(baseUrl, session);
+  }
+
+  async revokeOtherSessions(baseUrl: string, accessToken: string): Promise<number | null> {
+    return revokeOtherNewApiSessions(baseUrl, accessToken);
+  }
 
   async detect(url: string, context?: PlatformDetectionContext): Promise<boolean> {
     try {
@@ -818,12 +840,17 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
       const accessToken = this.extractLoginAccessToken(res);
       const platformUserId = this.extractLoginUserId(res);
+      const refreshCookie = readNewApiRefreshCookie(cookieHeader);
+      const managedSession = refreshCookie
+        ? buildNewApiManagedSession(refreshCookie, parseNewApiAccessExpiresAt(res?.data?.access_expires_at))
+        : undefined;
       if (res?.success && accessToken) {
         return {
           success: true,
           accessToken,
           username,
           platformUserId,
+          ...(managedSession ? { session: managedSession } : {}),
         };
       }
       if (res?.success && hasUsableSessionCookie(cookieHeader)) {
@@ -832,6 +859,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
           accessToken: cookieHeader,
           username,
           platformUserId,
+          ...(managedSession ? { session: managedSession } : {}),
         };
       }
 
@@ -865,6 +893,13 @@ export class NewApiAdapter extends BasePlatformAdapter {
   }
 
   override async verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult> {
+    // A pasted browser cookie carries the renewable dashboard session too; keep
+    // it so this account can renew instead of expiring within 15 minutes.
+    const pastedRefreshCookie = readNewApiRefreshCookie(token);
+    const pastedSession = pastedRefreshCookie ? buildNewApiManagedSession(pastedRefreshCookie) : undefined;
+    const withSession = <T extends TokenVerifyResult>(result: T): T => (
+      pastedSession ? { ...result, session: pastedSession } : result
+    );
     const openAiModels = await this.getOpenAiModels(baseUrl, token);
     if (openAiModels.length > 0) {
       return { tokenType: 'apikey', models: openAiModels };
@@ -875,7 +910,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (directRes?.success && directRes?.data) {
-        return await this.buildVerifiedSession(baseUrl, token, directRes, directRes.data.id);
+        return withSession(await this.buildVerifiedSession(baseUrl, token, directRes, directRes.data.id));
       }
 
       if (directRes?.message?.includes('New-Api-User')) {
@@ -885,7 +920,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
             headers: this.authHeaders(token, userId),
           });
           if (res?.success && res?.data) {
-            return await this.buildVerifiedSession(baseUrl, token, res, userId);
+            return withSession(await this.buildVerifiedSession(baseUrl, token, res, userId));
           }
           if (
             platformUserId &&
@@ -900,14 +935,14 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
     const cookieRes = await this.fetchUserSelfByCookie(baseUrl, token, platformUserId);
     if (cookieRes?.success && cookieRes?.data) {
-      return this.buildVerifiedSession(baseUrl, token, cookieRes, cookieRes.data.id);
+      return withSession(await this.buildVerifiedSession(baseUrl, token, cookieRes, cookieRes.data.id));
     }
 
     const cookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, token, platformUserId);
     if (cookieUserId) {
       const cookieRetry = await this.fetchUserSelfByCookie(baseUrl, token, cookieUserId);
       if (cookieRetry?.success && cookieRetry?.data) {
-        return this.buildVerifiedSession(baseUrl, token, cookieRetry, cookieUserId);
+        return withSession(await this.buildVerifiedSession(baseUrl, token, cookieRetry, cookieUserId));
       }
     }
 

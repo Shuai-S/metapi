@@ -3,7 +3,7 @@ import { asNonEmptyString, isNonEmptyString, isRecord, parseRecordOrEmpty } from
 import { parsePositiveInteger } from '../shared/numbers.js';
 import { parseTimestampOrIsoDateTime } from '../shared/dateTime.js';
 import { config } from '../config.js';
-import type { ApiTokenGroupInfo, SubscriptionPlanSummary, SubscriptionSummary } from './platforms/base.js';
+import type { ApiTokenGroupInfo, ManagedSessionCredential, SubscriptionPlanSummary, SubscriptionSummary } from './platforms/base.js';
 
 type AutoReloginConfig = {
   username?: unknown;
@@ -191,6 +191,50 @@ export type ManagedSub2ApiAuth = {
   refreshToken: string;
   tokenExpiresAt?: number;
 };
+
+/**
+ * Persisted dashboard session that lets Metapi renew an access token without
+ * a password login. Stored under `extraConfig.managedSession` so it follows
+ * the account row through backups and updates.
+ */
+export function getManagedSessionFromExtraConfig(
+  extraConfig?: ExtraConfigInput,
+): ManagedSessionCredential | null {
+  const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
+  const raw = parsed.managedSession;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const kind = asNonEmptyString(record.kind);
+  if (!kind) return null;
+  const refreshToken = asNonEmptyString(record.refreshToken);
+  const sessionId = asNonEmptyString(record.sessionId);
+  // A credential without any renewable material is dead weight and would
+  // make every caller retry a refresh that cannot succeed.
+  if (!refreshToken && !sessionId) return null;
+  const tokenExpiresAt = parsePositiveInteger(record.tokenExpiresAt);
+  const updatedAt = asNonEmptyString(record.updatedAt);
+  return {
+    kind,
+    ...(refreshToken ? { refreshToken } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(tokenExpiresAt ? { tokenExpiresAt } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+/** Normalize a credential returned by an adapter before it is persisted. */
+export function toStoredManagedSession(
+  credential: ManagedSessionCredential,
+  now = new Date(),
+): ManagedSessionCredential {
+  return {
+    kind: credential.kind,
+    ...(credential.refreshToken ? { refreshToken: credential.refreshToken } : {}),
+    ...(credential.sessionId ? { sessionId: credential.sessionId } : {}),
+    ...(credential.tokenExpiresAt ? { tokenExpiresAt: Math.trunc(credential.tokenExpiresAt) } : {}),
+    updatedAt: now.toISOString(),
+  };
+}
 
 export type StoredSub2ApiSubscriptionSummary = SubscriptionSummary & {
   updatedAt: number;

@@ -165,6 +165,7 @@ function parseImportSummary(raw: string): ParsedSummary | null {
         || 'cookieAuth' in row
         || 'authType' in row
         || 'sub2apiAuth' in row
+        || 'managedSession' in row
       ));
     const isAllApiHubV2 = Boolean(
       accountsSection

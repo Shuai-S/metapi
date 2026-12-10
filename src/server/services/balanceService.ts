@@ -17,6 +17,7 @@ import {
   resolvePlatformUserId,
   isApiKeyConnection,
   getAutoReloginConfig,
+  getManagedSessionFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
 } from './accountExtraConfig.js';
 import { extractRuntimeHealth, setAccountRuntimeHealth, type RuntimeHealthInfo } from './accountHealthService.js';
@@ -29,6 +30,11 @@ import {
   isSub2ApiPlatform,
 } from './sub2apiManagedAuth.js';
 import { refreshSub2ApiManagedSessionSingleflight } from './sub2apiRefreshSingleflight.js';
+import {
+  ManagedSessionRefreshError,
+  refreshManagedAccountSessionSingleflight,
+  supportsManagedSessionRefresh,
+} from './managedSessionService.js';
 
 function shouldAttemptAutoRelogin(message?: string | null): boolean {
   if (!message) return false;
@@ -300,6 +306,42 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     activeExtraConfig = relogin.extraConfig;
     return true;
   };
+  // Renewing the stored dashboard session is always cheaper than a password
+  // login: sites rotate the credential on login and cap concurrent sessions, so
+  // the re-login can be rejected outright while one refresh request succeeds.
+  const tryManagedSessionRefresh = async (): Promise<'refreshed' | 'fallback' | 'abandon'> => {
+    if (!supportsManagedSessionRefresh(adapter)) return 'fallback';
+    if (!getManagedSessionFromExtraConfig(activeExtraConfig)) return 'fallback';
+    try {
+      const refreshed = await refreshManagedAccountSessionSingleflight(account.id);
+      activeAccessToken = refreshed.accessToken;
+      activeExtraConfig = refreshed.extraConfig;
+      const adoptedPlatformUserId = getPlatformUserIdFromExtraConfig(activeExtraConfig);
+      if (adoptedPlatformUserId) platformUserId = adoptedPlatformUserId;
+      return 'refreshed';
+    } catch (error) {
+      if (error instanceof ManagedSessionRefreshError && error.code === 'credentials_changed') {
+        // Another worker already replaced the credential; this attempt is stale.
+        return 'abandon';
+      }
+      console.warn(`[Balance] 账号 #${accountId} 的登录态刷新失败`, error instanceof Error ? error.name : typeof error);
+      return 'fallback';
+    }
+  };
+  const buildStaleSkip = () => ({
+    skipped: true as const,
+    reason: 'credentials_changed',
+    balance: account.balance ?? 0,
+    used: account.balanceUsed ?? 0,
+    quota: account.quota ?? 0,
+  });
+  const readBalanceAfterRecovery = async () => {
+    try {
+      balanceInfo = await readBalance(activeAccessToken);
+    } catch (retryErr) {
+      await handleBalanceError(retryErr);
+    }
+  };
 
   try {
     balanceInfo = await readBalance(activeAccessToken);
@@ -321,7 +363,11 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
         activeAccessToken = refreshed.accessToken;
         balanceInfo = await readBalance(activeAccessToken);
       } catch (retryErr) {
-        if (await tryPasswordRelogin()) {
+        const managedRefresh = await tryManagedSessionRefresh();
+        if (managedRefresh === 'abandon') return buildStaleSkip();
+        if (managedRefresh === 'refreshed') {
+          await readBalanceAfterRecovery();
+        } else if (await tryPasswordRelogin()) {
           try {
             balanceInfo = await readBalance(activeAccessToken);
           } catch (passwordRetryErr) {
@@ -332,9 +378,13 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
         }
       }
     } else if (shouldAttemptAutoRelogin(message)) {
-      // 优先走定开的存储密码重登录链（含 TOTP/协议登录/状态恢复）；
-      // 不可用时回退上游 tryAutoRelogin，保持两边原有恢复能力。
-      if (await tryPasswordRelogin()) {
+      // 优先复用已存登录态刷新访问令牌；不能刷新时才走存储密码重登录链
+      // （含 TOTP/协议登录/状态恢复），都不可用时回退上游 tryAutoRelogin。
+      const managedRefresh = await tryManagedSessionRefresh();
+      if (managedRefresh === 'abandon') return buildStaleSkip();
+      if (managedRefresh === 'refreshed') {
+        await readBalanceAfterRecovery();
+      } else if (await tryPasswordRelogin()) {
         const adoptedPlatformUserId = getPlatformUserIdFromExtraConfig(activeExtraConfig);
         if (adoptedPlatformUserId) platformUserId = adoptedPlatformUserId;
         try {

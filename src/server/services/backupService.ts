@@ -7,6 +7,7 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
 import { mergeAccountExtraConfig } from './accountExtraConfig.js';
+import type { ManagedSessionCredential } from './platforms/base.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { PLATFORM_ALIASES, detectPlatformByUrlHint } from '../../shared/platformIdentity.js';
 import { prepareImportedRuntimeSettings } from './runtimeSettingRegistry.js';
@@ -695,6 +696,29 @@ function pushDefaultImportedToken(
   });
 }
 
+/**
+ * ALL-API-Hub 行里的 managedSession 与 sub2apiAuth 走同一条恢复通道：只保留
+ * 可复用的登录态字段，缺少 kind 或凭据本体时整体丢弃，避免写入半截凭据。
+ */
+function buildImportedManagedSession(raw: unknown): ManagedSessionCredential | null {
+  if (!isRecord(raw)) return null;
+
+  const kind = asString(raw.kind);
+  const refreshToken = asString(raw.refreshToken);
+  const sessionId = asString(raw.sessionId);
+  if (!kind || (!refreshToken && !sessionId)) return null;
+
+  const tokenExpiresAt = asNumber(raw.tokenExpiresAt, 0);
+  const updatedAt = asString(raw.updatedAt);
+  return {
+    kind,
+    ...(refreshToken ? { refreshToken } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(tokenExpiresAt > 0 ? { tokenExpiresAt: Math.trunc(tokenExpiresAt) } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
 function buildAllApiHubV2AccountsSection(data: RawBackupData): {
   section: AccountsBackupSection;
   summary: NonNullable<BackupImportResult['summary']>;
@@ -713,6 +737,7 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
       || Object.prototype.hasOwnProperty.call(row, 'cookieAuth')
       || Object.prototype.hasOwnProperty.call(row, 'authType')
       || Object.prototype.hasOwnProperty.call(row, 'sub2apiAuth')
+      || Object.prototype.hasOwnProperty.call(row, 'managedSession')
     )
   ));
 
@@ -813,6 +838,7 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
     const accountInfo = isRecord(row.account_info) ? row.account_info : {};
     const cookieAuth = isRecord(row.cookieAuth) ? row.cookieAuth : {};
     const sub2apiAuth = isRecord(row.sub2apiAuth) ? row.sub2apiAuth : {};
+    const managedSession = buildImportedManagedSession(row.managedSession);
     const rawAccountId = asString(row.id) || asString(row.username) || siteName || `account-${nextAccountId}`;
     const username = asString(accountInfo.username) || asString(row.username) || rawAccountId;
     const platformUserId = asNumber(accountInfo.id, 0);
@@ -882,6 +908,9 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
       extraConfigPatch.sub2apiAuth = tokenExpiresAt > 0
         ? { refreshToken, tokenExpiresAt }
         : { refreshToken };
+    }
+    if (managedSession) {
+      extraConfigPatch.managedSession = managedSession;
     }
 
     const accountId = nextAccountId++;

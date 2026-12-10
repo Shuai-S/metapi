@@ -6,6 +6,7 @@ import {
   mergeAccountExtraConfig,
   resolvePlatformUserId,
   resolveProxyUrlFromExtraConfig,
+  toStoredManagedSession,
 } from './accountExtraConfig.js';
 import {
   decryptAccountPassword,
@@ -17,6 +18,7 @@ import {
 } from './accountTokenService.js';
 import { setAccountRuntimeHealth } from './accountHealthService.js';
 import { getAdapter } from './platforms/index.js';
+import { revokeOtherManagedSessions } from './managedSessionService.js';
 import type { ApiTokenInfo } from './platforms/base.js';
 import { withAccountProxyOverride } from './siteProxy.js';
 
@@ -102,12 +104,19 @@ async function invalidateRoutingCache(): Promise<void> {
   } catch {}
 }
 
+type PasswordReloginOrigin = 'automatic' | 'interactive';
+
 async function executePasswordRelogin(input: {
   account: AccountRow;
   site: SiteRow;
   username: string;
   password: string;
   passwordCipher?: string | null;
+  /**
+   * Automatic recovery (stored password) vs. a user re-binding the password in
+   * the UI. Only automatic recovery closes the sessions its login left behind.
+   */
+  origin?: PasswordReloginOrigin;
 }): Promise<AccountPasswordReloginResult> {
   const { account, site } = input;
   const adapter = getAdapter(site.platform);
@@ -212,6 +221,11 @@ async function executePasswordRelogin(input: {
         }
       : undefined;
   }
+  // Persist the renewable dashboard session handed back by the login so the
+  // next recovery can refresh instead of logging in with the password again.
+  if (loginResult.session && (loginResult.session.refreshToken || loginResult.session.sessionId)) {
+    extraConfigPatch.managedSession = toStoredManagedSession(loginResult.session);
+  }
 
   const extraConfig = mergeAccountExtraConfig(account.extraConfig, extraConfigPatch);
   await db.update(schema.accounts)
@@ -225,6 +239,13 @@ async function executePasswordRelogin(input: {
     })
     .where(eq(schema.accounts.id, account.id))
     .run();
+
+  // Automatic recovery only: this login left the previous dashboard sessions
+  // open, and sites cap concurrent sessions, so close them before the next
+  // renewal needs a slot. Best effort — a failed revoke never fails the login.
+  if (input.origin === 'automatic') {
+    await revokeOtherManagedSessions({ account, site, accessToken, adapter });
+  }
 
   try {
     if (apiTokens.length > 0) {
@@ -273,6 +294,7 @@ export async function reauthorizeAccountWithPassword(input: {
   accountId: number;
   username?: string | null;
   password?: string | null;
+  origin?: PasswordReloginOrigin;
 }): Promise<AccountPasswordReloginResult> {
   const loaded = await loadAccountWithSite(input.accountId);
   if (!loaded) {
@@ -327,6 +349,7 @@ export async function reauthorizeAccountWithPassword(input: {
     username,
     password,
     passwordCipher: hasExplicitPassword ? null : stored?.passwordCipher,
+    origin: input.origin ?? 'interactive',
   });
 }
 
@@ -338,6 +361,7 @@ export async function autoReloginAccountWithStoredPasswordSingleflight(
 
   const promise: Promise<AccountPasswordReloginResult> = reauthorizeAccountWithPassword({
     accountId,
+    origin: 'automatic',
   })
     .catch((error): AccountPasswordReloginResult => ({
       success: false,

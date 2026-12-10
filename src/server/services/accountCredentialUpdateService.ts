@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
-import { getAccountDisplayMetadata, hasOauthProvider, isApiKeyConnection, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, getSub2ApiAuthFromExtraConfig, mergeAccountExtraConfig, resolvePlatformUserId, resolveVerifiedPlatformUserId } from './accountExtraConfig.js';
+import { getAccountDisplayMetadata, hasOauthProvider, isApiKeyConnection, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, getSub2ApiAuthFromExtraConfig, mergeAccountExtraConfig, resolvePlatformUserId, resolveVerifiedPlatformUserId, toStoredManagedSession } from './accountExtraConfig.js';
 import { commitVerifiedAccountIdentity, ResourceIdentityError } from './accountIdentityService.js';
 import { applyAccountUpdateWorkflow } from './accountUpdateWorkflow.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
@@ -60,7 +60,13 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   }
   const updates = {
     ...input.updates, accessToken: input.accessToken, apiToken, username, status,
-    extraConfig: mergeAccountExtraConfig(baseExtraConfig, { credentialMode: 'session', ...(platformUserId !== undefined ? { platformUserId } : {}), ...(sub2apiAuth ? { sub2apiAuth } : {}) }),
+    extraConfig: mergeAccountExtraConfig(baseExtraConfig, {
+      credentialMode: 'session',
+      ...(platformUserId !== undefined ? { platformUserId } : {}),
+      ...(sub2apiAuth ? { sub2apiAuth } : {}),
+      // A pasted browser cookie hands back the renewable dashboard session.
+      ...(verified.session ? { managedSession: toStoredManagedSession(verified.session) } : {}),
+    }),
   };
   const preferredApiToken = input.updates?.apiToken !== undefined ? apiToken : verified.apiToken?.trim() || undefined;
   const result = await applyAccountUpdateWorkflow({ accountId: account.id, expectedIdentityRevision: account.identityRevision, expectedAccount: account, expectedSite: site, verifiedPlatformUserId: platformUserId, updates, preferredApiToken, refreshModels: true, continueOnError: true });

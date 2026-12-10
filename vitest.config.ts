@@ -24,6 +24,9 @@ export default defineConfig({
     exclude: [
       ...configDefaults.exclude,
       '.worktrees/**',
+      // Agent worktrees keep full copies of the tree; scanning them runs every
+      // test twice and reports stale failures from other checkouts.
+      '.agents/**',
       'dist/**',
       'release/**',
       'release-server/**',

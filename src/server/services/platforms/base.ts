@@ -82,6 +82,50 @@ export interface LoginResult {
    * session by hand.
    */
   refreshToken?: string;
+  /**
+   * Reusable dashboard session returned by the login endpoint. Adapters that
+   * fill this let Metapi renew the access token instead of creating a brand
+   * new login session on every expiry (New API caps concurrent sessions per
+   * user, so password re-logins eventually fail with `AUTH_SESSION_LIMIT`).
+   */
+  session?: ManagedSessionCredential;
+}
+
+/**
+ * Credential that can renew a dashboard access token without a password
+ * login. The shape is protocol agnostic; `kind` names the strategy so a
+ * future adapter can add its own without changing the persisted contract.
+ */
+export interface ManagedSessionCredential {
+  /** Strategy identifier, e.g. `new-api-refresh-cookie`. */
+  kind: string;
+  /** Opaque long-lived token the site rotates on every refresh. */
+  refreshToken?: string;
+  /** Dashboard session id, when the protocol needs one on refresh. */
+  sessionId?: string;
+  /** Access-token expiry as epoch milliseconds, when the site reports it. */
+  tokenExpiresAt?: number;
+  /** ISO timestamp of the last successful renewal/persistence. */
+  updatedAt?: string;
+}
+
+/** Result of renewing an access token from a stored session credential. */
+export interface ManagedSessionRefreshResult {
+  accessToken: string;
+  tokenExpiresAt?: number;
+  /** The rotated credential; the caller must persist it as-is. */
+  session: ManagedSessionCredential;
+}
+
+/**
+ * Raised when the site answered that the refresh endpoint does not exist.
+ * Callers fall back to a password login instead of retrying forever.
+ */
+export class ManagedSessionUnsupportedError extends Error {
+  constructor(message = 'site does not expose a session refresh endpoint') {
+    super(message);
+    this.name = 'ManagedSessionUnsupportedError';
+  }
 }
 
 export interface UserInfo {
@@ -99,6 +143,8 @@ export interface TokenVerifyResult {
   balance?: BalanceInfo | null;
   apiToken?: string | null;
   models?: string[];
+  /** 凭据里带回的登录态（如站点 Cookie），供后续刷新访问令牌。 */
+  session?: ManagedSessionCredential;
 }
 
 export interface ApiTokenInfo {
@@ -158,6 +204,24 @@ export interface PlatformAdapter {
   detectPrimaryUrl?(url: string, context?: PlatformDetectionContext): Promise<string | undefined>;
   resolvePrimaryUrl?(url: string, options?: { preserveVersionPrefix?: boolean }): Promise<string>;
   login(baseUrl: string, username: string, password: string): Promise<LoginResult>;
+  /**
+   * True when `refreshSession()` can renew an access token in place. Adapters
+   * without it keep the historical behaviour: the account expires and a
+   * password login creates a new session.
+   */
+  readonly supportsManagedSessionRefresh?: boolean;
+  /**
+   * Renew the dashboard access token from a stored session credential. Must
+   * return the rotated credential so the caller can persist it; reusing a
+   * rotated secret revokes the session on New API compatible sites.
+   */
+  refreshSession?(baseUrl: string, session: ManagedSessionCredential): Promise<ManagedSessionRefreshResult>;
+  /**
+   * Revoke the user's other dashboard login sessions and return how many were
+   * closed. Used after an automatic password recovery login so stale sessions
+   * do not pile up against the site's concurrent-session limit.
+   */
+  revokeOtherSessions?(baseUrl: string, accessToken: string): Promise<number | null>;
   getUserInfo(baseUrl: string, accessToken: string, platformUserId?: number): Promise<UserInfo | null>;
   verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult>;
   checkin(baseUrl: string, accessToken: string, platformUserId?: number): Promise<CheckinResult>;
