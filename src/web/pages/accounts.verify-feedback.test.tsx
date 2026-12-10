@@ -74,13 +74,14 @@ describe('Accounts verify feedback', () => {
         selects[1]!.props.onChange('10');
       });
 
-      const textareas = root.root.findAll((node) => node.type === 'textarea');
-      expect(textareas.length).toBeGreaterThan(0);
+      const tokenInput = root.root.find((node) => (
+        node.type === 'textarea'
+        && node.props.placeholder === '粘贴 Session Access Token 或浏览器 Cookie'
+      ));
 
       await act(async () => {
-        textareas[0]!.props.onChange({ target: { value: 'demo-token' } });
+        tokenInput.props.onChange({ target: { value: 'demo-token' } });
       });
-
       const verifyButton = root.root.find((node) => (
         node.type === 'button'
         && typeof node.props.onClick === 'function'
