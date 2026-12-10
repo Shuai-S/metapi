@@ -1,9 +1,5 @@
 # 🚢 部署指南
 
-[返回文档中心](./README.md)
-
----
-
 ## 支持的运行方式
 
 | 场景 | 推荐方式 | 对外访问方式 | 数据位置 |
@@ -17,33 +13,62 @@
 > - 当前不再提供 `Release` 压缩包 + Node.js 运行时的独立部署路径。
 > - 生产/长期运行请用 Docker 系列方案；桌面版面向单机本地使用；源码运行请走本地开发流程。
 
-## K3s / Helm 更新中心
+## 应用内一键升级
 
-如果你现在只是一个最普通的 Docker / Docker Compose 部署，请先跳过这节。
+Docker Compose 部署可在 **设置 → 更新中心** 升级和回滚，无需额外的集群组件或宿主机权限。
 
-这套能力只适用于：
+首次部署时请把两个目录都挂载出来：
 
-- 你已经在 K3s / Kubernetes 中部署了 Metapi
-- 而且当前 Metapi 是通过 Helm release 管理的
+```yaml
+services:
+  metapi:
+    volumes:
+      - ./data:/app/data
+      - ./runtime:/app/runtime
+    environment:
+      UPDATE_CENTER_RUNTIME_PERSISTENT: "true"
+```
 
-它不适用于：
+镜像以 UID/GID `1000:1000` 启动。使用绑定挂载时，先创建 `./data` 和
+`./runtime` 并确保该 UID/GID 可读写。旧容器若以 root 写入过这些目录，先停容器并备份，
+再在部署目录中执行 `sudo chown -R 1000:1000 ./data ./runtime`。
 
-- 只有一个裸 Docker Compose 容器
-- 想直接从管理后台更新外部 Docker 主机上的容器
+官方发布流程使用 Sigstore 对校验清单签名。应用先核对签名标识和目标 tag，
+再校验对应架构的服务器制品。
 
-但如果你是老用户，**正在计划从 Docker Compose 迁到 K3s / Helm，以获得滚动更新能力**，那么这一节和对应专题页是值得提前看的。它写的不是“怎么原地升级 Compose”，而是“迁移完成后你会如何使用更新中心”。
+`/app/runtime` 保存版本目录、当前/上一版本指针和跨重启事务状态；
+容器重建不会覆盖已经安装的版本。应用只从 Metapi 官方 GitHub Release
+下载与当前 Linux `amd64`/`arm64` 匹配的服务器制品，并在切换前完成
+HTTPS、域名、大小、SHA-256、归档、架构和 Node 主版本校验。
 
-如果你已经通过 Helm 在 K3s / Kubernetes 中部署 Metapi，并希望在管理后台中：
+启用更新中心后，选择“正式版”或“开发版”，保存后点击“检查更新”：
 
-- 查看当前运行版本
-- 检查 GitHub Releases / Docker Hub 的稳定版
-- 通过集群内 helper 手动触发一次升级
+- 正式版只接收 `vX.Y.Z`，例如 `v1.4.0`。
+- 开发版接收 `vX.Y.Z-dev.N` 以及后续更高的正式版，例如
+  `v1.4.1-dev.1` → `v1.4.1-dev.2` → `v1.4.1`。
+- 保存渠道不会立即安装版本。点击安装按钮才开始后台任务。开发版切回正式版时，
+  即使正式版版本号更低，也会提供显式切回操作。
 
-请直接阅读：
+候选版本先写入新目录并原子切换，Runner 在 60 秒内检查 `/healthz`。
+应用会核对目标版本的数据库结构指纹和迁移内容；只有兼容当前数据库的版本才能切回。
+迁移已经执行或尝试执行到更高结构时，旧代码回滚会被拒绝，页面保留原因。
+同一数据库契约下的启动失败可以自动恢复上一版本，最多一次。
+数据库不会随应用代码自动恢复。跨结构恢复时，先停止服务和自动重启，再同时还原同一次备份的数据库、data 目录与 runtime 目录（包括版本指针、事务状态和数据库兼容记录），并使用该备份对应的镜像启动。只还原数据库不足以恢复：运行时仍可能记录更高的已尝试契约。不得单独清除或降低 `database-state.json` 或 data 中的兼容记录来强行启动旧代码。
 
-- [K3s 更新中心](./k3s-update-center.md)
+数据库兼容记录会同时保存在 runtime 和数据目录：SQLite 使用数据库文件所在目录，外部数据库使用 `DATA_DIR`，记录按数据库身份隔离。它能在 runtime 卷丢失而数据卷保留时继续阻止不兼容降级。单独恢复外部数据库 dump 不会自动恢复这些记录，必须携带同一次备份的数据目录和 runtime；变更数据库地址或 SQLite 路径时也应迁移匹配记录。
 
-这页会单独说明 helper 部署、主服务 token 对齐、设置页字段含义、实际升级顺序和已知限制。
+若候选版本和自动回退都失败，Runner 会保留终止事务并阻止重启反复执行迁移。按上述匹配快照恢复后，再验证健康状态。
+
+1.3.x 用户需要先更换为 1.4.0 或更高的完整镜像，才能获得新的 Runner 和服务器更新机制。
+后续开发版和正式版都使用独立、固定的 tag 和签名制品。GitHub Latest 与 Docker `latest`
+仅指向已发布的最高正式版；开发版不会覆盖它们。
+
+从源码构建时，`npm run build:web` 按根 `package.json` 的主版本选择管理界面。v1.x 包使用原版管理界面，v2.x 包使用 V2g，两者各自从 `/` 访问，并采用同一份服务端源码和数据库迁移。Docker、独立服务包和桌面包都使用该发行版本的前端构建结果。需要指定版本时，使用对应的完整发布标签。
+
+Docker 镜像默认使用匿名卷。通过 Compose 或 Docker 命令挂载可在容器重建时复用的
+runtime 卷后，设置 `UPDATE_CENTER_RUNTIME_PERSISTENT=true` 声明持久化。
+如果 runtime 目录没有持久化标记、不可写、平台不是 Linux，或架构不在支持
+范围内，页面会明确显示“不支持”，不会执行下载和切换。
 
 ## Zeabur 一键部署
 
@@ -51,13 +76,13 @@
   <img alt="Deploy on Zeabur" src="https://zeabur.com/button.svg" height="28">
 </a>
 
-点击按钮即可一键部署到 [Zeabur](https://zeabur.com)，无需手动配置 Docker 或服务器。
+点击按钮可部署到 [Zeabur](https://zeabur.com)。仓库中的模板源文件为 [zeabur-template.yaml](https://github.com/cita-777/metapi/blob/main/zeabur-template.yaml)。
 
 模板会自动完成：
 
 - 拉取 `1467078763/metapi:latest` 镜像
 - 配置 HTTP 端口（4000）
-- 挂载持久化存储（`/app/data`）
+- 挂载持久化存储（`/app/data` 与 `/app/runtime`）
 - 分配域名
 
 部署时需要填写以下变量：
@@ -72,6 +97,8 @@
 部署完成后，通过 Zeabur 分配的域名访问后台管理面板即可。
 
 ---
+
+<a id="render-deployment"></a>
 
 ## Render 一键部署（免费 24h 运行）
 
@@ -107,7 +134,7 @@
    > ⚠️ 注意：`<HOST>`、`<USERNAME>`、`<PASSWORD>` 从 Connect 面板中获取，**数据库名必须用 `test` 而非默认的 `sys`**。
 
 > [!TIP]
-> 这里只是以TiDB作为示例，你也可以使用其他提供免费额度的云数据库方案（如 Neon、Supabase 等），只需将 `DB_TYPE` 设为对应的 `mysql` 或 `postgres`，并填入正确的连接串即可。什么？你不会其他的？把步骤复制给Gemini问他怎么改。
+> 使用 Neon、Supabase 等其他云数据库时，将 `DB_TYPE` 设为对应的 `mysql` 或 `postgres`，并填写该服务提供的连接串。
 
 ### 步骤 2：部署到 Render
 
@@ -198,20 +225,21 @@ docker run -d --name metapi \
   -e AUTH_TOKEN=your-admin-token \
   -e PROXY_TOKEN=your-proxy-sk-token \
   -e TZ=Asia/Shanghai \
+  -e UPDATE_CENTER_RUNTIME_PERSISTENT=true \
   -v ./data:/app/data \
+  -v ./runtime:/app/runtime \
   --restart unless-stopped \
   1467078763/metapi:latest
 ```
 
 > **路径说明：**
 > - `./data:/app/data` — 相对路径，数据存到当前目录下的 `data` 文件夹
+> - `./runtime:/app/runtime` — 持久化应用内升级版本与回滚状态
 > - 也可以使用绝对路径：`/your/custom/path:/app/data`
 
 ## 桌面版部署（Windows / macOS / Linux）
 
 桌面版面向个人电脑本地使用，基本安装与配置流程见 [快速上手 → 桌面版启动](./getting-started.md#方式二-桌面版启动-windows-macos-linux)。
-
-以下是部署相关的补充说明。
 
 ### 桌面版特性
 
@@ -223,16 +251,13 @@ docker run -d --name metapi \
 > 桌面版首次启动时，如果没有显式注入 `AUTH_TOKEN`，管理员登录令牌默认是 `change-me-admin-token`。
 > 这只适合本机初始调试使用，首次登录后应立即修改。
 
-> [!NOTE]
-> 服务器部署不再提供裸 Node.js Release 压缩包，统一推荐 Docker / Docker Compose。
-
 ### 桌面版升级
 
 1. 通过应用内更新提示安装新版本，或从 Releases 下载最新安装包覆盖安装
 2. 用户数据目录会保留，升级后自动继续使用原有数据
 3. 如需排查启动问题，优先查看 `app.getPath('userData')/logs` 下的最新日志
 
-Linux 安装包选择建议：
+### Linux 安装包选择
 
 - Fedora / RHEL / CentOS / openSUSE 优先使用 `.rpm`
 - Debian / Ubuntu / Linux Mint 优先使用 `.deb`
@@ -240,16 +265,16 @@ Linux 安装包选择建议：
 
 ## 本地开发运行（源码调试）
 
-开发、调试或提交 PR 的完整流程见 [快速上手 → 本地开发启动](./getting-started.md#方式三-本地开发启动) 和 [CONTRIBUTING.md](../CONTRIBUTING.md)。
-
-> [!NOTE]
-> 这条路径是开发流程，不是下载 `Release` 包后再手动跑 Node.js 的替代说法。
+开发、调试或提交 PR 的完整流程见 [快速上手 → 本地开发启动](./getting-started.md#方式三-本地开发启动) 和 [CONTRIBUTING.md](https://github.com/cita-777/metapi/blob/main/CONTRIBUTING.md)。
 
 ---
 
 ## 反向代理
 
 以下反向代理配置面向 Docker / 服务器模式。桌面版内置后端默认监听 `0.0.0.0:4000`，但通常仍作为单机桌面应用使用；如果要给局域网或公网客户端访问，请自行配置防火墙、反向代理和认证边界。若你显式设置了 `METAPI_DESKTOP_SERVER_PORT`，请把示例里的 `4000` 改成对应端口。
+
+> [!IMPORTANT]
+> Metapi 默认不信任 `X-Forwarded-For`，客户端 IP 取 TCP 直连对端。放在反向代理后面且需要 `ADMIN_IP_ALLOWLIST` 或按 IP 限流时，请把反向代理自身的地址写进 `TRUSTED_PROXIES`（逗号分隔的 IP / CIDR，例如 `127.0.0.1,172.16.0.0/12`）。只有来自这些地址的连接才会采用转发头。
 
 ### Nginx
 
@@ -313,7 +338,7 @@ docker image prune -f
 
 如果升级后出现问题，请参考 [运维手册 → 数据备份与恢复](./operations.md#数据备份) 进行回滚。
 
-核心思路：升级前备份数据目录（或数据库），出问题时停止服务、还原数据、指定旧版镜像重启。
+核心思路：升级前同时备份数据库、data 和 runtime；出问题时停止服务和自动重启，恢复同一次快照的三者，再指定匹配镜像启动并验证健康。
 
 ## 数据持久化
 

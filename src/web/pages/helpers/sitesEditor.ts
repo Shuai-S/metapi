@@ -16,12 +16,15 @@ export type SiteForm = {
   url: string;
   externalCheckinUrl: string;
   remark: string;
+  checkinPreset: string;
   platform: string;
   proxyUrl: string;
   useSystemProxy: boolean;
   apiEndpoints: SiteApiEndpointField[];
   customHeaders: SiteCustomHeaderField[];
+  customHeadersOverrideRequestHeaders: boolean;
   globalWeight: string;
+  maxConcurrency: string;
 };
 
 export type SiteEditorState =
@@ -33,6 +36,7 @@ export type SiteSavePayload = {
   url: string;
   externalCheckinUrl: string;
   remark?: string | null;
+  checkinPreset?: string;
   platform: string;
   initializationPresetId?: string | null;
   proxyUrl: string;
@@ -43,7 +47,9 @@ export type SiteSavePayload = {
     sortOrder: number;
   }>;
   customHeaders: string;
+  customHeadersOverrideRequestHeaders: boolean;
   globalWeight: number;
+  maxConcurrency?: number;
   postRefreshProbeEnabled?: boolean;
   postRefreshProbeModel?: string;
   postRefreshProbeScope?: 'single' | 'all';
@@ -77,12 +83,15 @@ export function emptySiteForm(): SiteForm {
     url: '',
     externalCheckinUrl: '',
     remark: '',
+    checkinPreset: 'auto',
     platform: '',
     proxyUrl: '',
     useSystemProxy: false,
     apiEndpoints: [emptySiteApiEndpoint()],
     customHeaders: [emptySiteCustomHeader()],
+    customHeadersOverrideRequestHeaders: false,
     globalWeight: '1',
+    maxConcurrency: '0',
   };
 }
 
@@ -134,11 +143,13 @@ function parseApiEndpointsForEditor(raw: unknown): SiteApiEndpointField[] {
   return ensureSiteApiEndpointRows(rows);
 }
 
-export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | 'customHeaders' | 'globalWeight' | 'externalCheckinUrl' | 'proxyUrl' | 'useSystemProxy' | 'remark'>> & {
+export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | 'customHeaders' | 'customHeadersOverrideRequestHeaders' | 'globalWeight' | 'externalCheckinUrl' | 'checkinPreset' | 'proxyUrl' | 'useSystemProxy' | 'remark' | 'maxConcurrency'>> & {
   externalCheckinUrl?: string | null;
   remark?: string | null;
+  checkinPreset?: string | null;
   proxyUrl?: string | null;
   useSystemProxy?: boolean | null;
+  customHeadersOverrideRequestHeaders?: boolean | null;
   apiEndpoints?: Array<{
     url?: string | null;
     enabled?: boolean | null;
@@ -147,6 +158,7 @@ export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | '
   }> | null;
   customHeaders?: string | null;
   globalWeight?: number | string | null;
+  maxConcurrency?: number | string | null;
 }): SiteForm {
   const globalWeightRaw = Number(site.globalWeight);
   const globalWeight = Number.isFinite(globalWeightRaw) && globalWeightRaw > 0 ? String(globalWeightRaw) : '1';
@@ -155,12 +167,18 @@ export function siteFormFromSite(site: Partial<Omit<SiteForm, 'apiEndpoints' | '
     url: site.url ?? '',
     externalCheckinUrl: site.externalCheckinUrl ?? '',
     remark: site.remark ?? '',
+    checkinPreset: site.checkinPreset ?? 'auto',
     platform: site.platform ?? '',
     proxyUrl: site.proxyUrl ?? '',
     useSystemProxy: !!site.useSystemProxy,
     apiEndpoints: parseApiEndpointsForEditor(site.apiEndpoints),
     customHeaders: parseCustomHeadersForEditor(site.customHeaders),
+    customHeadersOverrideRequestHeaders: !!site.customHeadersOverrideRequestHeaders,
     globalWeight,
+    // 站点表中的 0 代表不限并发，表单始终以非负整数文本编辑。
+    maxConcurrency: Number.isSafeInteger(Number(site.maxConcurrency)) && Number(site.maxConcurrency) >= 0
+      ? String(Math.trunc(Number(site.maxConcurrency)))
+      : '0',
   };
 }
 

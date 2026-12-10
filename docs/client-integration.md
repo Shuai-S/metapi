@@ -2,38 +2,62 @@
 
 本文档说明如何将下游客户端连接到 Metapi 代理网关。
 
-[返回文档中心](./README.md)
-
 ---
 
 ## 通用配置
 
-Metapi 暴露标准 OpenAI / Claude 兼容接口，下游客户端通常只需配置两项：
+下游客户端通常只需配置代理地址和访问密钥。
 
 | 配置项 | 值 |
 |--------|-----|
 | **Base URL** | 按客户端字段行为填写：会自动补 `/v1` 的字段填 `https://your-domain.com`；要求完整 API URL 的字段填 `https://your-domain.com/v1` |
-| **API Key** | 你设置的 `PROXY_TOKEN` 值，或创建的[下游 API Key](./configuration.md#下游-api-key-策略) |
+| **API Key** | 你设置的 `PROXY_TOKEN` 值，或创建的[下游 API Key](./configuration.md#_3-管理后台「下游密钥」) |
 
 模型列表自动从 `GET /v1/models` 获取，无需手动配置。
 
 > [!TIP]
 > 如果不确定客户端是否自动补 `/v1`，先试根域名，报 404 再改成带 `/v1` 的完整路径。
 
-## 支持的接口
+## 代理接口 {#支持的接口}
 
 | 接口 | 方法 | 说明 |
 |------|------|------|
-| `/v1/responses` | POST | OpenAI Responses |
+| `/v1/responses` | POST / GET | 提交 Responses 请求；GET 用于 WebSocket 升级，普通 GET 返回 426 |
+| `/v1/responses/compact` | POST | 压缩 Responses 上下文 |
 | `/v1/chat/completions` | POST | OpenAI Chat Completions |
 | `/v1/messages` | POST | Claude Messages |
+| `/v1/messages/count_tokens` | POST | 估算 Claude Messages 输入 token 数 |
 | `/v1/completions` | POST | OpenAI Completions（Legacy） |
 | `/v1/embeddings` | POST | 向量嵌入 |
-| `/v1/files` | POST / GET | OpenAI Files 上传与列举 |
-| `/v1/files/:fileId` | GET / DELETE | OpenAI Files 读取元信息与删除 |
-| `/v1/files/:fileId/content` | GET | OpenAI Files 原始内容读取 |
-| `/v1/images/generations` | POST | 图像生成 |
-| `/v1/models` | GET | 模型列表 |
+| `/v1/rerank` | POST | 按相关性重新排序文档 |
+| `/v1/search` | POST | 搜索，支持非流式请求 |
+| `/v1/files` | POST / GET | 上传文件、列出文件 |
+| `/v1/files/:fileId` | GET / DELETE | 读取文件元信息、删除文件 |
+| `/v1/files/:fileId/content` | GET | 读取文件内容 |
+| `/v1/images/generations` | POST | 生成图像 |
+| `/v1/images/edits` | POST | 编辑图像 |
+| `/v1/images/variations` | POST | 预留路由，固定返回 HTTP 400（不支持图像变体） |
+| `/v1/videos` | POST | 创建视频生成任务 |
+| `/v1/videos/:id` | GET / DELETE | 查询或删除视频任务 |
+| `/v1/models` | GET | 列出下游可见的模型 |
+| `/v1beta/models`, `/gemini/:geminiApiVersion/models` | GET | 列出 Gemini 模型 |
+| `/v1beta/models/*`, `/gemini/:geminiApiVersion/models/*` | POST | Gemini 模型操作，如 `generateContent`、`streamGenerateContent`、`countTokens` |
+| `/v1internal:generateContent`, `/v1internal:streamGenerateContent`, `/v1internal:countTokens` | POST | Gemini CLI 生成、流式生成和 token 计数 |
+
+兼容别名 `POST /chat/completions`、`POST /responses` 和 `POST /responses/compact` 分别对应上述同名 `/v1` 接口。
+
+### 图像生成
+
+`POST /v1/images/generations` 遵循 OpenAI Images API 的 JSON 请求格式。`prompt` 为必填字段，`model` 未填写时使用 `gpt-image-1`；其余图像参数（例如 `size`、`quality`、`background` 和 `output_format`）会随请求透传到实际选中的上游模型。
+
+```bash
+curl https://your-domain.com/v1/images/generations \
+  -H "Authorization: Bearer $PROXY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-image-1","prompt":"一只戴着太空头盔的橘猫","size":"1024x1024"}'
+```
+
+响应保持标准 `{ "created": ..., "data": [...] }` 结构，其中 `data` 数组至少有一项包含非空的 `url` 或 `b64_json`。如果上游返回成功状态但没有图像数据，网关会将其视为异常并按渠道策略重试，避免客户端收到无法使用的空结果。
 
 ## 已验证兼容的客户端
 
@@ -58,9 +82,7 @@ Metapi 暴露标准 OpenAI / Claude 兼容接口，下游客户端通常只需�
 | 模型提供商 → OpenAI → API 地址 | `https://your-domain.com/v1` |
 | API Key | `PROXY_TOKEN` |
 
-> 说明：Metapi 现在支持标准 OpenAI `/v1/files` 文件链路。  
-> Cherry Studio、Open WebUI 等客户端如果通过标准 OpenAI Files + `Responses` / Chat 文件块发送 PDF、Markdown、JSON、图片、音频附件，即可经由 Metapi 转发。  
-> 如果某个客户端版本仍使用私有附件协议而不是标准 `/v1/files`，则仍需单独适配。
+> Cherry Studio、Open WebUI 等客户端可通过 OpenAI `/v1/files` 上传 PDF、Markdown、JSON、图片或音频，再在 `Responses` 或 Chat 请求中引用。使用私有附件协议的客户端需要单独适配。
 
 ### Cursor
 
@@ -144,7 +166,7 @@ base_url = "https://your-domain.com/v1"
 
 除了全局 `PROXY_TOKEN`，你还可以创建多个项目级下游 Key，每个 Key 可独立配置过期时间、费用/请求上限、模型白名单、路由白名单和站点倍率，适用于多团队/多项目共用一个 Metapi 实例的场景。
 
-详细字段说明见 [配置说明 → 下游 API Key 策略](./configuration.md#下游-api-key-策略)。
+详细字段说明见 [配置说明 → 下游 API Key 策略](./configuration.md#_3-管理后台「下游密钥」)。
 
 ---
 

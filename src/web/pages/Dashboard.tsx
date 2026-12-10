@@ -1,9 +1,13 @@
-import { Suspense, lazy, useEffect, useState, useCallback } from "react";
+import { formatDateTimeInputValue, pad2 } from "../dateTime.js";
+import { PiStatus } from "../components/PiMascot.js";
+import { useSnapshotFreshness } from "../components/useSnapshotFreshness.js";
+import { dashboardPiStatus } from "./helpers/piStatus.js";
+import { Suspense, lazy, useEffect, useState, useCallback, useRef } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api.js";
 import { useToast } from "../components/Toast.js";
 import { useIsMobile } from "../components/useIsMobile.js";
-import { formatCompactTokenMetric } from "../numberFormat.js";
+import { formatCompactTokenMetric, toFiniteNumber } from "../numberFormat.js";
 
 const ModelAnalysisPanel = lazy(
   () => import("../components/ModelAnalysisPanel.js"),
@@ -22,16 +26,6 @@ function getGreeting(): string {
   if (hour < 13) return "👋 中午好";
   if (hour < 18) return "🌤️ 下午好";
   return "🌙 晚上好";
-}
-
-function safeNumber(value: unknown): number {
-  if (
-    typeof value !== "number" ||
-    Number.isNaN(value) ||
-    !Number.isFinite(value)
-  )
-    return 0;
-  return value;
 }
 
 function ChartFallback({ height = 280 }: { height?: number }) {
@@ -126,14 +120,6 @@ function getAvailabilityColor(value: number | null | undefined): string {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
-function padDateTimeSegment(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-function formatDateTimeRouteValue(value: Date): string {
-  return `${value.getFullYear()}-${padDateTimeSegment(value.getMonth() + 1)}-${padDateTimeSegment(value.getDate())}T${padDateTimeSegment(value.getHours())}:${padDateTimeSegment(value.getMinutes())}`;
-}
-
 function buildSiteLogsRoute(
   siteId: number,
   range?: { from: Date; to: Date },
@@ -141,8 +127,8 @@ function buildSiteLogsRoute(
   const params = new URLSearchParams();
   params.set("siteId", String(siteId));
   if (range) {
-    params.set("from", formatDateTimeRouteValue(range.from));
-    params.set("to", formatDateTimeRouteValue(range.to));
+    params.set("from", formatDateTimeInputValue(range.from));
+    params.set("to", formatDateTimeInputValue(range.to));
   }
   return `/logs?${params.toString()}`;
 }
@@ -202,7 +188,7 @@ function formatAvailabilityBucketLabel(bucket: SiteAvailabilityBucket): string {
     parseAvailabilityBucketStart(bucket.startUtc) ||
     parseAvailabilityBucketLabel(bucket.label);
   if (!parsed) return bucket.label;
-  return `${parsed.getFullYear()}-${padDateTimeSegment(parsed.getMonth() + 1)}-${padDateTimeSegment(parsed.getDate())} ${padDateTimeSegment(parsed.getHours())}:${padDateTimeSegment(parsed.getMinutes())}:${padDateTimeSegment(parsed.getSeconds())}`;
+  return `${formatDateTimeInputValue(parsed).replace("T", " ")}:${pad2(parsed.getSeconds())}`;
 }
 
 function buildAvailabilityBucketLogsRoute(
@@ -228,6 +214,10 @@ export default function Dashboard({
   const [loading, setLoading] = useState(true);
   const [insightsLoading, setInsightsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [snapshotReadError, setSnapshotReadError] = useState(false);
+  const snapshotRequestSequence = useRef(0);
+  const foregroundRequestSequence = useRef(0);
+  const mounted = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [siteDistribution, setSiteDistribution] = useState<any[]>([]);
   const [siteTrend, setSiteTrend] = useState<any[]>([]);
@@ -239,7 +229,11 @@ export default function Dashboard({
   const [trendDays, setTrendDays] = useState(7);
   const [showInactiveSites, setShowInactiveSites] = useState(false);
   const toast = useToast();
-  const normalizedAdminName = (adminName || "").trim() || "\u7ba1\u7406\u5458";
+  const normalizedAdminName = adminName.trim() || "\u7ba1\u7406\u5458";
+
+  const snapshotGeneratedAt = data?.generatedAt;
+  const snapshotFresh = useSnapshotFreshness(snapshotGeneratedAt);
+  const piStatus = dashboardPiStatus(data, snapshotFresh, snapshotReadError);
 
   const getSiteSpeedKey = (site: any, idx: number) => String(site?.id ?? idx);
 
@@ -249,6 +243,8 @@ export default function Dashboard({
 
   const load = useCallback(
     async (silent = false) => {
+      const requestSequence = ++snapshotRequestSequence.current;
+      const foregroundSequence = ++foregroundRequestSequence.current;
       if (!silent) setLoading(true);
       else setRefreshing(true);
       setError(null);
@@ -257,14 +253,20 @@ export default function Dashboard({
         const result = await api.getDashboardSnapshot(
           silent ? { refresh: true } : undefined,
         );
+        if (!mounted.current || requestSequence !== snapshotRequestSequence.current) return;
         setData(result);
+        setSnapshotReadError(false);
       } catch (err: any) {
+        if (!mounted.current || requestSequence !== snapshotRequestSequence.current) return;
         const message = err?.message || "加载仪表盘失败";
         setError(message);
+        setSnapshotReadError(true);
         if (silent) toast.error(message);
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (mounted.current && foregroundSequence === foregroundRequestSequence.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [toast],
@@ -292,10 +294,9 @@ export default function Dashboard({
           trendDays,
           forceRefresh ? { refresh: true } : undefined,
         );
-        setSiteDistribution(snapshot.distribution || []);
-        setSiteTrend(snapshot.trend || []);
-        const siteRows = Array.isArray(snapshot.sites) ? snapshot.sites : [];
-        setSites(siteRows.filter((site: any) => site?.status !== "disabled"));
+        setSiteDistribution(snapshot.distribution);
+        setSiteTrend(snapshot.trend);
+        setSites(snapshot.sites.filter((site: any) => site?.status !== "disabled"));
         setSiteSpeedStates({});
       } catch (err) {
         console.error("Failed to load site stats:", err);
@@ -305,6 +306,14 @@ export default function Dashboard({
     },
     [trendDays],
   );
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      snapshotRequestSequence.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     load();
@@ -321,18 +330,31 @@ export default function Dashboard({
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | null = null;
     let disposed = false;
+    let polling = false;
 
     const pollDashboard = async () => {
+      if (disposed || polling) return;
       if (
         typeof document !== "undefined" &&
         document.visibilityState !== "visible"
       )
         return;
+      polling = true;
+      const requestSequence = ++snapshotRequestSequence.current;
       try {
         const next = await api.getDashboardSnapshot();
-        if (!disposed) setData(next);
-      } catch {
-        // ignore polling errors
+        if (!disposed && requestSequence === snapshotRequestSequence.current) {
+          setData(next);
+          setSnapshotReadError(false);
+          setError(null);
+        }
+      } catch (error) {
+        if (!disposed && requestSequence === snapshotRequestSequence.current) {
+          setSnapshotReadError(true);
+          setError(error instanceof Error ? error.message : '加载仪表盘失败');
+        }
+      } finally {
+        polling = false;
       }
     };
 
@@ -378,7 +400,7 @@ export default function Dashboard({
     };
   }, []);
 
-  if (loading && !data) {
+  if (!data && (loading || !error)) {
     return (
       <div className="animate-fade-in">
         <div
@@ -390,6 +412,7 @@ export default function Dashboard({
             borderRadius: "var(--radius-sm)",
           }}
         />
+        <PiStatus {...piStatus} observedAt={snapshotGeneratedAt} />
         <div className="dashboard-stat-grid">
           {[...Array(5)].map((_, i) => (
             <div
@@ -449,6 +472,7 @@ export default function Dashboard({
         <h2 className="greeting" style={{ marginBottom: 24 }}>
           {getGreeting() + "\uFF0C" + normalizedAdminName}
         </h2>
+        <PiStatus {...piStatus} observedAt={snapshotGeneratedAt} />
         <div className="card" style={{ padding: 48, textAlign: "center" }}>
           <div
             style={{
@@ -495,23 +519,23 @@ export default function Dashboard({
     );
   }
 
-  const totalBalance = safeNumber(data?.totalBalance);
-  const totalUsed = safeNumber(data?.totalUsed || 0);
-  const todaySpend = safeNumber(data?.todaySpend || 0);
-  const todayReward = safeNumber(data?.todayReward || 0);
-  const activeAccounts = safeNumber(data?.activeAccounts);
-  const totalAccounts = safeNumber(data?.totalAccounts);
-  const todaySuccess = safeNumber(data?.todayCheckin?.success);
-  const todayTotal = safeNumber(data?.todayCheckin?.total);
-  const proxy24hSuccess = safeNumber(data?.proxy24h?.success);
-  const proxy24hTotal = safeNumber(data?.proxy24h?.total);
-  const totalTokens = safeNumber(data?.proxy24h?.totalTokens);
+  const totalBalance = toFiniteNumber(data?.totalBalance);
+  const totalUsed = toFiniteNumber(data?.totalUsed || 0);
+  const todaySpend = toFiniteNumber(data?.todaySpend || 0);
+  const todayReward = toFiniteNumber(data?.todayReward || 0);
+  const activeAccounts = toFiniteNumber(data?.activeAccounts);
+  const totalAccounts = toFiniteNumber(data?.totalAccounts);
+  const todaySuccess = toFiniteNumber(data?.todayCheckin?.success);
+  const todayTotal = toFiniteNumber(data?.todayCheckin?.total);
+  const proxy24hSuccess = toFiniteNumber(data?.proxy24h?.success);
+  const proxy24hTotal = toFiniteNumber(data?.proxy24h?.total);
+  const totalTokens = toFiniteNumber(data?.proxy24h?.totalTokens);
   const performanceWindowSeconds = Math.max(
     1,
-    safeNumber(data?.performance?.windowSeconds) || 60,
+    toFiniteNumber(data?.performance?.windowSeconds) || 60,
   );
-  const requestsPerMinute = safeNumber(data?.performance?.requestsPerMinute);
-  const tokensPerMinute = safeNumber(data?.performance?.tokensPerMinute);
+  const requestsPerMinute = toFiniteNumber(data?.performance?.requestsPerMinute);
+  const tokensPerMinute = toFiniteNumber(data?.performance?.tokensPerMinute);
   const rawSiteAvailability: SiteAvailabilitySummary[] = Array.isArray(
     insightsData?.siteAvailability,
   )
@@ -519,10 +543,8 @@ export default function Dashboard({
     : [];
   const activeSites = rawSiteAvailability
     .filter((s) => s.totalRequests > 0)
-    .sort((a, b) => (b.totalRequests || 0) - (a.totalRequests || 0));
-  const inactiveSites = rawSiteAvailability.filter(
-    (s) => !s.totalRequests || s.totalRequests === 0,
-  );
+    .sort((a, b) => b.totalRequests - a.totalRequests);
+  const inactiveSites = rawSiteAvailability.filter((s) => !s.totalRequests);
   const siteAvailability = showInactiveSites
     ? [...activeSites, ...inactiveSites]
     : activeSites;
@@ -621,6 +643,7 @@ export default function Dashboard({
         </div>
       </div>
 
+      <PiStatus {...piStatus} observedAt={snapshotGeneratedAt} />
       <div className="dashboard-stat-grid">
         <div className="stat-card animate-slide-up stagger-1">
           <div className="stat-card-header">
@@ -1032,7 +1055,7 @@ export default function Dashboard({
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr",
+          gridTemplateColumns: isMobile ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))",
           gap: 16,
           marginBottom: 24,
         }}
@@ -1251,7 +1274,7 @@ export default function Dashboard({
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: isMobile ? "1fr" : "1fr 300px",
+          gridTemplateColumns: isMobile ? "minmax(0, 1fr)" : "minmax(0, 1fr) 300px",
           gap: 16,
         }}
       >
@@ -1301,7 +1324,7 @@ export default function Dashboard({
         </div>
 
         <div
-          className="chart-container animate-slide-up stagger-9"
+          className="chart-container dashboard-site-info animate-slide-up stagger-9"
           style={{ display: "flex", flexDirection: "column" }}
         >
           <div
@@ -1312,6 +1335,8 @@ export default function Dashboard({
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: 8,
               color: "var(--color-text-primary)",
             }}
           >

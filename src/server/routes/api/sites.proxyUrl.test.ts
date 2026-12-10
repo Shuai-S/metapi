@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { describe, expect, it, beforeAll, beforeEach, afterAll } from 'vitest';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { mkdtempSync } from 'node:fs';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { describe, expect, it, beforeAll, beforeEach } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { type Duplex } from 'node:stream';
@@ -14,23 +12,15 @@ describe('sites proxy settings', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
+
   let config: ConfigModule['config'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-sites-proxy-url-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const configModule = await import('../../config.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
+    config = (await import('../../config.js')).config;
     const routesModule = await import('./sites.js');
-    config = configModule.config;
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.sitesRoutes);
+    app = await createRouteApp(routesModule.sitesRoutes);
   });
 
   beforeEach(async () => {
@@ -38,12 +28,7 @@ describe('sites proxy settings', () => {
     await db.delete(schema.sites).run();
   });
 
-  afterAll(async () => {
-    await app?.close();
-    delete process.env.DATA_DIR;
-  });
-
-  async function withHttpServer(
+async function withHttpServer(
     handler: (req: IncomingMessage, res: ServerResponse) => void,
     run: (baseUrl: string) => Promise<void>,
     connectHandler?: (req: IncomingMessage, socket: Duplex) => void,
@@ -66,7 +51,7 @@ describe('sites proxy settings', () => {
     }
   }
 
-  function writeNewApiStatusResponse(res: ServerResponse | Duplex) {
+function writeNewApiStatusResponse(res: ServerResponse | Duplex) {
     const body = JSON.stringify({
       success: true,
       data: { system_name: 'New API via proxy' },
@@ -87,7 +72,7 @@ describe('sites proxy settings', () => {
     res.end(headers);
   }
 
-  function handleNewApiStatusConnect(socket: Duplex, onStatusRequest: () => void) {
+function handleNewApiStatusConnect(socket: Duplex, onStatusRequest: () => void) {
     socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     socket.once('data', (chunk) => {
       if (chunk.toString('utf8').includes('/api/status')) {
@@ -98,7 +83,6 @@ describe('sites proxy settings', () => {
       socket.end('HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
     });
   }
-
   it('stores proxy settings, external checkin url, and custom headers when creating a site', async () => {
     const response = await app.inject({
       method: 'POST',
@@ -113,6 +97,7 @@ describe('sites proxy settings', () => {
           'cf-access-client-id': 'site-client-id',
           'x-site-scope': 'internal',
         }),
+        customHeadersOverrideRequestHeaders: true,
         externalCheckinUrl: 'https://checkin.example.com/welfare',
         globalWeight: 1.5,
       },
@@ -123,12 +108,14 @@ describe('sites proxy settings', () => {
       proxyUrl?: string | null;
       useSystemProxy?: boolean;
       customHeaders?: string | null;
+      customHeadersOverrideRequestHeaders?: boolean | null;
       externalCheckinUrl?: string | null;
       globalWeight?: number;
     };
     expect(payload.proxyUrl).toBe('socks5://127.0.0.1:1080');
     expect(payload.useSystemProxy).toBe(true);
     expect(payload.customHeaders).toBe('{"cf-access-client-id":"site-client-id","x-site-scope":"internal"}');
+    expect(payload.customHeadersOverrideRequestHeaders).toBe(true);
     expect(payload.externalCheckinUrl).toBe('https://checkin.example.com/welfare');
     expect(payload.globalWeight).toBe(1.5);
   });
@@ -278,6 +265,35 @@ describe('sites proxy settings', () => {
     expect(payload.useSystemProxy).toBe(true);
   });
 
+  it('updates custom header override priority for an existing site', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/sites',
+      payload: {
+        name: 'headers-priority-site',
+        url: 'https://headers-priority-site.example.com',
+        platform: 'new-api',
+        customHeadersOverrideRequestHeaders: true,
+      },
+    });
+    expect(created.statusCode).toBe(200);
+    expect((created.json() as { customHeadersOverrideRequestHeaders?: boolean }).customHeadersOverrideRequestHeaders)
+      .toBe(true);
+    const site = created.json() as { id: number };
+
+    const response = await app.inject({
+      method: 'PUT',
+      url: `/api/sites/${site.id}`,
+      payload: {
+        customHeadersOverrideRequestHeaders: false,
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect((response.json() as { customHeadersOverrideRequestHeaders?: boolean }).customHeadersOverrideRequestHeaders)
+      .toBe(false);
+  });
+
   it('clears optional editor fields when updating a site with empty strings', async () => {
     const created = await app.inject({
       method: 'POST',
@@ -397,6 +413,22 @@ describe('sites proxy settings', () => {
 
     expect(response.statusCode).toBe(400);
     expect((response.json() as { error?: string }).error).toContain('Invalid customHeaders');
+  });
+
+  it('rejects invalid custom header override priority flag', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/sites',
+      payload: {
+        name: 'headers-priority-site',
+        url: 'https://headers-priority-site.example.com',
+        platform: 'new-api',
+        customHeadersOverrideRequestHeaders: 'not-a-boolean',
+      },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect((response.json() as { error?: string }).error).toContain('Invalid customHeadersOverrideRequestHeaders');
   });
 
   it('rejects custom headers with non-string values', async () => {

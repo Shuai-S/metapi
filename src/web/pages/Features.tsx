@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { tr } from '../i18n.js';
 import { SESSION_CONVERTER_SUB2API_IMPORT_GROUP_STORAGE_KEY } from '../appLocalState.js';
 import {
@@ -11,6 +11,7 @@ import {
   type Sub2ApiCodexFingerprintMode,
 } from './helpers/chatGptSessionConverter.js';
 import { buildSessionDownload } from './helpers/sessionDownload.js';
+import ModernSelect from '../components/ModernSelect.js';
 import Sub2ApiModelSelector from './features/Sub2ApiModelSelector.js';
 import Sub2ApiPoolPanel from './features/Sub2ApiPoolPanel.js';
 
@@ -272,21 +273,16 @@ export default function Features() {
           <label htmlFor="session-codex-fingerprint-mode">
             {tr('Codex 指纹收敛')}
           </label>
-          <select
+          <ModernSelect
             id="session-codex-fingerprint-mode"
             value={codexFingerprintMode}
             aria-label={tr('Codex 指纹收敛')}
-            title={tr('多人共享同一 OAuth 账号时，收敛设备和会话标识；部分账号开启后可能出现额度缩水。')}
-            onChange={(event) => {
-              setCodexFingerprintMode(event.target.value as Sub2ApiCodexFingerprintMode);
-            }}
-          >
-            {SUB2API_CODEX_FINGERPRINT_MODES.map((mode) => (
-              <option key={mode} value={mode}>
-                {tr(SUB2API_CODEX_FINGERPRINT_LABELS[mode])}
-              </option>
-            ))}
-          </select>
+            onChange={(mode) => setCodexFingerprintMode(mode as Sub2ApiCodexFingerprintMode)}
+            options={SUB2API_CODEX_FINGERPRINT_MODES.map((mode) => ({
+              value: mode,
+              label: tr(SUB2API_CODEX_FINGERPRINT_LABELS[mode]),
+            }))}
+          />
           <p>{tr('部分账号开启收敛后可能出现额度缩水')}</p>
         </aside>
 

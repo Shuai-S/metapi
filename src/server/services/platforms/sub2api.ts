@@ -1,18 +1,45 @@
+import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
+import { parsePositiveInteger } from '../../shared/numbers.js';
+import { parseTimestampOrIsoDateTime } from '../../shared/dateTime.js';
 import {
-  ApiTokenGroupInfo,
+  requireBalanceNumber,
   ApiTokenInfo,
+  type ApiTokenGroupInfo,
+  selectApiTokenKey,
   BasePlatformAdapter,
   CheckinResult,
   BalanceInfo,
   CreateApiTokenOptions,
+  LoginResult,
+  type PlatformDetectionContext,
   SubscriptionPlanSummary,
   SubscriptionSummary,
-  type PlatformDetectionContext,
   type SiteAnnouncement,
   UserInfo,
 } from './base.js';
-import { stripTrailingSlashes } from '../urlNormalization.js';
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
+import { sub2ApiPrimaryUrlCandidates } from '../sub2apiPrimaryUrl.js';
+import {
+  buildEndpointModelContextLengthScope,
+  extractContextLengthsFromPayload,
+  setModelContextLengths,
+} from '../modelContextLengthCache.js';
+
 import { withSiteRecordProxyRequestInit } from '../siteProxy.js';
+
+type Sub2ApiLoginSession = {
+  accessToken: string;
+  refreshToken?: string;
+  tokenExpiresAt?: number;
+  platformUserId?: number;
+  displayName?: string;
+};
+
+type Sub2ApiFailure = {
+  status?: number;
+  code?: string;
+  message: string;
+};
 
 type Sub2ApiTokenItem = {
   id: number;
@@ -24,31 +51,61 @@ type Sub2ApiTokenItem = {
   tokenGroupRateMultiplier?: number | null;
 };
 
-function normalizeBaseUrl(baseUrl: string): string {
-  return stripTrailingSlashes(baseUrl || '');
+/** Split the `HTTP <status>: <body>` error thrown by `fetchJson` into fields. */
+function parseSub2ApiVerificationFailure(error: unknown): Sub2ApiFailure {
+  const rawMessage = error instanceof Error
+    ? error.message
+    : typeof error === 'string'
+      ? error
+      : '';
+  const httpMatch = rawMessage.match(/^HTTP\s+(\d+):\s*([\s\S]*)$/i);
+  const status = httpMatch ? Number.parseInt(httpMatch[1] || '', 10) : undefined;
+  const bodyText = httpMatch?.[2]?.trim() || '';
+
+  let payload: Record<string, unknown> | null = null;
+  if (bodyText) {
+    try {
+      const parsed = JSON.parse(bodyText) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        payload = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Plain-text body: the raw text is the message.
+    }
+  }
+
+  const reason = typeof payload?.reason === 'string' && payload.reason.trim()
+    ? payload.reason.trim()
+    : typeof payload?.code === 'string' && payload.code.trim()
+      ? payload.code.trim()
+      : undefined;
+  const message = typeof payload?.message === 'string'
+    ? payload.message.trim()
+    : bodyText && !payload
+      ? bodyText.slice(0, 240)
+      : '';
+
+  return {
+    ...(Number.isFinite(status) ? { status } : {}),
+    ...(reason ? { code: reason } : {}),
+    message: message || rawMessage.trim(),
+  };
 }
 
 /**
  * Sub2API adapter.
  *
  * Sub2API uses JWT-based auth with endpoints under /api/v1/*.
- * It does NOT support: check-in.
+ * Login exchanges an email and password for an access token and an optional
+ * refresh token via `POST /api/v1/auth/login`.
  * Balance is derived from a USD amount returned by /api/v1/auth/me.
  */
 export class Sub2ApiAdapter extends BasePlatformAdapter {
   readonly platformName = 'sub2api';
+  override readonly supportsCheckinPresets = true;
 
   private roundCurrency(value: number): number {
     return Math.round(value * 1_000_000) / 1_000_000;
-  }
-
-  private parsePositiveInteger(raw: unknown): number | undefined {
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.trunc(raw);
-    if (typeof raw === 'string') {
-      const parsed = Number.parseInt(raw.trim(), 10);
-      if (!Number.isNaN(parsed) && parsed > 0) return parsed;
-    }
-    return undefined;
   }
 
   private parseNonNegativeInteger(raw: unknown): number | undefined {
@@ -73,74 +130,6 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return undefined;
   }
 
-  private parseDateTime(raw: unknown): string | undefined {
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-      const ms = raw > 10_000_000_000 ? raw : raw * 1000;
-      return new Date(ms).toISOString();
-    }
-    if (typeof raw !== 'string') return undefined;
-    const trimmed = raw.trim();
-    if (!trimmed) return undefined;
-
-    const numeric = Number(trimmed);
-    if (Number.isFinite(numeric) && numeric > 0) {
-      const ms = numeric > 10_000_000_000 ? numeric : numeric * 1000;
-      return new Date(ms).toISOString();
-    }
-
-    const parsed = Date.parse(trimmed);
-    if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
-    return undefined;
-  }
-
-  private parseExpiresInSeconds(raw: unknown): number | undefined {
-    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.trunc(raw);
-    if (typeof raw === 'string') {
-      const parsed = Number.parseInt(raw.trim(), 10);
-      if (Number.isFinite(parsed) && parsed > 0) return parsed;
-    }
-    return undefined;
-  }
-
-  private parseLoginCredentials(raw: unknown): {
-    accessToken: string;
-    refreshToken?: string;
-    tokenExpiresAt?: number;
-    username?: string;
-  } | null {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-    const data = raw as Record<string, unknown>;
-    const accessToken = this.stripBearerPrefix(
-      typeof data.access_token === 'string'
-        ? data.access_token
-        : (typeof data.accessToken === 'string' ? data.accessToken : ''),
-    );
-    if (!accessToken) return null;
-
-    const refreshToken = typeof data.refresh_token === 'string'
-      ? data.refresh_token.trim()
-      : (typeof data.refreshToken === 'string' ? data.refreshToken.trim() : '');
-    const expiresInSeconds = this.parseExpiresInSeconds(data.expires_in ?? data.expiresIn);
-    const user = data.user && typeof data.user === 'object' && !Array.isArray(data.user)
-      ? data.user as Record<string, unknown>
-      : null;
-    const username = this.getDisplayName(
-      typeof user?.username === 'string'
-        ? user.username
-        : (typeof data.username === 'string' ? data.username : ''),
-      typeof user?.email === 'string'
-        ? user.email
-        : (typeof data.email === 'string' ? data.email : ''),
-    );
-
-    return {
-      accessToken,
-      ...(refreshToken ? { refreshToken } : {}),
-      ...(expiresInSeconds ? { tokenExpiresAt: Date.now() + expiresInSeconds * 1000 } : {}),
-      ...(username ? { username } : {}),
-    };
-  }
-
   private parseSubscriptionItem(raw: unknown): SubscriptionPlanSummary | null {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
 
@@ -151,10 +140,10 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
 
     const normalized: SubscriptionPlanSummary = {};
 
-    const id = this.parsePositiveInteger(item.id);
+    const id = parsePositiveInteger(item.id);
     if (id) normalized.id = id;
 
-    const groupId = this.parsePositiveInteger(item.group_id ?? item.groupId ?? group?.id);
+    const groupId = parsePositiveInteger(item.group_id ?? item.groupId ?? group?.id);
     if (groupId) normalized.groupId = groupId;
 
     const groupNameCandidates = [
@@ -177,7 +166,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       normalized.status = item.status.trim();
     }
 
-    const expiresAt = this.parseDateTime(
+    const expiresAt = parseTimestampOrIsoDateTime(
       item.expires_at
       ?? item.expiresAt
       ?? item.expired_at
@@ -315,7 +304,6 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     }
     return undefined;
   }
-
   private parseGroupDetail(raw: unknown): ApiTokenGroupInfo | null {
     if (raw == null) return null;
     if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
@@ -329,7 +317,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     if (typeof raw !== 'object' || Array.isArray(raw)) return null;
 
     const item = raw as Record<string, unknown>;
-    const numericId = this.parsePositiveInteger(
+    const numericId = parsePositiveInteger(
       item.id
       ?? item.group_id
       ?? item.groupId
@@ -378,7 +366,6 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
     };
   }
-
   private normalizeGroupDetails(groups: ApiTokenGroupInfo[]): ApiTokenGroupInfo[] {
     const byValue = new Map<string, ApiTokenGroupInfo>();
     for (const group of groups) {
@@ -409,7 +396,16 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     }
     return Array.from(byValue.values());
   }
-
+  private findGroupDetail(groups: ApiTokenGroupInfo[], value?: string | null): ApiTokenGroupInfo | null {
+    const normalized = (value || '').trim();
+    if (!normalized) return null;
+    return groups.find((group) => {
+      const candidates = [group.value, group.id, group.name]
+        .map((candidate) => String(candidate || '').trim())
+        .filter(Boolean);
+      return candidates.includes(normalized);
+    }) || null;
+  }
   private parseTokenItems(payload: any): Sub2ApiTokenItem[] {
     const source = payload?.data ?? payload;
     const rawItems = (() => {
@@ -585,19 +581,19 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   private resolveModelEndpoints(baseUrl: string): string[] {
-    const normalizedBase = normalizeBaseUrl(baseUrl);
+    const normalizedBase = stripTrailingSlashes(baseUrl);
     if (!normalizedBase) return [];
     if (/\/models$/i.test(normalizedBase)) return [normalizedBase];
-    if (/\/(?:antigravity\/)?v\d+(?:\.\d+)?(?:beta)?$/i.test(normalizedBase)) {
-      return [`${normalizedBase}/models`];
-    }
     if (/\/antigravity$/i.test(normalizedBase)) {
       return [
         `${normalizedBase}/v1/models`,
         `${normalizedBase}/v1beta/models`,
       ];
     }
+    // A version suffix can be an API root or part of the deployment path.
+    const isVersioned = /\/(?:antigravity\/)?v\d+(?:\.\d+)?(?:beta)?$/i.test(normalizedBase);
     return [
+      ...(isVersioned ? [`${normalizedBase}/models`] : []),
       `${normalizedBase}/v1/models`,
       `${normalizedBase}/api/v1/models`,
       `${normalizedBase}/v1beta/models`,
@@ -606,7 +602,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   private resolveManagementBaseUrl(baseUrl: string): string {
-    let normalizedBase = normalizeBaseUrl(baseUrl);
+    let normalizedBase = stripTrailingSlashes(baseUrl);
     if (!normalizedBase) return normalizedBase;
 
     const suffixes = [
@@ -624,7 +620,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       changed = false;
       for (const suffix of suffixes) {
         if (!normalizedBase.toLowerCase().endsWith(suffix)) continue;
-        const trimmed = normalizeBaseUrl(normalizedBase.slice(0, -suffix.length));
+        const trimmed = stripTrailingSlashes(normalizedBase.slice(0, -suffix.length));
         if (!trimmed || trimmed === normalizedBase) continue;
         normalizedBase = trimmed;
         changed = true;
@@ -656,18 +652,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return [];
   }
 
-  private findGroupDetail(groups: ApiTokenGroupInfo[], value?: string | null): ApiTokenGroupInfo | null {
-    const normalized = (value || '').trim();
-    if (!normalized) return null;
-    return groups.find((group) => {
-      const candidates = [group.value, group.id, group.name]
-        .map((candidate) => String(candidate || '').trim())
-        .filter(Boolean);
-      return candidates.includes(normalized);
-    }) || null;
-  }
-
-  private async fetchModelsByToken(baseUrl: string, token: string): Promise<string[]> {
+  private async fetchModelsByToken(baseUrl: string, token: string, contextSourceScope?: string): Promise<string[]> {
     const authToken = this.normalizeTokenKeyForCompare(token);
     if (!authToken) return [];
 
@@ -676,6 +661,10 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
         const res = await this.fetchJson<any>(url, {
           headers: { Authorization: `Bearer ${authToken}` },
         });
+        setModelContextLengths(
+          extractContextLengthsFromPayload(res),
+          contextSourceScope || buildEndpointModelContextLengthScope(baseUrl),
+        );
         const models = this.extractModelIds(res);
         if (models.length > 0) return models;
       } catch {}
@@ -695,19 +684,41 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   async detect(url: string, context?: PlatformDetectionContext): Promise<boolean> {
-    const normalized = (url || '').toLowerCase();
-    if (normalized.includes('sub2api')) return true;
+    return url.toLowerCase().includes('sub2api') || !!await this.detectPrimaryUrl(url, context);
+  }
 
-    const base = normalizeBaseUrl(url);
-    const { fetch } = await import('undici');
+  async detectPrimaryUrl(url: string, context?: PlatformDetectionContext): Promise<string | undefined> {
+    return this.probePrimaryUrls(sub2ApiPrimaryUrlCandidates(url), context);
+  }
+
+  async resolvePrimaryUrl(url: string, { preserveVersionPrefix = false } = {}): Promise<string> {
+    const candidates = sub2ApiPrimaryUrlCandidates(url);
+    const [normalized, deployment] = candidates;
+    if (preserveVersionPrefix) return deployment;
+    if (normalized === deployment) return normalized;
+    // A bare version segment is ambiguous. Recheck on save rather than trusting
+    // a client-supplied deployment prefix or stripping a verified installation.
+    return await this.probePrimaryUrls(candidates) ?? normalized;
+  }
+
+  private async probePrimaryUrls(candidates: [string, string], context?: PlatformDetectionContext): Promise<string | undefined> {
+    const signal = AbortSignal.timeout(5000);
+    const bases = [...new Set(candidates)].filter(Boolean);
+    const matches = await Promise.all(bases.map((base) => this.probePrimaryUrl(base, signal, context)));
+    return bases.find((_, index) => matches[index]);
+  }
+
+  private async probePrimaryUrl(base: string, signal: AbortSignal, context?: PlatformDetectionContext): Promise<boolean> {
     const probeEndpoint = async (path: string) => {
       try {
-        const requestInit = {
+        const requestInit: UndiciRequestInit = {
           method: 'GET',
-          signal: AbortSignal.timeout(5000),
+          // Redirected responses are not evidence for the requested deployment base.
+          redirect: 'manual',
+          signal,
         };
         return await fetch(
-          `${base}${path}`,
+`${base}${path}`,
           context?.siteProxy
             ? withSiteRecordProxyRequestInit(context.siteProxy, requestInit)
             : requestInit,
@@ -717,13 +728,13 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       }
     };
 
-    const matchSub2ApiErrorEnvelope = async (res: {
-      headers: { get(name: string): string | null };
-      json: () => Promise<unknown>;
-    } | null): Promise<boolean> => {
+    const matchSub2ApiErrorEnvelope = async (res: Awaited<ReturnType<typeof probeEndpoint>>): Promise<boolean> => {
       if (!res) return false;
       const contentType = res.headers.get('content-type') || '';
-      if (!contentType.toLowerCase().includes('application/json')) return false;
+      if (!contentType.toLowerCase().includes('application/json') || (res.status >= 300 && res.status < 400)) {
+        await res.body?.cancel().catch(() => {});
+        return false;
+      }
       const body = await res.json().catch(() => null) as Record<string, unknown> | null;
       if (!body || typeof body !== 'object') return false;
       const rawCode = body.code;
@@ -756,9 +767,12 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     const rootProbe = await probeEndpoint('/');
     if (!rootProbe) return false;
     const rootType = rootProbe.headers.get('content-type') || '';
-    if (!rootType.toLowerCase().includes('text/html')) return false;
+    if (!rootProbe.ok || !rootType.toLowerCase().includes('text/html')) {
+      await rootProbe.body?.cancel().catch(() => {});
+      return false;
+    }
     const rootText = await rootProbe.text().catch(() => '');
-    return /<title>\s*sub2api\b/i.test(rootText);
+    return /<title[^>]*>\s*sub2api\b/i.test(rootText);
   }
 
   /**
@@ -803,7 +817,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     id: number;
     username: string;
     email: string;
-    balance: number;
+    balance: unknown;
   }> {
     const endpoint = '/api/v1/auth/me';
     const res = await this.fetchJson<any>(`${baseUrl}${endpoint}`, {
@@ -818,15 +832,11 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       throw new Error(`Invalid user ID in response from ${endpoint}`);
     }
 
-    const balance = typeof data.balance === 'number' ? data.balance
-      : typeof data.balance === 'string' ? Number.parseFloat(data.balance)
-      : 0;
-
     return {
       id,
       username: typeof data.username === 'string' ? data.username : '',
       email: typeof data.email === 'string' ? data.email : '',
-      balance: Number.isFinite(balance) ? balance : 0,
+      balance: data.balance,
     };
   }
 
@@ -838,40 +848,191 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return Math.round(Math.max(0, balanceUsd) * 500000);
   }
 
-  // --- Login ---
+  // --- Login: email + password (JWT session) ---
+  //
+  // Sub2API exposes `POST /api/v1/auth/login` (JSON: Email + Password) and
+  // answers `{ code: 0, data: { access_token, refresh_token, expires_in, user } }`.
+  // Login used to be hard-coded as unsupported, which forced users to log in
+  // through a browser and copy the session by hand; the refresh token issued
+  // here lets the caller renew the session automatically.
   override async login(
     baseUrl: string,
     username: string,
     password: string,
-  ): Promise<{
-    success: boolean;
-    accessToken?: string;
-    username?: string;
-    refreshToken?: string;
-    tokenExpiresAt?: number;
-    message?: string;
-  }> {
-    const endpoint = '/api/v1/auth/login';
-    try {
-      const res = await this.fetchJson<any>(`${normalizeBaseUrl(baseUrl)}${endpoint}`, {
-        method: 'POST',
-        body: JSON.stringify({ email: username, password }),
-      });
-      const data = this.parseSub2ApiEnvelope<any>(res, endpoint);
-      const credentials = this.parseLoginCredentials(data);
-      if (!credentials) {
-        return { success: false, message: '登录失败：未获取到 Sub2API 访问令牌' };
-      }
-      return {
-        success: true,
-        accessToken: credentials.accessToken,
-        username: credentials.username || username,
-        refreshToken: credentials.refreshToken,
-        tokenExpiresAt: credentials.tokenExpiresAt,
-      };
-    } catch (err: any) {
-      return { success: false, message: err?.message || 'Sub2API 登录请求失败' };
+  ): Promise<LoginResult> {
+    const identifier = username.trim();
+    if (!identifier || !password) {
+      return { success: false, message: '请输入 Sub2API 站点的邮箱和密码' };
     }
+
+    const normalizedBase = stripTrailingSlashes(baseUrl);
+    const endpoint = '/api/v1/auth/login';
+
+    let session: Sub2ApiLoginSession | null = null;
+    let envelopeMessage = '';
+    try {
+      const payload = await this.fetchJson<unknown>(`${normalizedBase}${endpoint}`, {
+        method: 'POST',
+        body: JSON.stringify({ email: identifier, password }),
+      });
+      session = this.parseSub2ApiLoginSession(payload);
+      if (!session && this.isSub2ApiTotpChallenge(payload)) {
+        return {
+          success: false,
+          message: '该账号启用了两步验证 (TOTP)，登录需要动态验证码；请先关闭 2FA 或改用 Session 方式绑定',
+        };
+      }
+      if (!session) {
+        envelopeMessage = this.readEnvelopeString(payload, ['message', 'error', 'reason']);
+      }
+    } catch (error) {
+      const failure = parseSub2ApiVerificationFailure(error);
+      const rawMessage = failure.message || (error instanceof Error ? error.message : '');
+      return {
+        success: false,
+        message: this.describeSub2ApiLoginFailure(rawMessage, failure.code),
+      };
+    }
+
+    if (!session) {
+      return { success: false, message: this.describeSub2ApiLoginFailure(envelopeMessage) };
+    }
+
+    // The login payload already carries `user`; only fill the gaps from
+    // /api/v1/auth/me, and never fail the login when that probe fails.
+    let platformUserId = session.platformUserId;
+    let displayName = session.displayName || '';
+    if (!platformUserId || !displayName) {
+      try {
+        const me = await this.fetchAuthMe(normalizedBase, session.accessToken);
+        platformUserId = platformUserId ?? me.id;
+        displayName = displayName || this.getDisplayName(me.username, me.email);
+      } catch {
+        // Best-effort enrichment only.
+      }
+    }
+
+    return {
+      success: true,
+      accessToken: session.accessToken,
+      refreshToken: session.refreshToken,
+      ...(session.tokenExpiresAt ? { tokenExpiresAt: session.tokenExpiresAt } : {}),
+      username: displayName || identifier,
+      ...(platformUserId ? { platformUserId } : {}),
+    };
+  }
+
+  private readEnvelopeString(payload: unknown, keys: string[]): string {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return '';
+    const envelope = payload as Record<string, unknown>;
+    for (const key of keys) {
+      const value = envelope[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    return '';
+  }
+
+  private readEnvelopeNumber(payload: Record<string, unknown>, keys: string[]): number {
+    for (const key of keys) {
+      const value = payload[key];
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+      if (typeof value === 'string' && value.trim()) {
+        const parsed = Number(value.trim());
+        if (Number.isFinite(parsed)) return parsed;
+      }
+    }
+    return Number.NaN;
+  }
+
+  /**
+   * Parse `{ code: 0, data: { access_token, refresh_token, expires_in } }`.
+   *
+   * `expires_in` is the documented shape; when a deployment omits it we fall
+   * back to the JWT `exp` claim so callers still get a renewal deadline.
+   */
+  private parseSub2ApiLoginSession(payload: unknown): Sub2ApiLoginSession | null {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+    const envelope = payload as Record<string, unknown>;
+    const code = typeof envelope.code === 'number'
+      ? envelope.code
+      : typeof envelope.code === 'string'
+        ? Number.parseInt(envelope.code.trim(), 10)
+        : Number.NaN;
+    if (!Number.isFinite(code) || code !== 0) return null;
+
+    const data = envelope.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    const body = data as Record<string, unknown>;
+
+    const accessToken = this.readEnvelopeString(body, ['access_token', 'accessToken', 'token']);
+    const refreshToken = this.readEnvelopeString(body, ['refresh_token', 'refreshToken']);
+    if (!accessToken) return null;
+
+    const expiresInSeconds = this.readEnvelopeNumber(body, ['expires_in', 'expiresIn']);
+    const tokenExpiresAt = Number.isFinite(expiresInSeconds) && expiresInSeconds > 0
+      ? Date.now() + Math.trunc(expiresInSeconds) * 1000
+      : this.resolveJwtExpiryMs(accessToken);
+
+    // AuthResponse carries `user`, which saves an /api/v1/auth/me round trip.
+    const user = body.user && typeof body.user === 'object' && !Array.isArray(body.user)
+      ? body.user as Record<string, unknown>
+      : null;
+    const platformUserId = user ? parsePositiveInteger(user.id) : undefined;
+    const displayName = user
+      ? this.getDisplayName(
+        typeof user.username === 'string' ? user.username : '',
+        typeof user.email === 'string' ? user.email : '',
+      )
+      : '';
+
+    return {
+      accessToken,
+      ...(refreshToken ? { refreshToken } : {}),
+      ...(tokenExpiresAt ? { tokenExpiresAt } : {}),
+      ...(platformUserId ? { platformUserId } : {}),
+      ...(displayName ? { displayName } : {}),
+    };
+  }
+
+  private isSub2ApiTotpChallenge(payload: unknown): boolean {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+    const data = (payload as Record<string, unknown>).data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    return (data as Record<string, unknown>).requires_2fa === true;
+  }
+
+  private resolveJwtExpiryMs(token: string): number | undefined {
+    const parts = token.split('.');
+    if (parts.length < 3 || !parts[1]) return undefined;
+    try {
+      const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as unknown;
+      if (!claims || typeof claims !== 'object' || Array.isArray(claims)) return undefined;
+      const exp = (claims as Record<string, unknown>).exp;
+      const expSeconds = typeof exp === 'number'
+        ? exp
+        : typeof exp === 'string'
+          ? Number.parseInt(exp.trim(), 10)
+          : Number.NaN;
+      if (!Number.isFinite(expSeconds) || expSeconds <= 0) return undefined;
+      return Math.trunc(expSeconds) * 1000;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private describeSub2ApiLoginFailure(message: string, reason?: string): string {
+    const text = message.trim();
+    const reasonText = (reason || '').trim();
+    const suffix = reasonText ? ` (${reasonText})` : '';
+    const lowered = text.toLowerCase();
+    if (/invalid email or password|invalid credentials|incorrect (email|password|username)/.test(lowered)) {
+      return `Sub2API 登录失败：邮箱或密码不正确${suffix}`;
+    }
+    if (/turnstile|captcha|challenge|risk/i.test(lowered)) {
+      return `Sub2API 登录被站点验证码/风控拦截，请在站点侧完成验证后重试${suffix}`;
+    }
+    if (text) return `Sub2API 登录失败：${text}`;
+    return 'Sub2API 登录失败：站点未返回可用会话';
   }
 
   // --- User Info ---
@@ -897,14 +1058,15 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
 
   // --- Balance ---
   async getBalance(baseUrl: string, accessToken: string): Promise<BalanceInfo> {
-    const normalizedBase = normalizeBaseUrl(baseUrl);
+    const normalizedBase = stripTrailingSlashes(baseUrl);
     const [user, subscriptionSummary] = await Promise.all([
       this.fetchAuthMe(normalizedBase, accessToken),
       this.fetchSubscriptionSummary(normalizedBase, accessToken),
     ]);
-    const quotaValue = this.usdToQuota(user.balance);
+    const quotaValue = this.usdToQuota(requireBalanceNumber(user.balance));
     // Sub2API only provides current balance, no usage breakdown
     return {
+      currency: 'USD',
       balance: quotaValue / 500000,
       used: 0,
       quota: quotaValue / 500000,
@@ -913,25 +1075,35 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   // --- Models: Standard OpenAI-compatible endpoint ---
-  async getModels(baseUrl: string, apiToken: string): Promise<string[]> {
-    const normalizedBase = normalizeBaseUrl(baseUrl);
-    const managementBase = this.resolveManagementBaseUrl(normalizedBase);
-    const directModels = await this.fetchModelsByToken(normalizedBase, apiToken);
+  async getModels(
+    baseUrl: string,
+    apiToken: string,
+    _platformUserId?: number,
+    contextSourceScope?: string,
+  ): Promise<string[]> {
+    const normalizedBase = stripTrailingSlashes(baseUrl);
+    const directModels = await this.fetchModelsByToken(normalizedBase, apiToken, contextSourceScope);
     if (directModels.length > 0) return directModels;
 
-    // Session JWT cannot access /v1/models directly; discover a user key first.
-    const discoveredApiToken = await this.getApiToken(managementBase, apiToken);
-    if (!discoveredApiToken) return [];
-    if (this.normalizeTokenKeyForCompare(discoveredApiToken) === this.normalizeTokenKeyForCompare(apiToken)) {
-      return [];
+    // Discover a user key without discarding a possible deployment prefix.
+    const managementBases = new Set([normalizedBase, this.resolveManagementBaseUrl(normalizedBase)]);
+    const triedTokens = new Set([this.normalizeTokenKeyForCompare(apiToken)]);
+    for (const managementBase of managementBases) {
+      const discoveredApiToken = await this.getApiToken(managementBase, apiToken);
+      if (!discoveredApiToken) continue;
+      const tokenKey = this.normalizeTokenKeyForCompare(discoveredApiToken);
+      if (triedTokens.has(tokenKey)) continue;
+      triedTokens.add(tokenKey);
+      const models = await this.fetchModelsByToken(normalizedBase, discoveredApiToken, contextSourceScope);
+      if (models.length > 0) return models;
     }
-    return this.fetchModelsByToken(normalizedBase, discoveredApiToken);
+    return [];
   }
 
   override async getSiteAnnouncements(baseUrl: string, accessToken: string): Promise<SiteAnnouncement[]> {
     try {
       const endpoint = '/api/v1/announcements?page=1&page_size=100';
-      const res = await this.fetchJson<any>(`${normalizeBaseUrl(baseUrl)}${endpoint}`, {
+      const res = await this.fetchJson<any>(`${stripTrailingSlashes(baseUrl)}${endpoint}`, {
         headers: this.buildAuthHeader(accessToken),
       });
       const data = this.parseSub2ApiEnvelope<any>(res, endpoint);
@@ -964,42 +1136,38 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   }
 
   override async getApiTokens(baseUrl: string, accessToken: string): Promise<ApiTokenInfo[]> {
-    try {
-      const normalizedBase = normalizeBaseUrl(baseUrl);
-      const keys = await this.listApiKeys(normalizedBase, accessToken);
-      const needsGroupDetails = keys.some((item) => (
-        item.tokenGroup
-        && (!item.tokenGroupName || item.tokenGroupRateMultiplier === undefined)
-      ));
-      const groupDetails = needsGroupDetails
-        ? await this.listGroupDetails(normalizedBase, accessToken)
-        : [];
-      return keys.map((item) => {
-        const groupDetail = this.findGroupDetail(groupDetails, item.tokenGroup);
-        const tokenInfo: ApiTokenInfo = {
-          name: item.name,
-          key: item.key,
-          enabled: item.enabled,
-        };
-        if (item.tokenGroup) tokenInfo.tokenGroup = item.tokenGroup;
-        const tokenGroupName = item.tokenGroupName || groupDetail?.name;
-        if (tokenGroupName) tokenInfo.tokenGroupName = tokenGroupName;
-        const tokenGroupRateMultiplier = item.tokenGroupRateMultiplier ?? groupDetail?.rateMultiplier;
-        if (tokenGroupRateMultiplier !== undefined) tokenInfo.tokenGroupRateMultiplier = tokenGroupRateMultiplier;
-        return tokenInfo;
-      });
-    } catch {
-      return [];
-    }
+    const normalizedBase = stripTrailingSlashes(baseUrl);
+    const keys = await this.listApiKeys(normalizedBase, accessToken);
+    const needsGroupDetails = keys.some((item) => (
+      item.tokenGroup
+      && (!item.tokenGroupName || item.tokenGroupRateMultiplier === undefined)
+    ));
+    const groupDetails = needsGroupDetails
+      ? await this.listGroupDetails(normalizedBase, accessToken)
+      : [];
+    return keys.map((item) => {
+      const tokenInfo: ApiTokenInfo = {
+        name: item.name,
+        key: item.key,
+        enabled: item.enabled,
+      };
+      if (item.tokenGroup) tokenInfo.tokenGroup = item.tokenGroup;
+      const groupDetail = this.findGroupDetail(groupDetails, item.tokenGroup);
+      const tokenGroupName = item.tokenGroupName || groupDetail?.name;
+      if (tokenGroupName) tokenInfo.tokenGroupName = tokenGroupName;
+      const tokenGroupRateMultiplier = item.tokenGroupRateMultiplier ?? groupDetail?.rateMultiplier;
+      if (tokenGroupRateMultiplier !== undefined) tokenInfo.tokenGroupRateMultiplier = tokenGroupRateMultiplier;
+      return tokenInfo;
+    });
   }
 
   override async getApiToken(baseUrl: string, accessToken: string): Promise<string | null> {
-    const tokens = await this.listApiKeys(normalizeBaseUrl(baseUrl), accessToken);
-    return tokens.find((token) => token.enabled !== false)?.key || tokens[0]?.key || null;
+    const tokens = await this.getApiTokens(baseUrl, accessToken);
+    return selectApiTokenKey(tokens);
   }
 
   override async getUserGroupDetails(baseUrl: string, accessToken: string): Promise<ApiTokenGroupInfo[]> {
-    const normalizedBase = normalizeBaseUrl(baseUrl);
+    const normalizedBase = stripTrailingSlashes(baseUrl);
     const directGroups = await this.listGroupDetails(normalizedBase, accessToken);
     if (directGroups.length > 0) return directGroups;
 
@@ -1020,7 +1188,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     _platformUserId?: number,
     options?: CreateApiTokenOptions,
   ): Promise<boolean> {
-    const normalizedBase = normalizeBaseUrl(baseUrl);
+    const normalizedBase = stripTrailingSlashes(baseUrl);
     const payload: Record<string, unknown> = {
       name: (options?.name || '').trim() || 'metapi',
     };
@@ -1064,14 +1232,9 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     const targetKey = this.normalizeTokenKeyForCompare(tokenKey);
     if (!targetKey) return false;
 
-    const normalizedBase = normalizeBaseUrl(baseUrl);
-    let tokenId: number | null = null;
-    try {
-      const items = await this.listApiKeys(normalizedBase, accessToken);
-      tokenId = items.find((item) => this.normalizeTokenKeyForCompare(item.key) === targetKey)?.id || null;
-    } catch {
-      return false;
-    }
+    const normalizedBase = stripTrailingSlashes(baseUrl);
+    const items = await this.listApiKeys(normalizedBase, accessToken);
+    const tokenId = items.find((item) => this.normalizeTokenKeyForCompare(item.key) === targetKey)?.id;
 
     // Upstream key already absent means local deletion is safe.
     if (!tokenId) return true;

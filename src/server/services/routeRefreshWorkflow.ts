@@ -1,24 +1,26 @@
 import { startBackgroundTask } from './backgroundTaskService.js';
 import {
   rebuildTokenRoutesFromAvailability,
+  type RebuildTokenRoutesOptions,
   refreshModelsAndRebuildRoutes as refreshModelsAndRebuildRoutesViaModelService,
 } from './modelService.js';
 
-export async function rebuildRoutesOnly() {
-  return rebuildTokenRoutesFromAvailability();
+export async function rebuildRoutesOnly(options: RebuildTokenRoutesOptions = {}) {
+  return rebuildTokenRoutesFromAvailability(options);
 }
 
 export async function rebuildRoutesBestEffort() {
   try {
     await rebuildRoutesOnly();
     return true;
-  } catch {
+  } catch (error) {
+    console.warn('[route-refresh] 重建路由失败', error);
     return false;
   }
 }
 
-export async function refreshModelsAndRebuildRoutes() {
-  return refreshModelsAndRebuildRoutesViaModelService();
+export async function refreshModelsAndRebuildRoutes(options: RebuildTokenRoutesOptions = {}) {
+  return refreshModelsAndRebuildRoutesViaModelService(options);
 }
 
 export function queueRefreshModelsAndRebuildRoutesTask(input: {

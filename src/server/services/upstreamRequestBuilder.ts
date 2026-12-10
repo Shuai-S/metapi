@@ -1,3 +1,5 @@
+import { asTrimmedString, isNonNullObject } from '../shared/values.js';
+import { headerValueToString, getInputHeader } from '../shared/headers.js';
 import type { UpstreamEndpoint } from '../proxy-core/orchestration/upstreamRequest.js';
 import { resolveProviderProfile } from '../proxy-core/providers/registry.js';
 import { config } from '../config.js';
@@ -17,17 +19,7 @@ import {
 } from '../transformers/gemini/generate-content/requestBridge.js';
 import {
   buildClaudeRuntimeHeaders,
-  getInputHeader,
-  headerValueToString,
 } from '../proxy-core/providers/headerUtils.js';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object';
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
 
 function resolveRequestedModelForPayloadRules(input: {
   modelName: string;
@@ -39,12 +31,12 @@ function resolveRequestedModelForPayloadRules(input: {
     asTrimmedString(input.responsesOriginalBody?.model)
     || asTrimmedString(input.claudeOriginalBody?.model)
     || asTrimmedString(input.openaiBody.model)
-    || asTrimmedString(input.modelName)
+    || input.modelName.trim()
   );
 }
 
-function normalizePlatformName(platform: unknown): string {
-  return asTrimmedString(platform).toLowerCase();
+function normalizePlatformName(platform?: string): string {
+  return platform?.trim().toLowerCase() ?? '';
 }
 
 const HOP_BY_HOP_HEADERS = new Set([
@@ -91,8 +83,6 @@ const METAPI_INTERNAL_HEADER_BLOCKLIST = new Set([
   'x-metapi-responses-websocket-mode',
   'x-metapi-responses-websocket-transport',
 ]);
-
-const ANTIGRAVITY_RUNTIME_USER_AGENT = 'antigravity/1.19.6 darwin/arm64';
 
 function shouldSkipPassthroughHeader(key: string): boolean {
   if (HOP_BY_HOP_HEADERS.has(key) || BLOCKED_PASSTHROUGH_HEADERS.has(key)) return true;
@@ -229,19 +219,6 @@ function stripClaudeMessagesContinuationFields(
   return next;
 }
 
-function buildAntigravityRuntimeHeaders(input: {
-  baseHeaders: Record<string, string>;
-  stream: boolean;
-}): Record<string, string> {
-  const headers: Record<string, string> = {
-    Authorization: input.baseHeaders.Authorization,
-    'Content-Type': 'application/json',
-    Accept: input.stream ? 'text/event-stream' : 'application/json',
-    'User-Agent': ANTIGRAVITY_RUNTIME_USER_AGENT,
-  };
-  return headers;
-}
-
 function ensureStreamAcceptHeader(
   headers: Record<string, string>,
   stream: boolean,
@@ -287,10 +264,10 @@ function ensureResponsesAcceptHeader(
 }
 
 function normalizeResponsesFallbackChatFunctionTool(rawTool: unknown): Record<string, unknown> | null {
-  if (!isRecord(rawTool)) return null;
+  if (!isNonNullObject(rawTool)) return null;
   if (asTrimmedString(rawTool.type).toLowerCase() !== 'function') return null;
 
-  if (isRecord(rawTool.function)) {
+  if (isNonNullObject(rawTool.function)) {
     const name = asTrimmedString(rawTool.function.name);
     if (!name) return null;
     return {
@@ -332,10 +309,10 @@ function normalizeResponsesFallbackChatToolChoice(
     return undefined;
   }
 
-  if (!isRecord(rawToolChoice)) return undefined;
+  if (!isNonNullObject(rawToolChoice)) return undefined;
   if (asTrimmedString(rawToolChoice.type).toLowerCase() !== 'function') return undefined;
 
-  const nestedFunction = isRecord(rawToolChoice.function) ? rawToolChoice.function : null;
+  const nestedFunction = isNonNullObject(rawToolChoice.function) ? rawToolChoice.function : null;
   const name = asTrimmedString(nestedFunction?.name ?? rawToolChoice.name);
   if (!name || !allowedToolNames.has(name)) return undefined;
 
@@ -367,7 +344,7 @@ function sanitizeResponsesFallbackChatBody(
   const allowedToolNames = new Set(
     normalizedTools
       .map((tool) => (
-        isRecord(tool.function)
+        isNonNullObject(tool.function)
           ? asTrimmedString(tool.function.name)
           : ''
       ))
@@ -384,10 +361,6 @@ function sanitizeResponsesFallbackChatBody(
   }
 
   return next;
-}
-
-function toFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 function normalizeSub2ApiResponsesBodyForProxy(
@@ -424,7 +397,7 @@ export function buildUpstreamEndpointRequest(input: {
   headers: Record<string, string>;
   body: Record<string, unknown>;
   runtime?: {
-    executor: 'default' | 'codex' | 'gemini-cli' | 'antigravity' | 'claude';
+    executor: 'default' | 'codex' | 'gemini-native' | 'gemini-cli' | 'antigravity' | 'claude';
     modelName?: string;
     stream?: boolean;
     oauthProjectId?: string | null;
@@ -440,8 +413,47 @@ export function buildUpstreamEndpointRequest(input: {
   const isInternalGeminiUpstream = isGeminiCliUpstream || isAntigravityUpstream;
   const isClaudeOauthUpstream = isClaudeUpstream && input.oauthProvider === 'claude';
 
+  const hasAssistantToolCallHistory = (body: Record<string, unknown>): boolean => {
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    return messages.some((message) => (
+      isNonNullObject(message)
+      && asTrimmedString(message.role).toLowerCase() === 'assistant'
+      && Array.isArray(message.tool_calls)
+      && message.tool_calls.length > 0
+    ));
+  };
+
+  const resolveGeminiNativeEndpointPath = (stream: boolean): string => {
+    if (input.siteUrl) {
+      let parsedSiteUrl: URL;
+      try {
+        parsedSiteUrl = new URL(input.siteUrl);
+      } catch {
+        throw new Error('Gemini native API requires a valid HTTPS site URL');
+      }
+      if (parsedSiteUrl.protocol !== 'https:') {
+        throw new Error('Gemini native API requires an HTTPS site URL');
+      }
+    }
+    const normalizedModel = input.modelName.trim().replace(/^models\//, '');
+    const encodedModel = normalizedModel
+      .split('/')
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+    const params = new URLSearchParams();
+    if (stream) params.set('alt', 'sse');
+    // Gemini's native API-key authentication is query based. The compatibility
+    // path normally uses an OpenAI-style bearer header, but this fallback is
+    // dispatched to /v1beta/models and must carry the key explicitly.
+    params.set('key', input.tokenValue);
+    const suffix = params.toString();
+    return `${stream
+      ? `/v1beta/models/${encodedModel}:streamGenerateContent`
+      : `/v1beta/models/${encodedModel}:generateContent`}${suffix ? `?${suffix}` : ''}`;
+  };
+
   const resolveGeminiEndpointPath = (endpoint: UpstreamEndpoint): string => {
-    const normalizedSiteUrl = asTrimmedString(input.siteUrl).toLowerCase();
+    const normalizedSiteUrl = input.siteUrl?.trim().toLowerCase() ?? '';
     const openAiCompatBase = /\/openai(?:\/|$)/.test(normalizedSiteUrl);
     if (openAiCompatBase) {
       return endpoint === 'responses'
@@ -526,10 +538,10 @@ export function buildUpstreamEndpointRequest(input: {
             : sitePlatform === 'claude'
               ? 'claude'
               : 'default'
-    ) as 'default' | 'codex' | 'gemini-cli' | 'antigravity' | 'claude',
+    ) as 'default' | 'codex' | 'gemini-native' | 'gemini-cli' | 'antigravity' | 'claude',
     modelName: input.modelName,
     stream: input.stream,
-    oauthProjectId: asTrimmedString(input.oauthProjectId) || null,
+    oauthProjectId: input.oauthProjectId?.trim() || null,
   };
   const requestedModelForPayloadRules = resolveRequestedModelForPayloadRules(input);
   const applyConfiguredPayloadRules = <T extends Record<string, unknown>>(body: T): T => (
@@ -571,6 +583,31 @@ export function buildUpstreamEndpointRequest(input: {
       body: configuredGeminiRequest,
       action: input.stream ? 'streamGenerateContent' : 'generateContent',
     });
+  }
+
+  if (isGeminiUpstream && input.endpoint === 'chat' && hasAssistantToolCallHistory(openaiBody)) {
+    const geminiRequest = buildGeminiGenerateContentRequestFromOpenAi({
+      body: openaiBody,
+      modelName: input.modelName,
+    });
+    const configuredGeminiRequest = applyConfiguredPayloadRules(geminiRequest);
+    const action = input.stream ? 'streamGenerateContent' : 'generateContent';
+    const nativeHeaders = { ...ensureStreamAcceptHeader(commonHeaders, input.stream) };
+    // Do not send the compatibility bearer credential to the native endpoint;
+    // the API key in the query string above is the canonical Gemini auth mode.
+    delete nativeHeaders.Authorization;
+    return {
+      path: resolveGeminiNativeEndpointPath(input.stream),
+      headers: nativeHeaders,
+      body: configuredGeminiRequest,
+      runtime: {
+        executor: 'gemini-native',
+        modelName: input.modelName,
+        stream: input.stream,
+        oauthProjectId: null,
+        action,
+      },
+    };
   }
 
   if (input.endpoint === 'messages') {

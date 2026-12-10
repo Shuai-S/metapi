@@ -4,6 +4,7 @@ import { fetch as undiciFetch } from 'undici';
 import { db, schema } from '../db/index.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 import { decryptSecret, encryptSecret } from './accountCredentialService.js';
+import { isRecord } from '../shared/values.js';
 
 const SETTING_KEY = 'sub2api_pool_config_v1';
 const PUSH_LEDGER_SETTING_KEY = 'sub2api_pool_push_ledger_v1';
@@ -100,10 +101,6 @@ export class Sub2ApiPoolError extends Error {
     super(message);
     this.name = 'Sub2ApiPoolError';
   }
-}
-
-function isRecord(value: unknown): value is JsonRecord {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function toInteger(value: unknown, fallback: number, min: number, max: number): number {

@@ -1,3 +1,4 @@
+import { fetch } from 'undici';
 import {
   StandardApiProviderAdapterBase,
   normalizePlatformBaseUrl,
@@ -24,7 +25,6 @@ export class CliProxyApiAdapter extends StandardApiProviderAdapterBase {
 
     try {
       const base = normalizePlatformBaseUrl(url);
-      const { fetch } = await import('undici');
       const requestInit = {
         method: 'GET',
         signal: AbortSignal.timeout(5000),
@@ -58,11 +58,12 @@ export class CliProxyApiAdapter extends StandardApiProviderAdapterBase {
     }
   }
 
-  async getModels(baseUrl: string, apiToken: string): Promise<string[]> {
+  async getModels(baseUrl: string, apiToken: string, _platformUserId?: number, contextSourceScope?: string): Promise<string[]> {
     return this.fetchModelsFromStandardEndpoint({
       baseUrl,
       headers: { Authorization: `Bearer ${apiToken}` },
       resolveUrl: resolveVersionedModelsUrl,
+      contextSourceScope,
     });
   }
 }

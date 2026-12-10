@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import type { RequestInit as UndiciRequestInit } from 'undici';
+import { fetch, type RequestInit as UndiciRequestInit } from 'undici';
+import { parseFiniteNumber } from '../../shared/numbers.js';
 import { withSiteProxyRequestInit, withSiteRecordProxyRequestInit, type SiteProxyConfigLike } from '../siteProxy.js';
 
 export interface CheckinResult {
@@ -28,7 +28,16 @@ export interface SubscriptionSummary {
   subscriptions: SubscriptionPlanSummary[];
 }
 
+/** 上游余额缺失或无效时拒绝把失败读取当成 0；允许协议中的有限数字字符串。 */
+export function requireBalanceNumber(value: unknown): number {
+  const amount = parseFiniteNumber(value);
+  if (amount !== undefined) return amount;
+  throw new Error('上游未返回有效余额');
+}
+
 export interface BalanceInfo {
+  /** 本次可靠货币观察的单位；缺失表示不可用于余额阈值告警。 */
+  currency?: 'USD';
   balance: number;
   used: number;
   quota: number;
@@ -37,14 +46,30 @@ export interface BalanceInfo {
   subscriptionSummary?: SubscriptionSummary;
 }
 
-interface LoginResult {
+export function emptyBalance(): BalanceInfo {
+  return { balance: 0, used: 0, quota: 0 };
+}
+
+export interface LoginResult {
   success: boolean;
   accessToken?: string;
   username?: string;
-  platformUserId?: number;
-  refreshToken?: string;
   tokenExpiresAt?: number;
   message?: string;
+  /**
+   * Site-side user id (the value of the `New-Api-User` header).
+   * Most New API compatible sites return it in the login payload as
+   * `data.id`, so adapters can surface it here instead of forcing callers
+   * to guess it from the username or re-discover it on every request.
+   */
+  platformUserId?: number;
+  /**
+   * Long-lived refresh token returned by session-based logins (currently
+   * Sub2API's `POST /api/v1/auth/login`). Callers persist it so the access
+   * token can be rotated later without asking the user to paste a new
+   * session by hand.
+   */
+  refreshToken?: string;
 }
 
 export interface UserInfo {
@@ -56,6 +81,8 @@ export interface UserInfo {
 
 export interface TokenVerifyResult {
   tokenType: 'session' | 'apikey' | 'unknown';
+  /** 认证成功后上游返回的用户 ID，持久化时优先于用户名推断。 */
+  platformUserId?: number;
   userInfo?: UserInfo | null;
   balance?: BalanceInfo | null;
   apiToken?: string | null;
@@ -76,6 +103,10 @@ export interface ApiTokenGroupInfo {
   name: string;
   id?: string | null;
   rateMultiplier?: number | null;
+}
+
+export function selectApiTokenKey(tokens: ApiTokenInfo[]): string | null {
+  return tokens.find((token) => token.enabled !== false)?.key || tokens[0]?.key || null;
 }
 
 export interface SiteAnnouncement {
@@ -108,13 +139,18 @@ export type PlatformDetectionContext = {
 
 export interface PlatformAdapter {
   readonly platformName: string;
+  readonly supportsCheckinPresets: boolean;
+  readonly supportsCheckin?: boolean;
   detect(url: string, context?: PlatformDetectionContext): Promise<boolean>;
+  /** Returns the deployment base that answered a platform probe, if any. */
+  detectPrimaryUrl?(url: string, context?: PlatformDetectionContext): Promise<string | undefined>;
+  resolvePrimaryUrl?(url: string, options?: { preserveVersionPrefix?: boolean }): Promise<string>;
   login(baseUrl: string, username: string, password: string): Promise<LoginResult>;
   getUserInfo(baseUrl: string, accessToken: string, platformUserId?: number): Promise<UserInfo | null>;
   verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult>;
   checkin(baseUrl: string, accessToken: string, platformUserId?: number): Promise<CheckinResult>;
   getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo>;
-  getModels(baseUrl: string, token: string, platformUserId?: number): Promise<string[]>;
+  getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
   getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null>;
   getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenInfo[]>;
   getSiteAnnouncements(baseUrl: string, accessToken: string, platformUserId?: number): Promise<SiteAnnouncement[]>;
@@ -126,11 +162,13 @@ export interface PlatformAdapter {
 
 export abstract class BasePlatformAdapter implements PlatformAdapter {
   abstract readonly platformName: string;
+  readonly supportsCheckinPresets: boolean = false;
+  readonly supportsCheckin: boolean = false;
 
   abstract detect(url: string, context?: PlatformDetectionContext): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;
   abstract getBalance(baseUrl: string, accessToken: string): Promise<BalanceInfo>;
-  abstract getModels(baseUrl: string, token: string, platformUserId?: number): Promise<string[]>;
+  abstract getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string): Promise<string[]>;
 
   async verifyToken(baseUrl: string, token: string, _platformUserId?: number): Promise<TokenVerifyResult> {
     // 1. Try as session/access token first (for management APIs)
@@ -146,7 +184,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     // 2. Try as API key (for /v1/models)
     try {
       const models = await this.getModels(baseUrl, token);
-      if (models && models.length > 0) {
+      if (models.length > 0) {
         return { tokenType: 'apikey', models };
       }
     } catch {}
@@ -173,6 +211,42 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     }
   }
 
+  /**
+   * Pull the site-side user id out of the login payload.
+   *
+   * New API compatible sites return `{ success: true, data: { id, ... } }` on
+   * `/api/user/login`, so the id is already there at login time. Without it,
+   * callers fall back to `guessPlatformUserIdFromUsername()`, which only works
+   * when the username happens to end with the id.
+   *
+   * This lives on the base adapter so every subclass benefits. Veloera, for
+   * one, inherits `login()` as-is, yet its `authHeaders()` only sends
+   * `Veloera-User` / `New-API-User` / `User-id` when an id was resolved — so
+   * without this it hits the same e-mail-login failure.
+   */
+  protected extractLoginUserId(payload: any): number | undefined {
+    const candidates: unknown[] = [
+      payload?.data?.id,
+      payload?.data?.user?.id,
+      payload?.user?.id,
+      payload?.id,
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate === 'number') {
+        if (Number.isSafeInteger(candidate) && candidate > 0) return candidate;
+        continue;
+      }
+      // Only accept a string that is *entirely* digits. `Number.parseInt` would
+      // happily turn "80305abc" or "80305.9" into 80305 and we would then send a
+      // wrong `New-Api-User` header.
+      if (typeof candidate === 'string' && /^\d+$/.test(candidate.trim())) {
+        const value = Number(candidate.trim());
+        if (Number.isSafeInteger(value) && value > 0) return value;
+      }
+    }
+    return undefined;
+  }
+
   async login(baseUrl: string, username: string, password: string): Promise<LoginResult> {
     try {
       const res = await this.fetchJson<any>(`${baseUrl}/api/user/login`, {
@@ -184,6 +258,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
           success: true,
           accessToken: typeof res.data === 'string' ? res.data : res.data.token || res.data.access_token,
           username,
+          platformUserId: this.extractLoginUserId(res),
         };
       }
       return { success: false, message: res?.message || '登录失败' };
@@ -250,7 +325,6 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     options?: UndiciRequestInit,
     context?: PlatformDetectionContext,
   ): Promise<T> {
-    const { fetch } = await import('undici');
     const requestOptions: UndiciRequestInit = {
       ...options,
       body: options?.body ?? undefined,
@@ -267,10 +341,5 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
       throw new Error(`HTTP ${res.status}: ${await res.text()}`);
     }
     return res.json() as Promise<T>;
-  }
-
-  protected buildNoticeSourceKey(content: string): string {
-    const normalized = (content || '').trim();
-    return `notice:${createHash('sha1').update(normalized).digest('hex')}`;
   }
 }

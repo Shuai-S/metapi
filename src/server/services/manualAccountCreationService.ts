@@ -1,21 +1,25 @@
-import { eq } from 'drizzle-orm';
+import { withTimeout } from '../shared/async.js';
+import { getNextAccountSortOrder } from './accountSortOrder.js';
+import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
 import { startBackgroundTask } from './backgroundTaskService.js';
 import { getAdapter } from './platforms/index.js';
 import {
-  guessPlatformUserIdFromUsername,
+  resolveVerifiedPlatformUserId,
   mergeAccountExtraConfig,
   type AccountCredentialMode,
 } from './accountExtraConfig.js';
 import { runWithSiteApiEndpointPool } from './siteApiEndpointService.js';
 import { type AccountCreatePayload } from '../contracts/accountsRoutePayloads.js';
 import { convergeAccountMutation } from './accountMutationWorkflow.js';
+import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
 
-const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
+export const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
 
 type AccountInitializationParams = {
   accountId: number;
+  expectedIdentityRevision: number;
   site: typeof schema.sites.$inferSelect;
   adapter: NonNullable<ReturnType<typeof getAdapter>>;
   tokenType: 'session' | 'apikey' | 'unknown';
@@ -45,31 +49,11 @@ export type CreateManualAccountResult = {
   message?: string;
 };
 
-async function withTimeout<T>(fn: () => Promise<T>, timeoutMs: number, timeoutMessage: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  try {
-    return await Promise.race([
-      fn(),
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-function buildAccountVerifyTimeoutMessage(): string {
+export function buildAccountVerifyTimeoutMessage(): string {
   return `Token verification timed out (${Math.max(1, Math.round(ACCOUNT_VERIFY_TIMEOUT_MS / 1000))}s)`;
 }
 
-async function getNextAccountSortOrder(): Promise<number> {
-  const rows = await db.select({ sortOrder: schema.accounts.sortOrder }).from(schema.accounts).all();
-  const max = rows.reduce((currentMax, row) => Math.max(currentMax, row.sortOrder || 0), -1);
-  return max + 1;
-}
-
-async function getModelsWithSiteApiEndpointPool(
+export async function getModelsWithSiteApiEndpointPool(
   site: typeof schema.sites.$inferSelect,
   adapter: NonNullable<ReturnType<typeof getAdapter>>,
   accessToken: string,
@@ -92,6 +76,7 @@ async function getModelsWithSiteApiEndpointPool(
 
 async function initializeAccountInBackground({
   accountId,
+  expectedIdentityRevision,
   site,
   adapter,
   tokenType,
@@ -111,14 +96,16 @@ async function initializeAccountInBackground({
   let fetchedUpstreamTokens: Array<{ name?: string | null; key?: string | null; enabled?: boolean | null; tokenGroup?: string | null }> = [];
   if (tokenType === 'session' && accessToken) {
     try {
-      const syncedTokens = await adapter.getApiTokens(site.url, accessToken, platformUserId);
-      summary.syncedTokenCount = Array.isArray(syncedTokens) ? syncedTokens.length : 0;
-      fetchedUpstreamTokens = Array.isArray(syncedTokens) ? syncedTokens : [];
-    } catch {}
+      fetchedUpstreamTokens = await adapter.getApiTokens(site.url, accessToken, platformUserId);
+      summary.syncedTokenCount = fetchedUpstreamTokens.length;
+    } catch (error) {
+      console.warn(`[AccountInit] 账号 #${accountId} 的令牌列表读取失败`, error instanceof Error ? error.name : typeof error);
+    }
   }
 
   const convergence = await convergeAccountMutation({
     accountId,
+    expectedIdentityRevision,
     preferredApiToken: tokenType === 'session' ? apiToken : null,
     defaultTokenSource: 'manual',
     ensurePreferredTokenBeforeSync: tokenType === 'session',
@@ -157,14 +144,20 @@ function normalizeOptionalRemark(input: unknown): string | null {
   return trimmed || null;
 }
 
-export async function createManualAccount({
+export async function createManualAccount(input: CreateManualAccountParams): Promise<CreateManualAccountResult> {
+  const parsedProxy = parseSiteProxyUrlInput(input.body.proxyUrl);
+  if (!parsedProxy.valid) throw new Error('Invalid proxyUrl');
+  return withAccountProxyOverride(parsedProxy.proxyUrl, () => createManualAccountWithProxy(input, parsedProxy.proxyUrl));
+}
+
+async function createManualAccountWithProxy({
   body,
   site,
   adapter,
   credentialMode,
   rawAccessToken,
   usernameOverride,
-}: CreateManualAccountParams): Promise<CreateManualAccountResult> {
+}: CreateManualAccountParams, proxyUrl: string | null): Promise<CreateManualAccountResult> {
   let username = typeof usernameOverride === 'string'
     ? usernameOverride.trim()
     : (body.username || '').trim();
@@ -172,6 +165,7 @@ export async function createManualAccount({
   let apiToken = (body.apiToken || '').trim();
   let tokenType: 'session' | 'apikey' | 'unknown' = 'unknown';
   let verifiedModels: string[] = [];
+  let verifiedPlatformUserId: number | undefined;
 
   if (credentialMode === 'apikey') {
     if (body.skipModelFetch === true) {
@@ -185,9 +179,7 @@ export async function createManualAccount({
         rawAccessToken,
         body.platformUserId,
       );
-      verifiedModels = Array.isArray(models)
-        ? models.filter((item) => typeof item === 'string' && item.trim().length > 0)
-        : [];
+      verifiedModels = models.filter((item) => typeof item === 'string' && item.trim().length > 0);
       if (verifiedModels.length === 0) {
         const error = new Error('API Key 验证失败：未获取到可用模型');
         (error as Error & { requiresVerification?: boolean }).requiresVerification = true;
@@ -205,6 +197,7 @@ export async function createManualAccount({
       buildAccountVerifyTimeoutMessage(),
     );
     tokenType = verifyResult.tokenType;
+    verifiedPlatformUserId = verifyResult.platformUserId;
     if (tokenType === 'unknown') {
       const error = new Error('Token 验证失败，请先点击“验证 Token”，验证成功后再绑定账号');
       (error as Error & { requiresVerification?: boolean }).requiresVerification = true;
@@ -217,7 +210,7 @@ export async function createManualAccount({
 
     if (tokenType === 'session') {
       if (!username && verifyResult.userInfo?.username) username = String(verifyResult.userInfo.username).trim();
-      if (!apiToken && verifyResult.apiToken) apiToken = String(verifyResult.apiToken).trim();
+      if (!apiToken && verifyResult.apiToken) apiToken = verifyResult.apiToken.trim();
     } else if (tokenType === 'apikey') {
       accessToken = '';
       if (!apiToken) apiToken = rawAccessToken;
@@ -227,14 +220,13 @@ export async function createManualAccount({
     }
   }
 
-  const resolvedPlatformUserId =
-    body.platformUserId || guessPlatformUserIdFromUsername(username) || undefined;
+  const resolvedPlatformUserId = resolveVerifiedPlatformUserId(verifiedPlatformUserId, body.platformUserId, username);
   const resolvedCredentialMode: AccountCredentialMode = tokenType === 'apikey' ? 'apikey' : 'session';
-  const extraConfigPatch: Record<string, unknown> = { credentialMode: resolvedCredentialMode };
+  const extraConfigPatch: Record<string, unknown> = { credentialMode: resolvedCredentialMode, proxyUrl: proxyUrl ?? undefined };
   if (resolvedPlatformUserId) {
     extraConfigPatch.platformUserId = resolvedPlatformUserId;
   }
-  if ((site.platform || '').toLowerCase() === 'sub2api') {
+  if (site.platform.toLowerCase() === 'sub2api') {
     const managedRefreshToken = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
     const managedTokenExpiresAt = typeof body.tokenExpiresAt === 'number'
       ? Math.trunc(body.tokenExpiresAt)
@@ -245,21 +237,23 @@ export async function createManualAccount({
         : { refreshToken: managedRefreshToken };
     }
   }
-  const extraConfig = mergeAccountExtraConfig(undefined, extraConfigPatch);
+  const extraConfig = mergeAccountExtraConfig(undefined, { ...extraConfigPatch, displayName: body.displayName, note: body.note });
 
   const result = await insertAndGetById<typeof schema.accounts.$inferSelect>({
     table: schema.accounts,
     idColumn: schema.accounts.id,
     values: {
       siteId: body.siteId,
+      status: body.status ?? 'active',
       username: username || undefined,
       remark: normalizeOptionalRemark(body.remark),
       accessToken,
       apiToken: apiToken || undefined,
       checkinEnabled: tokenType === 'session' ? (body.checkinEnabled ?? true) : false,
       extraConfig,
-      isPinned: false,
-      sortOrder: await getNextAccountSortOrder(),
+      isPinned: body.isPinned ?? false,
+      sortOrder: body.sortOrder ?? await getNextAccountSortOrder(),
+      unitCost: body.unitCost,
     },
     insertErrorMessage: '创建账号失败',
     loadErrorMessage: '创建账号失败',
@@ -279,8 +273,9 @@ export async function createManualAccount({
         successMessage: () => `${taskTitle}已完成`,
         failureMessage: (currentTask) => `${taskTitle}失败：${currentTask.error || 'unknown error'}`,
       },
-      async () => initializeAccountInBackground({
+      async () => withAccountProxyOverride(proxyUrl, () => initializeAccountInBackground({
         accountId: result.id,
+        expectedIdentityRevision: result.identityRevision,
         site,
         adapter,
         tokenType,
@@ -288,13 +283,13 @@ export async function createManualAccount({
         apiToken,
         platformUserId: resolvedPlatformUserId,
         skipModelFetch: body.skipModelFetch,
-      }),
+      })),
     );
     queuedTaskId = task.id;
     queuedMessage = buildQueuedAccountInitializationMessage(tokenType, body.skipModelFetch);
   }
 
-  const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, result.id)).get();
+  const account: typeof schema.accounts.$inferSelect | undefined = await db.select().from(schema.accounts).where(and(eq(schema.accounts.id, result.id), eq(schema.accounts.identityRevision, result.identityRevision))).get();
   if (!account) {
     throw new Error('创建账号失败');
   }

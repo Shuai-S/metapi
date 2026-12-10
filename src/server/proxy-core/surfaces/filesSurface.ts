@@ -7,7 +7,7 @@ import {
   saveProxyFile,
   softDeleteProxyFileByPublicIdForOwner,
 } from '../../services/proxyFileStore.js';
-import { ensureMultipartBufferParser, parseMultipartFormData } from '../../routes/proxy/multipart.js';
+import { ensureMultipartBufferParser, parseMultipartFormData } from '../../services/multipart.js';
 import {
   isSupportedConversationFileMimeType,
   resolveConversationFileMimeType,
@@ -62,7 +62,7 @@ export async function filesProxyRoute(app: FastifyInstance) {
     }
 
     const fileEntry = formData.get('file');
-    if (!fileEntry || typeof fileEntry !== 'object' || typeof (fileEntry as File).arrayBuffer !== 'function') {
+    if (fileEntry === null || typeof fileEntry === 'string') {
       return invalidRequest(reply, 'file field is required');
     }
 

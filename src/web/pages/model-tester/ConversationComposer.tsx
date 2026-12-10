@@ -15,7 +15,7 @@ type ConversationComposerProps = {
   conversationFileAccept: string;
   conversationFileHint: string;
   conversationFiles: ConversationDraftFile[];
-  conversationFileInputRef: React.RefObject<HTMLInputElement>;
+  conversationFileInputRef: React.RefObject<HTMLInputElement | null>;
   input: string;
   canSend: boolean;
   inputBaseStyle: React.CSSProperties;
@@ -52,7 +52,7 @@ export default function ConversationComposer({
           padding: '10px 12px',
           borderRadius: 'var(--radius-md)',
           border: '1px solid var(--color-border-light)',
-          background: 'var(--color-bg-subtle)',
+          background: 'var(--color-bg)',
         }}>
           <input
             ref={conversationFileInputRef}

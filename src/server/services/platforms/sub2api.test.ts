@@ -1,7 +1,12 @@
+import '../../test-fixtures/isolatedDb.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { Sub2ApiAdapter } from './sub2api.js';
+import {
+  clearModelContextLengthCache,
+  getModelContextLength,
+} from '../modelContextLengthCache.js';
 
 describe('Sub2ApiAdapter', () => {
   let server: ReturnType<typeof createServer> | undefined;
@@ -35,9 +40,7 @@ describe('Sub2ApiAdapter', () => {
 
   it('detects sub2api from URL', async () => {
     expect(await adapter.detect('https://sub2api.example.com')).toBe(true);
-    await startServer((_req, res) => {
-      res.writeHead(404).end();
-    });
+    await startServer((_req, res) => res.writeHead(404).end());
     expect(await adapter.detect(baseUrl)).toBe(false);
   });
 
@@ -63,6 +66,20 @@ describe('Sub2ApiAdapter', () => {
     });
 
     expect(await adapter.detect(baseUrl)).toBe(true);
+  });
+
+  it.each(['models', 'title'])('detects a versioned deployment base using its %s response', async (signal) => {
+    await startServer((req, res) => {
+      if (signal === 'models' && req.url === '/v1/v1/models') {
+        res.writeHead(401, { 'Content-Type': 'application/json' }).end(JSON.stringify({ code: 'API_KEY_REQUIRED' }));
+      } else if (signal === 'title' && req.url === '/v1/') {
+        res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Sub2API Console</title>');
+      } else {
+        res.writeHead(404).end();
+      }
+    });
+
+    expect(await adapter.detectPrimaryUrl(`${baseUrl}/v1`)).toBe(`${baseUrl}/v1`);
   });
 
   it('does not mis-detect generic json 401 responses', async () => {
@@ -262,6 +279,47 @@ describe('Sub2ApiAdapter', () => {
     expect(models).toEqual(['gpt-4o', 'claude-3-opus']);
   });
 
+  it.each([
+    ['/v1', '/v1/models'],
+    ['/v1', '/v1/v1/models'],
+    ['/panel/v1', '/panel/v1/v1/models'],
+  ])('discovers models from %s via %s with an API key', async (enteredPath, modelPath) => {
+    const requests: Array<string | undefined> = [];
+    await startServer((req, res) => {
+      requests.push(req.url);
+      if (req.url === modelPath && req.headers.authorization === 'Bearer test-model-key') {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          data: [{ id: 'gpt-4o' }],
+        }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    expect(await adapter.getModels(`${baseUrl}${enteredPath}`, 'test-model-key')).toEqual(['gpt-4o']);
+    const directPath = `${enteredPath}/models`;
+    expect(requests).toEqual(modelPath === directPath ? [directPath] : [directPath, modelPath]);
+  });
+
+  it('caches context lengths from model discovery under the provided scope', async () => {
+    clearModelContextLengthCache();
+    await startServer((req, res) => {
+      if (req.url === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          data: [{ id: 'gpt-4o', context_length: 128000 }],
+        }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const scope = 'account:sub2api-context-test';
+    await adapter.getModels(baseUrl, 'jwt-token', undefined, scope);
+
+    expect(getModelContextLength('gpt-4o', scope)).toBe(128000);
+  });
+
   it('fetches gemini models via /v1beta/models when ai base url already targets gemini endpoint', async () => {
     await startServer((req, res) => {
       if (req.url === '/v1beta/models') {
@@ -358,6 +416,54 @@ describe('Sub2ApiAdapter', () => {
 
     const models = await adapter.getModels(baseUrl, 'jwt-token');
     expect(models).toEqual(['gpt-4o-mini', 'claude-3-5-sonnet']);
+  });
+
+  it.each([
+    ['/v1', '/v1/api/v1/keys', '/v1/v1/models'],
+    ['/panel/v1', '/panel/v1/api/v1/keys', '/panel/v1/v1/models'],
+    ['/v1', '/api/v1/keys', '/v1/models'],
+  ])('discovers models from %s with a session JWT via %s', async (enteredPath, keysPath, modelPath) => {
+    const keyRequests: string[] = [];
+    await startServer((req, res) => {
+      if (req.headers.authorization === 'Bearer test-session' && req.url?.includes('keys?')) {
+        keyRequests.push(req.url);
+        if (req.url === `${keysPath}?page=1&page_size=100`) {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+            code: 0,
+            data: { items: [{ id: 1, key: 'test-model-key', name: 'default', status: 'active' }] },
+          }));
+          return;
+        }
+      }
+      if (req.url === modelPath && req.headers.authorization === 'Bearer test-model-key') {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+          data: [{ id: 'gpt-4o' }],
+        }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    expect(await adapter.getModels(`${baseUrl}${enteredPath}`, 'test-session')).toEqual(['gpt-4o']);
+    const query = '?page=1&page_size=100';
+    const enteredKeysPath = `${enteredPath}/api/v1/keys`;
+    expect(keyRequests).toEqual(keysPath === enteredKeysPath
+      ? [`${keysPath}${query}`]
+      : [`${enteredKeysPath}${query}`, `${enteredPath}/api/v1/api-keys${query}`, `${keysPath}${query}`]);
+  });
+
+  it('does not retry key discovery when the entered and management bases are identical', async () => {
+    const keyRequests: string[] = [];
+    await startServer((req, res) => {
+      if (req.url?.includes('keys?')) keyRequests.push(req.url);
+      res.writeHead(404).end();
+    });
+
+    expect(await adapter.getModels(baseUrl, 'test-session')).toEqual([]);
+    expect(keyRequests).toEqual([
+      '/api/v1/keys?page=1&page_size=100',
+      '/api/v1/api-keys?page=1&page_size=100',
+    ]);
   });
 
   it('discovers an api key for gemini /v1beta/models when session JWT cannot call the endpoint directly', async () => {
@@ -465,30 +571,94 @@ describe('Sub2ApiAdapter', () => {
     await expect(adapter.getBalance(baseUrl, 'expired-token')).rejects.toThrow();
   });
 
-  it('logs in with email/password through /api/v1/auth/login', async () => {
-    let loginPayload: Record<string, unknown> | null = null;
+  it('accepts a successful access-only login session', async () => {
     await startServer((req, res) => {
-      if (req.url === '/api/v1/auth/login' && req.method === 'POST') {
-        let rawBody = '';
-        req.setEncoding('utf8');
-        req.on('data', (chunk) => {
-          rawBody += chunk;
-        });
+      if (req.method !== 'POST') { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ code: 0, data: { access_token: 'access-only', user: { id: 42, email: 'alice@example.com' } } }));
+    });
+    expect(await adapter.login(baseUrl, 'alice@example.com', 'secret')).toMatchObject({ success: true, accessToken: 'access-only' });
+  });
+
+  it('logs in with email and password and returns the refresh token', async () => {
+    let loginBody: any = null;
+    await startServer((req, res) => {
+      if (req.method !== 'POST' || req.url !== '/api/v1/auth/login') {
+        res.writeHead(404).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+      req.on('end', () => {
+        loginBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          code: 0,
+          message: 'success',
+          data: {
+            access_token: 'jwt-token',
+            refresh_token: 'rt-1',
+            expires_in: 3600,
+            user: { id: 42, username: 'alice', email: 'alice@example.com' },
+          },
+        }));
+      });
+    });
+
+    const result = await adapter.login(baseUrl, 'alice@example.com', 'secret');
+
+    expect(loginBody).toEqual({ email: 'alice@example.com', password: 'secret' });
+    expect(result.success).toBe(true);
+    expect(result.accessToken).toBe('jwt-token');
+    expect(result.refreshToken).toBe('rt-1');
+    expect(result.username).toBe('alice');
+    expect(result.platformUserId).toBe(42);
+    expect(result.tokenExpiresAt).toBeGreaterThan(Date.now());
+  });
+
+  it('fills the missing user id from /api/v1/auth/me after login', async () => {
+    await startServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/api/v1/auth/login') {
+        req.resume();
         req.on('end', () => {
-          loginPayload = JSON.parse(rawBody);
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             code: 0,
             message: 'success',
-            data: {
-              access_token: 'Bearer jwt-login-token',
-              refresh_token: 'refresh-token-1',
-              expires_in: 3600,
-              user: {
-                username: '',
-                email: 'login-user@example.com',
-              },
-            },
+            data: { access_token: 'jwt-token', refresh_token: 'rt-1' },
+          }));
+        });
+        return;
+      }
+      if (req.url === '/api/v1/auth/me') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          code: 0,
+          message: 'success',
+          data: { id: 7, username: 'bob', email: 'bob@example.com', balance: 1 },
+        }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const result = await adapter.login(baseUrl, 'bob@example.com', 'secret');
+
+    expect(result.success).toBe(true);
+    expect(result.platformUserId).toBe(7);
+    expect(result.username).toBe('bob');
+  });
+
+  it('reports invalid credentials from the login endpoint', async () => {
+    await startServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/api/v1/auth/login') {
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            code: 401,
+            message: 'invalid email or password',
+            reason: 'INVALID_CREDENTIALS',
           }));
         });
         return;
@@ -496,37 +666,34 @@ describe('Sub2ApiAdapter', () => {
       res.writeHead(404).end();
     });
 
-    const beforeLoginMs = Date.now();
-    const result = await adapter.login(baseUrl, 'login-user@example.com', 'secret-pass');
+    const result = await adapter.login(baseUrl, 'alice@example.com', 'wrong');
 
-    expect(loginPayload).toEqual({
-      email: 'login-user@example.com',
-      password: 'secret-pass',
-    });
-    expect(result.success).toBe(true);
-    expect(result.accessToken).toBe('jwt-login-token');
-    expect(result.refreshToken).toBe('refresh-token-1');
-    expect(result.username).toBe('login-user');
-    expect(result.tokenExpiresAt).toBeGreaterThanOrEqual(beforeLoginMs + 3600 * 1000);
-    expect(result.tokenExpiresAt).toBeLessThanOrEqual(Date.now() + 3600 * 1000 + 1000);
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('邮箱或密码不正确');
+    expect(result.message).toContain('INVALID_CREDENTIALS');
   });
 
-  it('surfaces sub2api login failure messages', async () => {
+  it('explains the TOTP challenge instead of reporting a bad password', async () => {
     await startServer((req, res) => {
-      if (req.url === '/api/v1/auth/login' && req.method === 'POST') {
-        res.writeHead(401, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          code: 401,
-          message: 'invalid email or password',
-        }));
+      if (req.method === 'POST' && req.url === '/api/v1/auth/login') {
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            code: 0,
+            message: 'success',
+            data: { requires_2fa: true, temp_token: 'tmp', user_email_masked: 'a***@example.com' },
+          }));
+        });
         return;
       }
       res.writeHead(404).end();
     });
 
-    const result = await adapter.login(baseUrl, 'login-user@example.com', 'bad-pass');
+    const result = await adapter.login(baseUrl, 'alice@example.com', 'secret');
+
     expect(result.success).toBe(false);
-    expect(result.message).toContain('invalid email or password');
+    expect(result.message).toContain('两步验证');
   });
 
   it('accepts bearer-prefixed access tokens when verifying session tokens', async () => {

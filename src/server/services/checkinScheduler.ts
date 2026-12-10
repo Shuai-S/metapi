@@ -1,9 +1,10 @@
-import cron from 'node-cron';
+import cron, { type ScheduledTask } from 'node-cron';
 import { eq } from 'drizzle-orm';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { refreshAllBalances } from './balanceService.js';
 import { checkinAll } from './checkinService.js';
+import { sendDailyManualCheckinReminder } from './manualCheckinReminderService.js';
 import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
 import { sendNotification } from './notifyService.js';
 import { buildDailySummaryNotification, collectDailySummaryMetrics } from './dailySummaryService.js';
@@ -13,11 +14,11 @@ import { getAutoReloginConfig } from './accountExtraConfig.js';
 
 export type CheckinScheduleMode = 'cron' | 'interval';
 
-let checkinTask: cron.ScheduledTask | null = null;
+let checkinTask: ScheduledTask | null = null;
 let checkinIntervalTimer: ReturnType<typeof setInterval> | null = null;
-let balanceTask: cron.ScheduledTask | null = null;
-let dailySummaryTask: cron.ScheduledTask | null = null;
-let logCleanupTask: cron.ScheduledTask | null = null;
+let balanceTask: ScheduledTask | null = null;
+let dailySummaryTask: ScheduledTask | null = null;
+let logCleanupTask: ScheduledTask | null = null;
 const intervalAttemptByAccount = new Map<number, number>();
 
 const DAILY_SUMMARY_DEFAULT_CRON = '58 23 * * *';
@@ -57,8 +58,17 @@ async function resolvePositiveIntegerSetting(settingKey: string, fallback: numbe
   );
 }
 
+async function remindWaitingManualCheckins() {
+  try {
+    await sendDailyManualCheckinReminder();
+  } catch (err) {
+    console.error('[Scheduler] Manual check-in reminder error:', err);
+  }
+}
+
 function createCheckinTask(cronExpr: string) {
   return cron.schedule(cronExpr, async () => {
+    if (!config.checkinEnabled) return;
     console.log(`[Scheduler] Running check-in at ${new Date().toISOString()}`);
     try {
       const results = await checkinAll({ scheduleMode: 'cron' });
@@ -67,7 +77,9 @@ function createCheckinTask(cronExpr: string) {
       console.log(`[Scheduler] Check-in complete: ${success} success, ${failed} failed`);
     } catch (err) {
       console.error('[Scheduler] Check-in error:', err);
+      return;
     }
+    await remindWaitingManualCheckins();
   });
 }
 
@@ -103,6 +115,7 @@ export function selectDueIntervalCheckinAccountIds(
 }
 
 async function runIntervalCheckinPass(now = new Date()) {
+  if (!config.checkinEnabled) return;
   const rows = await db
     .select()
     .from(schema.accounts)
@@ -146,7 +159,9 @@ async function runIntervalCheckinPass(now = new Date()) {
     console.log(`[Scheduler] Interval check-in complete: ${success} success, ${failed} failed`);
   } catch (err) {
     console.error('[Scheduler] Interval check-in error:', err);
+    return;
   }
+  await remindWaitingManualCheckins();
 }
 
 function stopCheckinSchedule() {
@@ -160,6 +175,7 @@ function stopCheckinSchedule() {
 
 function startCheckinSchedule() {
   stopCheckinSchedule();
+  if (!config.checkinEnabled) return;
   if (config.checkinScheduleMode === 'interval') {
     checkinIntervalTimer = setInterval(() => {
       void runIntervalCheckinPass();
@@ -184,6 +200,7 @@ function createBalanceTask(cronExpr: string) {
 
 function createDailySummaryTask(cronExpr: string) {
   return cron.schedule(cronExpr, async () => {
+    if (!config.notifyEnabled) return;
     console.log(`[Scheduler] Sending daily summary at ${new Date().toISOString()}`);
     try {
       const metrics = await collectDailySummaryMetrics();

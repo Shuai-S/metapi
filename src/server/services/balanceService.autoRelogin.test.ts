@@ -1,3 +1,4 @@
+import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const adapterMock = {
@@ -6,6 +7,7 @@ const adapterMock = {
 };
 
 const selectAllMock = vi.fn();
+const selectGetMock = vi.fn();
 const updateSetMock = vi.fn();
 const insertValuesMock = vi.fn();
 const reportTokenExpiredMock = vi.fn();
@@ -13,19 +15,19 @@ const sendNotificationMock = vi.fn();
 const decryptPasswordMock = vi.fn();
 const setAccountRuntimeHealthMock = vi.fn();
 const extractRuntimeHealthMock = vi.fn();
-const undiciFetchMock = vi.fn();
 const autoReloginMock = vi.fn();
 
 vi.mock('../db/index.js', () => {
   const selectChain = {
     all: () => selectAllMock(),
+    get: () => selectGetMock(),
     where: () => selectChain,
     innerJoin: () => selectChain,
     from: () => selectChain,
   };
 
   const updateWhereChain = {
-    run: () => ({}),
+    run: () => ({ changes: 1 }),
   };
 
   const updateSetChain = {
@@ -40,8 +42,7 @@ vi.mock('../db/index.js', () => {
     },
   };
 
-  return {
-    db: {
+  const database = {
       select: () => selectChain,
       update: () => ({
         set: (updates: Record<string, unknown>) => {
@@ -50,9 +51,14 @@ vi.mock('../db/index.js', () => {
         },
       }),
       insert: () => insertChain,
-    },
+
+    transaction: async (operation: (tx: object) => unknown) => operation(database),
+  };
+  return {
+    runtimeDbDialect: 'sqlite',
+    db: database,
     schema: {
-      accounts: { id: 'id', siteId: 'siteId', status: 'status' },
+      accounts: { id: 'id', siteId: 'siteId', status: 'status', extraConfig: 'extraConfig' },
       sites: { id: 'id' },
       events: {},
     },
@@ -84,15 +90,13 @@ vi.mock('./accountHealthService.js', () => ({
   extractRuntimeHealth: (...args: unknown[]) => extractRuntimeHealthMock(...args),
 }));
 
-vi.mock('undici', () => ({
-  fetch: (...args: unknown[]) => undiciFetchMock(...args),
-}));
-
 describe('balanceService auto relogin', () => {
   beforeEach(() => {
     adapterMock.getBalance.mockReset();
     adapterMock.login.mockReset();
     selectAllMock.mockReset();
+    selectGetMock.mockReset();
+    selectGetMock.mockImplementation(() => selectAllMock()?.[0]?.accounts);
     updateSetMock.mockReset();
     insertValuesMock.mockReset();
     reportTokenExpiredMock.mockReset();
@@ -100,7 +104,7 @@ describe('balanceService auto relogin', () => {
     decryptPasswordMock.mockReset();
     setAccountRuntimeHealthMock.mockReset();
     extractRuntimeHealthMock.mockReset();
-    undiciFetchMock.mockReset();
+    fetchMock.mockReset();
     autoReloginMock.mockReset();
 
     extractRuntimeHealthMock.mockReturnValue(null);
@@ -110,7 +114,7 @@ describe('balanceService auto relogin', () => {
       reason: 'credentials_unavailable',
       message: 'no stored password',
     });
-    undiciFetchMock.mockResolvedValue({
+    fetchMock.mockResolvedValue({
       ok: false,
       json: async () => ({}),
     });
@@ -164,6 +168,137 @@ describe('balanceService auto relogin', () => {
     expect(adapterMock.getBalance.mock.calls[0][1]).toBe('stale-token');
     expect(adapterMock.getBalance.mock.calls[1][1]).toBe('fresh-token');
     expect(reportTokenExpiredMock).not.toHaveBeenCalled();
+  });
+
+  it('does not replay the relogin config snapshot after the balance retry', async () => {
+    const autoRelogin = { username: 'alice@example.com', passwordCipher: 'cipher' };
+    let currentExtraConfig = JSON.stringify({
+      autoRelogin,
+      proxyUrl: 'http://old-proxy.example',
+    });
+    selectAllMock.mockReturnValue([
+      {
+        accounts: {
+          id: 14,
+          username: 'alice@example.com',
+          accessToken: 'stale-token',
+          status: 'active',
+          extraConfig: currentExtraConfig,
+        },
+        sites: {
+          id: 14,
+          name: 'concurrent-settings',
+          url: 'https://example.com',
+          platform: 'new-api',
+        },
+      },
+    ]);
+    selectGetMock.mockImplementation(() => ({ extraConfig: currentExtraConfig }));
+
+    adapterMock.getBalance
+      .mockRejectedValueOnce(new Error('HTTP 401: access token required'))
+      .mockImplementationOnce(async () => {
+        currentExtraConfig = JSON.stringify({
+          autoRelogin,
+          platformUserId: 500123,
+          proxyUrl: 'http://changed-during-retry.example',
+        });
+        return { balance: 12, used: 1, quota: 13 };
+      });
+    decryptPasswordMock.mockReturnValue('plain-password');
+    adapterMock.login.mockImplementation(async () => {
+      currentExtraConfig = JSON.stringify({
+        autoRelogin,
+        proxyUrl: 'http://changed-during-login.example',
+      });
+      return {
+        success: true,
+        accessToken: 'fresh-token',
+        platformUserId: 500123,
+      };
+    });
+
+    const { refreshBalance } = await import('./balanceService.js');
+    await refreshBalance(14);
+
+    expect(selectGetMock).toHaveBeenCalledTimes(2);
+    const reloginWrite = updateSetMock.mock.calls
+      .map((call) => call[0] as Record<string, unknown>)
+      .find((payload) => typeof payload.extraConfig === 'string' && !('balance' in payload));
+    expect(JSON.parse(String(reloginWrite?.extraConfig))).toMatchObject({
+      autoRelogin,
+      platformUserId: 500123,
+      proxyUrl: 'http://changed-during-login.example',
+    });
+
+    const finalBalanceWrite = updateSetMock.mock.calls
+      .map((call) => call[0] as Record<string, unknown>)
+      .find((payload) => payload.balance === 12);
+    expect(JSON.parse(String(finalBalanceWrite?.extraConfig))).toMatchObject({ platformUserId: 500123, proxyUrl: 'http://changed-during-retry.example' });
+  });
+
+  it('merges final balance metadata into configuration changed during the retry', async () => {
+    const autoRelogin = { username: 'alice@example.com', passwordCipher: 'cipher' };
+    let currentExtraConfig = JSON.stringify({
+      autoRelogin,
+      proxyUrl: 'http://old-proxy.example',
+    });
+    selectAllMock.mockReturnValue([
+      {
+        accounts: {
+          id: 16,
+          username: 'alice@example.com',
+          accessToken: 'stale-token',
+          status: 'active',
+          extraConfig: currentExtraConfig,
+        },
+        sites: {
+          id: 16,
+          name: 'concurrent-settings-with-income',
+          url: 'https://example.com',
+          platform: 'new-api',
+        },
+      },
+    ]);
+    selectGetMock.mockImplementation(() => ({ extraConfig: currentExtraConfig }));
+
+    adapterMock.getBalance
+      .mockRejectedValueOnce(new Error('HTTP 401: access token required'))
+      .mockImplementationOnce(async () => {
+        currentExtraConfig = JSON.stringify({
+          autoRelogin,
+          platformUserId: 500123,
+          proxyUrl: 'http://changed-during-retry.example',
+        });
+        return { balance: 12, used: 1, quota: 13, todayIncome: 2.5 };
+      });
+    decryptPasswordMock.mockReturnValue('plain-password');
+    adapterMock.login.mockImplementation(async () => {
+      currentExtraConfig = JSON.stringify({
+        autoRelogin,
+        proxyUrl: 'http://changed-during-login.example',
+      });
+      return {
+        success: true,
+        accessToken: 'fresh-token',
+        platformUserId: 500123,
+      };
+    });
+
+    const { refreshBalance } = await import('./balanceService.js');
+    await refreshBalance(16);
+
+    expect(selectGetMock).toHaveBeenCalledTimes(2);
+    const finalBalanceWrite = updateSetMock.mock.calls
+      .map((call) => call[0] as Record<string, unknown>)
+      .find((payload) => payload.balance === 12);
+    const finalExtraConfig = JSON.parse(String(finalBalanceWrite?.extraConfig));
+    expect(finalExtraConfig).toMatchObject({
+      autoRelogin,
+      platformUserId: 500123,
+      proxyUrl: 'http://changed-during-retry.example',
+    });
+    expect(finalExtraConfig.todayIncomeSnapshot?.latest).toBe(2.5);
   });
 
   it('reports token expired when relogin is unavailable', async () => {
@@ -272,18 +407,15 @@ describe('balanceService auto relogin', () => {
       },
     ]);
 
-    undiciFetchMock.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        code: 0,
-        message: 'success',
-        data: {
-          access_token: 'new-access-token',
-          refresh_token: 'refresh-token-2',
-          expires_in: 3600,
-        },
-      }),
-    });
+    fetchMock.mockResolvedValueOnce(Response.json({
+      code: 0,
+      message: 'success',
+      data: {
+        access_token: 'new-access-token',
+        refresh_token: 'refresh-token-2',
+        expires_in: 3600,
+      },
+    }));
     adapterMock.getBalance.mockResolvedValueOnce({ balance: 20, used: 1, quota: 21 });
 
     const { refreshBalance } = await import('./balanceService.js');
@@ -331,18 +463,15 @@ describe('balanceService auto relogin', () => {
       .mockRejectedValueOnce(new Error('HTTP 401: unauthorized'))
       .mockResolvedValueOnce({ balance: 8, used: 1, quota: 9 });
     adapterMock.login.mockResolvedValue({ success: false });
-    undiciFetchMock.mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({
-        code: 0,
-        message: 'success',
-        data: {
-          access_token: 'retried-access-token',
-          refresh_token: 'refresh-token-4',
-          expires_in: 3600,
-        },
-      }),
-    });
+    fetchMock.mockResolvedValueOnce(Response.json({
+      code: 0,
+      message: 'success',
+      data: {
+        access_token: 'retried-access-token',
+        refresh_token: 'refresh-token-4',
+        expires_in: 3600,
+      },
+    }));
 
     const { refreshBalance } = await import('./balanceService.js');
     const result = await refreshBalance(6);
@@ -379,7 +508,7 @@ describe('balanceService auto relogin', () => {
     ]);
 
     adapterMock.getBalance.mockRejectedValueOnce(new Error('HTTP 401: unauthorized'));
-    undiciFetchMock.mockResolvedValueOnce({
+    fetchMock.mockResolvedValueOnce({
       ok: false,
       status: 401,
       text: async () => JSON.stringify({
@@ -431,7 +560,7 @@ describe('balanceService auto relogin', () => {
     adapterMock.getBalance
       .mockRejectedValueOnce(new Error('HTTP 401: unauthorized'))
       .mockResolvedValueOnce({ balance: 18, used: 2, quota: 20 });
-    undiciFetchMock.mockResolvedValueOnce({
+    fetchMock.mockResolvedValueOnce({
       ok: false,
       status: 401,
       text: async () => JSON.stringify({
@@ -580,7 +709,7 @@ describe('balanceService auto relogin', () => {
     ]);
 
     adapterMock.getBalance.mockResolvedValueOnce({ balance: 12, used: 1, quota: 13 });
-    undiciFetchMock
+    fetchMock
       .mockResolvedValueOnce({
         ok: true,
         json: async () => ({ data: { items: [], total: 0 } }),

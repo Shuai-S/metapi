@@ -20,12 +20,18 @@ vi.mock('../db/index.js', () => {
       return updateChain;
     },
     where: () => updateChain,
-    run: () => ({}),
+    run: () => ({ changes: 1 }),
+  };
+  const selectChain = {
+    from: () => selectChain,
+    where: () => selectChain,
+    get: () => ({ identityRevision: 1 }),
   };
   return {
     db: {
       insert: () => insertChain,
       update: () => updateChain,
+      select: () => selectChain,
     },
     schema: {
       accounts: { id: 'id' },

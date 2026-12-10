@@ -1,4 +1,6 @@
-import { stripTrailingSlashes } from '../urlNormalization.js';
+import { fetch } from 'undici';
+import { extractHtmlTitle } from '../../shared/html.js';
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { withSiteRecordProxyRequestInit } from '../siteProxy.js';
 import type { PlatformDetectionContext } from './base.js';
 
@@ -31,8 +33,8 @@ const TITLE_RULES: TitleRule[] = [
   { platform: 'one-api', regex: /\bone[-_ ]?api\b/i },
 ];
 
-function normalizeBaseUrl(url: string): string {
-  const trimmed = (url || '').trim();
+function resolveTitleProbeBaseUrl(url: string): string {
+  const trimmed = url.trim();
   if (!trimmed) return '';
   try {
     const parsed = new URL(trimmed);
@@ -42,18 +44,11 @@ function normalizeBaseUrl(url: string): string {
   }
 }
 
-function extractHtmlTitle(html: string): string {
-  const match = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  if (!match?.[1]) return '';
-  return match[1].replace(/\s+/g, ' ').trim();
-}
-
 async function detectPlatformByTitleOnce(
   base: string,
   context?: PlatformDetectionContext,
 ): Promise<TitleHintPlatform | undefined> {
   try {
-    const { fetch } = await import('undici');
     const requestInit = {
       method: 'GET',
       headers: { Accept: 'text/html,application/xhtml+xml,*/*;q=0.8' },
@@ -70,7 +65,7 @@ async function detectPlatformByTitleOnce(
       return undefined;
     }
 
-    const title = extractHtmlTitle(await res.text());
+    const title = extractHtmlTitle(await res.text(), 'markup');
     if (!title) return undefined;
 
     for (const rule of TITLE_RULES) {
@@ -86,7 +81,7 @@ export async function detectPlatformByTitle(
   url: string,
   context?: PlatformDetectionContext,
 ): Promise<TitleHintPlatform | undefined> {
-  const base = normalizeBaseUrl(url);
+  const base = resolveTitleProbeBaseUrl(url);
   if (!base) return undefined;
 
   const first = await detectPlatformByTitleOnce(base, context);

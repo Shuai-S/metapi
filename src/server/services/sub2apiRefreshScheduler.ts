@@ -1,3 +1,4 @@
+import { errorMessage } from '../shared/errors.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import {
@@ -139,7 +140,7 @@ export async function executeSub2ApiManagedRefreshPass(input: {
         }
         failedAccountIds.push(row.accounts.id);
         console.warn(
-          `[sub2api-refresh] failed to refresh account ${row.accounts.id}: ${(error as Error)?.message || 'unknown error'}; password relogin: ${relogin.message}`,
+          `[sub2api-refresh] failed to refresh account ${row.accounts.id}: ${errorMessage(error, 'unknown error')}; password relogin: ${relogin.message}`,
         );
       }
     }
@@ -163,7 +164,7 @@ async function runScheduledSub2ApiRefreshPass(): Promise<void> {
   sub2ApiRefreshPassInFlight = executeSub2ApiManagedRefreshPass()
     .then(() => undefined)
     .catch((error) => {
-      console.warn(`[sub2api-refresh] scheduled pass failed: ${(error as Error)?.message || 'unknown error'}`);
+      console.warn(`[sub2api-refresh] scheduled pass failed: ${errorMessage(error, 'unknown error')}`);
     })
     .finally(() => {
       sub2ApiRefreshPassInFlight = null;
@@ -175,12 +176,12 @@ async function runScheduledSub2ApiRefreshPass(): Promise<void> {
 export function startSub2ApiManagedRefreshScheduler(intervalMs = SUB2API_REFRESH_SCHEDULER_INTERVAL_MS) {
   clearSub2ApiRefreshSchedulerTimer();
 
-  const safeIntervalMs = Math.max(SUB2API_REFRESH_SCHEDULER_INTERVAL_MS, Math.trunc(intervalMs || 0));
+  const safeIntervalMs = Math.max(SUB2API_REFRESH_SCHEDULER_INTERVAL_MS, Math.trunc(intervalMs));
   void runScheduledSub2ApiRefreshPass();
   sub2ApiRefreshSchedulerTimer = setInterval(() => {
     void runScheduledSub2ApiRefreshPass();
   }, safeIntervalMs);
-  sub2ApiRefreshSchedulerTimer.unref?.();
+  sub2ApiRefreshSchedulerTimer.unref();
 
   return {
     enabled: true,

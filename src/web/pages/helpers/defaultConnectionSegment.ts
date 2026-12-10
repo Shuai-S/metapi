@@ -13,13 +13,15 @@ const SESSION_FIRST_PLATFORMS = new Set([
 
 const API_KEY_FIRST_PLATFORMS = new Set([
   'openai',
+  'orcarouter',
+  'cheaperinference',
   'claude',
   'gemini',
   'cliproxyapi',
 ]);
 
 export function resolveInitialConnectionSegment(platform?: string | null): InitialConnectionSegment {
-  const normalized = String(platform || '').trim().toLowerCase();
+  const normalized = (platform || '').trim().toLowerCase();
   if (SESSION_FIRST_PLATFORMS.has(normalized)) return 'session';
   if (API_KEY_FIRST_PLATFORMS.has(normalized)) return 'apikey';
   return 'apikey';

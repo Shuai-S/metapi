@@ -67,9 +67,15 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
   const dataDir = env.DATA_DIR || './data';
 
   return {
+    workspaceName: (env.WORKSPACE_NAME || 'Metapi').trim() || 'Metapi',
+    checkinEnabled: parseBoolean(env.CHECKIN_ENABLED, true),
+    defaultRoutePreset: 'balanced' as 'balanced' | 'stable' | 'cost',
+    notifyEnabled: parseBoolean(env.NOTIFY_ENABLED, true),
+    notifyErrors: parseBoolean(env.NOTIFY_ERRORS, true),
+    notifyBalance: parseBoolean(env.NOTIFY_BALANCE, false),
+    notifyBalanceThresholdUsd: Math.max(0, parseNumber(env.NOTIFY_BALANCE_THRESHOLD_USD, 1)),
     authToken: env.AUTH_TOKEN || 'change-me-admin-token',
     proxyToken: env.PROXY_TOKEN || 'change-me-proxy-sk-token',
-    deployHelperToken: parseOptionalSecret(env.DEPLOY_HELPER_TOKEN || env.UPDATE_CENTER_HELPER_TOKEN),
     codexClientId: parseOptionalSecret(env.CODEX_CLIENT_ID) || DEFAULT_CODEX_CLIENT_ID,
     claudeClientId: parseOptionalSecret(env.CLAUDE_CLIENT_ID) || DEFAULT_CLAUDE_CLIENT_ID,
     claudeClientSecret: parseOptionalSecret(env.CLAUDE_CLIENT_SECRET),
@@ -95,7 +101,8 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     serverChanEnabled: parseBoolean(env.SERVERCHAN_ENABLED, true),
     serverChanKey: env.SERVERCHAN_KEY || '',
     telegramEnabled: parseBoolean(env.TELEGRAM_ENABLED, false),
-    telegramApiBaseUrl: 'https://api.telegram.org',
+    telegramApiBaseUrl:
+      (env.TELEGRAM_API_BASE_URL || '').trim().replace(/\/+$/, '') || 'https://api.telegram.org',
     telegramBotToken: env.TELEGRAM_BOT_TOKEN || '',
     telegramChatId: env.TELEGRAM_CHAT_ID || '',
     telegramUseSystemProxy: parseBoolean(env.TELEGRAM_USE_SYSTEM_PROXY, false),
@@ -110,9 +117,13 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     smtpTo: env.SMTP_TO || '',
     notifyCooldownSec: Math.max(0, Math.trunc(parseNumber(env.NOTIFY_COOLDOWN_SEC, 300))),
     adminIpAllowlist: parseCsvList(env.ADMIN_IP_ALLOWLIST),
+    // Socket peers (IPs/CIDRs) allowed to supply X-Forwarded-For. Empty = trust no proxy.
+    trustedProxies: parseCsvList(env.TRUSTED_PROXIES),
     port: Math.trunc(parseNumber(env.PORT, 4000)),
     listenHost: parseListenHost(env),
     dataDir,
+    updateCenterRuntimeDir: (env.UPDATE_CENTER_RUNTIME_DIR || '').trim(),
+    updateCenterRuntimePersistent: parseBoolean(env.UPDATE_CENTER_RUNTIME_PERSISTENT, false),
     dbType: parseDbType(env.DB_TYPE),
     dbUrl: (env.DB_URL || '').trim(),
     dbSsl: parseBoolean(env.DB_SSL, false),
@@ -124,6 +135,8 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     ) ?? TOKEN_ROUTER_FAILURE_COOLDOWN_MAX_SEC_CEILING,
     tokenRouterCacheTtlMs: Math.max(100, Math.trunc(parseNumber(env.TOKEN_ROUTER_CACHE_TTL_MS, 1_500))),
     proxyMaxChannelAttempts: Math.max(1, Math.trunc(parseNumber(env.PROXY_MAX_CHANNEL_ATTEMPTS, 3))),
+    proxyRequestTimeoutSec: Math.max(0, parseNumber(env.PROXY_REQUEST_TIMEOUT_SEC, 0)),
+    proxyGlobalConcurrencyLimit: Math.max(0, Math.trunc(parseNumber(env.PROXY_GLOBAL_CONCURRENCY_LIMIT, 0))),
     proxyStickySessionEnabled: parseBoolean(env.PROXY_STICKY_SESSION_ENABLED, true),
     proxyStickySessionTtlMs: Math.max(30_000, Math.trunc(parseNumber(env.PROXY_STICKY_SESSION_TTL_MS, 30 * 60 * 1000))),
     proxySessionChannelConcurrencyLimit: Math.max(0, Math.trunc(parseNumber(env.PROXY_SESSION_CHANNEL_CONCURRENCY_LIMIT, 2))),
@@ -178,7 +191,8 @@ export function buildFastifyOptions(
 ): FastifyServerOptions {
   return {
     logger: true,
-    trustProxy: true,
+    // Only honor forwarded headers from explicitly configured proxies.
+    trustProxy: appConfig.trustedProxies.length > 0 ? appConfig.trustedProxies : false,
     bodyLimit: appConfig.requestBodyLimit,
   };
 }

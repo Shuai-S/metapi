@@ -1,8 +1,6 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { asc, eq } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
@@ -11,31 +9,18 @@ describe('sites api endpoints', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-sites-api-endpoints-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./sites.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.sitesRoutes);
+    app = await createRouteApp(routesModule.sitesRoutes);
   });
 
   beforeEach(async () => {
     await db.delete(schema.accounts).run();
     await db.delete(schema.siteApiEndpoints).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('accepts apiEndpoints on create and returns them in stable sort order with server-owned metadata', async () => {
@@ -222,5 +207,38 @@ describe('sites api endpoints', () => {
         lastFailureReason: 'HTTP 502',
       }),
     ]);
+  });
+
+  it('persists maxConcurrency on create and update, and rejects values outside its range', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/sites',
+      payload: {
+        name: 'concurrency-site',
+        url: 'https://panel.example.com',
+        platform: 'new-api',
+        maxConcurrency: 3,
+      },
+    });
+
+    expect(created.statusCode).toBe(200);
+    const createdSite = created.json() as { id: number; maxConcurrency?: number };
+    expect(createdSite.maxConcurrency).toBe(3);
+
+    const updated = await app.inject({
+      method: 'PUT',
+      url: `/api/sites/${createdSite.id}`,
+      payload: { maxConcurrency: 7 },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect((updated.json() as { maxConcurrency?: number }).maxConcurrency).toBe(7);
+
+    const invalid = await app.inject({
+      method: 'PUT',
+      url: `/api/sites/${createdSite.id}`,
+      payload: { maxConcurrency: 100_001 },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect((invalid.json() as { error?: string }).error).toContain('0 to 100000');
   });
 });

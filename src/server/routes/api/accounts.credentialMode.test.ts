@@ -1,8 +1,7 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { resetSnapshots } from '../../test-fixtures/resetSnapshots.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
 const verifyTokenMock = vi.fn();
@@ -10,6 +9,9 @@ const loginMock = vi.fn();
 const getModelsMock = vi.fn();
 const getApiTokenMock = vi.fn();
 const getApiTokensMock = vi.fn();
+const getBalanceMock = vi.fn();
+// 托管刷新令牌必须尚未过期，否则余额刷新会先向 sub2.example.com 发起真实的会话刷新请求。
+const FUTURE_TOKEN_EXPIRES_AT = Date.UTC(2100, 0, 1);
 
 vi.mock('../../services/platforms/index.js', () => ({
   getAdapter: () => ({
@@ -18,6 +20,7 @@ vi.mock('../../services/platforms/index.js', () => ({
     getModels: (...args: unknown[]) => getModelsMock(...args),
     getApiToken: (...args: unknown[]) => getApiTokenMock(...args),
     getApiTokens: (...args: unknown[]) => getApiTokensMock(...args),
+    getBalance: (...args: unknown[]) => getBalanceMock(...args),
   }),
 }));
 
@@ -27,23 +30,16 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-accounts-credential-mode-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./accounts.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
 
-    app = Fastify();
-    await app.register(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.accountsRoutes);
   });
 
   beforeEach(async () => {
+    await resetSnapshots();
     verifyTokenMock.mockReset();
     loginMock.mockReset();
     getModelsMock.mockReset();
@@ -51,6 +47,10 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     getApiTokensMock.mockReset();
     getApiTokenMock.mockResolvedValue(null);
     getApiTokensMock.mockResolvedValue([]);
+    getApiTokenMock.mockReset();
+    getApiTokenMock.mockResolvedValue(null);
+    getBalanceMock.mockReset();
+    getBalanceMock.mockResolvedValue({ balance: 0, used: 0, quota: 0 });
 
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.checkinLogs).run();
@@ -61,11 +61,6 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('uses API-key fast verify path when credentialMode is apikey', async () => {
@@ -379,7 +374,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
         siteId: site.id,
         accessToken: 'jwt-access-token',
         refreshToken: 'jwt-refresh-token',
-        tokenExpiresAt: 1760000000000,
+        tokenExpiresAt: FUTURE_TOKEN_EXPIRES_AT,
       },
     });
 
@@ -394,7 +389,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     };
     expect(parsedExtra.credentialMode).toBe('session');
     expect(parsedExtra.sub2apiAuth?.refreshToken).toBe('jwt-refresh-token');
-    expect(parsedExtra.sub2apiAuth?.tokenExpiresAt).toBe(1760000000000);
+    expect(parsedExtra.sub2apiAuth?.tokenExpiresAt).toBe(FUTURE_TOKEN_EXPIRES_AT);
   });
 
   it('updates and clears managed refresh token via account update API', async () => {
@@ -421,7 +416,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
       url: `/api/accounts/${account.id}`,
       payload: {
         refreshToken: 'new-refresh-token',
-        tokenExpiresAt: 1760000000000,
+        tokenExpiresAt: FUTURE_TOKEN_EXPIRES_AT,
       },
     });
     expect(updateResponse.statusCode).toBe(200);
@@ -431,7 +426,7 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
       sub2apiAuth?: { refreshToken?: string; tokenExpiresAt?: number };
     };
     expect(parsedUpdated.sub2apiAuth?.refreshToken).toBe('new-refresh-token');
-    expect(parsedUpdated.sub2apiAuth?.tokenExpiresAt).toBe(1760000000000);
+    expect(parsedUpdated.sub2apiAuth?.tokenExpiresAt).toBe(FUTURE_TOKEN_EXPIRES_AT);
 
     const clearResponse = await app.inject({
       method: 'PUT',
@@ -450,20 +445,25 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     expect(parsedCleared.sub2apiAuth).toBeUndefined();
   });
 
-  it('accepts nullable optional fields from the edit panel payload', async () => {
+  it.each(['new-api', 'sub2api'])('accepts nullable optional fields while replacing a verified %s session', async (platform) => {
+    verifyTokenMock.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 7, userInfo: { username: 'after-edit' } });
     const site = await db.insert(schema.sites).values({
       name: 'Editable Site',
       url: 'https://editable.example.com',
-      platform: 'new-api',
+      platform,
     }).returning().get();
     const account = await db.insert(schema.accounts).values({
       siteId: site.id,
       username: 'before-edit',
       accessToken: 'access-token',
+      apiToken: 'previous-api-key',
       status: 'active',
       unitCost: 25,
       extraConfig: JSON.stringify({
+        credentialMode: 'session',
+        platformUserId: 7,
         proxyUrl: 'http://127.0.0.1:7890',
+        ...(platform === 'sub2api' ? { sub2apiAuth: { refreshToken: 'previous-refresh', tokenExpiresAt: 1760000000000 } } : {}),
       }),
     }).returning().get();
 
@@ -484,7 +484,8 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(verifyTokenMock).toHaveBeenCalledWith(site.url, 'access-token-updated', 7);
     const updated = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     expect(updated).toMatchObject({
       username: 'after-edit',
@@ -494,8 +495,19 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
       accessToken: 'access-token-updated',
       apiToken: null,
       isPinned: false,
+      identityRevision: 2,
     });
     expect(JSON.parse(updated?.extraConfig || '{}')).not.toHaveProperty('proxyUrl');
+    expect(JSON.parse(updated?.extraConfig || '{}')).not.toHaveProperty('sub2apiAuth');
+  });
+
+  it('rejects a malformed verification response without a server error or credential mutation', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'Verify boundary', url: 'https://verify-boundary.example', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'original-session' }).returning().get();
+    verifyTokenMock.mockResolvedValueOnce(undefined);
+    const response = await app.inject({ method: 'PUT', url: `/api/accounts/${account.id}`, payload: { accessToken: 'replacement-session' } });
+    expect(response.statusCode, response.body).toBe(400);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get()).toMatchObject({ accessToken: 'original-session', identityRevision: 1 });
   });
 
   it('converts an existing account to password login via account update API', async () => {
@@ -534,7 +546,6 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
         extraConfig: JSON.stringify({ credentialMode: 'session' }),
       },
     });
-
     expect(response.statusCode).toBe(200);
     expect(loginMock).toHaveBeenCalledWith(
       'https://password-convert.example.com',

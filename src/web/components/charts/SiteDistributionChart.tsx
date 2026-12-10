@@ -1,3 +1,4 @@
+import { toFiniteNumber } from '../../numberFormat.js';
 import { useState, useMemo } from 'react';
 import { VChart } from '@visactor/react-vchart';
 import { useThemeLabelColor } from '../useThemeLabelColor.js';
@@ -19,11 +20,6 @@ type ViewMode = 'balance' | 'spend';
 
 function coerceDatumRecord(datum: unknown): Record<string, unknown> {
   return datum && typeof datum === 'object' ? datum as Record<string, unknown> : {};
-}
-
-function safeNumber(value: unknown): number {
-  if (typeof value !== 'number' || Number.isNaN(value) || !Number.isFinite(value)) return 0;
-  return value;
 }
 
 function SkeletonCircle() {
@@ -94,16 +90,16 @@ export default function SiteDistributionChart({ data, loading }: SiteDistributio
   const labelColor = useThemeLabelColor();
 
   const chartData = useMemo(() => {
-    if (!data || data.length === 0) return [];
     return data.map((item) => ({
       siteName: item.siteName,
       platform: item.platform,
-      value: safeNumber(viewMode === 'balance' ? item.totalBalance : item.totalSpend),
-      accountCount: safeNumber(item.accountCount),
+      value: toFiniteNumber(viewMode === 'balance' ? item.totalBalance : item.totalSpend),
+      accountCount: toFiniteNumber(item.accountCount),
     }));
   }, [data, viewMode]);
 
   const hasData = chartData.length > 0 && chartData.some((d) => d.value > 0);
+  const positiveSlices = useMemo(() => chartData.filter((item) => item.value > 0), [chartData]);
 
   const PIE_COLORS = ['#4f46e5', '#06b6d4', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899', '#14b8a6'];
 
@@ -112,13 +108,13 @@ export default function SiteDistributionChart({ data, loading }: SiteDistributio
 
     return {
       type: 'pie' as const,
-      data: [{ id: 'siteData', values: chartData }],
+      data: [{ id: 'siteData', values: positiveSlices }],
       valueField: 'value',
       categoryField: 'siteName',
       outerRadius: 0.8,
       innerRadius: 0.55,
       pie: { style: { cornerRadius: 4, padAngle: 0.02 } },
-      label: { visible: true, position: 'outside', formatter: '{_percent_}%', style: { fill: labelColor } },
+      label: { visible: positiveSlices.length <= 8, position: 'outside', formatter: '{_percent_}%', style: { fill: labelColor } },
       legends: { visible: false },
       tooltip: {
         mark: {
@@ -130,7 +126,7 @@ export default function SiteDistributionChart({ data, loading }: SiteDistributio
               },
               value: (datum: unknown) => {
                 const item = coerceDatumRecord(datum);
-                const val = safeNumber(item.value);
+                const val = toFiniteNumber(item.value);
                 return `$${val.toFixed(2)}`;
               },
             },
@@ -138,7 +134,7 @@ export default function SiteDistributionChart({ data, loading }: SiteDistributio
               key: '占比',
               value: (datum: unknown) => {
                 const item = coerceDatumRecord(datum);
-                const pct = safeNumber(item._percent_);
+                const pct = toFiniteNumber(item._percent_);
                 return `${pct.toFixed(1)}%`;
               },
             },
@@ -156,7 +152,7 @@ export default function SiteDistributionChart({ data, loading }: SiteDistributio
       animation: true,
       background: 'transparent',
     };
-  }, [chartData, hasData, labelColor]);
+  }, [positiveSlices, hasData, labelColor]);
 
   const formatValue = (value: number): string => {
     if (value >= 1000) return `$${value.toFixed(2)}`;
@@ -270,10 +266,10 @@ export default function SiteDistributionChart({ data, loading }: SiteDistributio
             {spec && <VChart spec={spec} style={{ width: '100%', height: '100%' }} />}
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px', marginTop: 10, padding: '0 4px' }}>
-            {chartData.map((d, idx) => (
+            {chartData.map((d) => (
               <span key={d.siteName} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--color-text-secondary)' }}>
-                <span style={{ width: 8, height: 8, borderRadius: 2, background: PIE_COLORS[idx % PIE_COLORS.length], flexShrink: 0 }} />
-                <span style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.siteName}</span>
+                <span style={{ width: 8, height: 8, borderRadius: 2, background: d.value > 0 ? PIE_COLORS[positiveSlices.indexOf(d) % PIE_COLORS.length] : 'var(--color-text-muted)', flexShrink: 0 }} />
+                <span title={d.siteName} style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.siteName}</span>
                 <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600, color: 'var(--color-text-primary)' }}>
                   {formatValue(d.value)}
                 </span>

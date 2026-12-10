@@ -1,14 +1,27 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 
-import {
-  __resetBackgroundTasksForTests,
-  appendBackgroundTaskLog,
-  getBackgroundTask,
-  startBackgroundTask,
-  subscribeToBackgroundTaskLogs,
-} from './backgroundTaskService.js';
+type BackgroundTaskModule = typeof import('./backgroundTaskService.js');
 
 describe('background task log streaming', () => {
+  let __resetBackgroundTasksForTests: BackgroundTaskModule['__resetBackgroundTasksForTests'];
+  let appendBackgroundTaskLog: BackgroundTaskModule['appendBackgroundTaskLog'];
+  let getBackgroundTask: BackgroundTaskModule['getBackgroundTask'];
+  let startBackgroundTask: BackgroundTaskModule['startBackgroundTask'];
+  let subscribeToBackgroundTaskLogs: BackgroundTaskModule['subscribeToBackgroundTaskLogs'];
+
+  // 任务事件写入 events 表；先迁移临时库，再加载会打开连接的服务模块。
+  beforeAll(async () => {
+    await migrateTestDb();
+    ({
+      __resetBackgroundTasksForTests,
+      appendBackgroundTaskLog,
+      getBackgroundTask,
+      startBackgroundTask,
+      subscribeToBackgroundTaskLogs,
+    } = await import('./backgroundTaskService.js'));
+  });
+
   afterEach(() => {
     __resetBackgroundTasksForTests();
   });
@@ -21,7 +34,7 @@ describe('background task log streaming', () => {
 
     const { task } = startBackgroundTask(
       {
-        type: 'update-center.deploy',
+        type: 'update-center.update',
         title: '更新部署',
       },
       async () => {
@@ -31,12 +44,12 @@ describe('background task log streaming', () => {
     );
 
     appendBackgroundTaskLog(task.id, 'Resolving target version');
-    appendBackgroundTaskLog(task.id, 'Running helm upgrade');
+    appendBackgroundTaskLog(task.id, 'Switching local release');
 
     const currentTask = getBackgroundTask(task.id);
     expect(currentTask?.logs).toEqual([
       expect.objectContaining({ seq: 1, message: 'Resolving target version' }),
-      expect.objectContaining({ seq: 2, message: 'Running helm upgrade' }),
+      expect.objectContaining({ seq: 2, message: 'Switching local release' }),
     ]);
 
     releaseRunner?.();
@@ -50,7 +63,7 @@ describe('background task log streaming', () => {
 
     const { task } = startBackgroundTask(
       {
-        type: 'update-center.deploy',
+        type: 'update-center.update',
         title: '更新部署',
       },
       async () => {
@@ -84,7 +97,7 @@ describe('background task log streaming', () => {
 
     const { task } = startBackgroundTask(
       {
-        type: 'update-center.deploy',
+        type: 'update-center.update',
         title: '更新部署',
       },
       async () => {

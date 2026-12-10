@@ -176,9 +176,9 @@ export default function Models() {
   const siteIdByName = useMemo(() => {
     const index = new Map<string, number>();
     for (const model of data.models) {
-      for (const source of model.pricingSources || []) {
-        const siteName = String(source.siteName || '').trim();
-        const siteId = Number(source.siteId);
+      for (const source of model.pricingSources) {
+        const siteName = source.siteName.trim();
+        const siteId = source.siteId;
         if (!siteName || !Number.isFinite(siteId) || siteId <= 0 || index.has(siteName)) continue;
         index.set(siteName, Math.trunc(siteId));
       }
@@ -504,7 +504,7 @@ export default function Models() {
           </div>
         )}
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="page-header" style={{ marginBottom: 16 }}>
+          <div className="page-header">
             <div>
               <div className="skeleton" style={{ width: 220, height: 28, marginBottom: 8 }} />
               <div className="skeleton" style={{ width: 160, height: 16 }} />
@@ -553,7 +553,7 @@ export default function Models() {
       {/* ====== RIGHT: Content Area ====== */}
       <div style={{ flex: 1, minWidth: 0 }}>
         {/* Header */}
-        <div className="page-header" style={{ marginBottom: 16 }}>
+        <div className="page-header">
           <div>
             <h2 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               {activeBrand || activeSite || tr('模型广场')}

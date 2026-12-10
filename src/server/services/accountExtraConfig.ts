@@ -1,3 +1,7 @@
+import assert from 'node:assert/strict';
+import { asNonEmptyString, isNonEmptyString, isRecord, parseRecordOrEmpty } from '../shared/values.js';
+import { parsePositiveInteger } from '../shared/numbers.js';
+import { parseTimestampOrIsoDateTime } from '../shared/dateTime.js';
 import { config } from '../config.js';
 import type { ApiTokenGroupInfo, SubscriptionPlanSummary, SubscriptionSummary } from './platforms/base.js';
 
@@ -55,10 +59,6 @@ type OauthProviderCarrier = {
 };
 type OauthProviderInput = ExtraConfigInput | OauthProviderCarrier;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 function isOauthProviderCarrier(value: unknown): value is OauthProviderCarrier {
   return isRecord(value) && ('extraConfig' in value || 'oauthProvider' in value);
 }
@@ -67,13 +67,7 @@ function parseExtraConfig(extraConfig?: ExtraConfigInput): AccountExtraConfig {
   if (!extraConfig) return {};
   if (isRecord(extraConfig)) return extraConfig as AccountExtraConfig;
   if (typeof extraConfig !== 'string') return {};
-  try {
-    const parsed = JSON.parse(extraConfig) as unknown;
-    if (!isRecord(parsed)) return {};
-    return parsed as AccountExtraConfig;
-  } catch {
-    return {};
-  }
+  return parseRecordOrEmpty(extraConfig) as AccountExtraConfig;
 }
 
 function normalizeUserId(raw: unknown): number | undefined {
@@ -85,12 +79,6 @@ function normalizeUserId(raw: unknown): number | undefined {
   return undefined;
 }
 
-function normalizeNonEmptyString(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
 function normalizeTimestampMs(raw: unknown): number | undefined {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.trunc(raw);
   if (typeof raw === 'string') {
@@ -99,6 +87,7 @@ function normalizeTimestampMs(raw: unknown): number | undefined {
   }
   return undefined;
 }
+
 
 function normalizeNonNegativeNumber(raw: unknown): number | undefined {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
@@ -113,26 +102,6 @@ function normalizeNonNegativeNumber(raw: unknown): number | undefined {
   return undefined;
 }
 
-function normalizeIsoDateTime(raw: unknown): string | undefined {
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-    const ms = raw > 10_000_000_000 ? raw : raw * 1000;
-    return new Date(ms).toISOString();
-  }
-  if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-
-  const numeric = Number(trimmed);
-  if (Number.isFinite(numeric) && numeric > 0) {
-    const ms = numeric > 10_000_000_000 ? numeric : numeric * 1000;
-    return new Date(ms).toISOString();
-  }
-
-  const parsed = Date.parse(trimmed);
-  if (Number.isFinite(parsed)) return new Date(parsed).toISOString();
-  return undefined;
-}
-
 export function normalizeCredentialMode(raw: unknown): AccountCredentialMode | undefined {
   if (typeof raw !== 'string') return undefined;
   const normalized = raw.trim().toLowerCase();
@@ -141,12 +110,12 @@ export function normalizeCredentialMode(raw: unknown): AccountCredentialMode | u
 }
 
 export function getProxyUrlFromExtraConfig(extraConfig?: ExtraConfigInput): string | null {
-  const parsed = parseExtraConfig(extraConfig);
-  return normalizeNonEmptyString(parsed.proxyUrl) ?? null;
+  const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
+  return asNonEmptyString(parsed.proxyUrl) ?? null;
 }
 
 export function getUseSystemProxyFromExtraConfig(extraConfig?: ExtraConfigInput): boolean {
-  const parsed = parseExtraConfig(extraConfig);
+  const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
   return parsed.useSystemProxy === true;
 }
 
@@ -157,29 +126,29 @@ export function resolveProxyUrlFromExtraConfig(
   const explicitProxyUrl = getProxyUrlFromExtraConfig(extraConfig);
   if (explicitProxyUrl) return explicitProxyUrl;
   if (!getUseSystemProxyFromExtraConfig(extraConfig)) return null;
-  return normalizeNonEmptyString(systemProxyUrl) ?? null;
+  return systemProxyUrl.trim() || null;
 }
 
 export function getPlatformUserIdFromExtraConfig(extraConfig?: ExtraConfigInput): number | undefined {
-  const parsed = parseExtraConfig(extraConfig);
-  return normalizeUserId(parsed.platformUserId);
+  const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
+  return parsePositiveInteger(parsed.platformUserId);
 }
 
 export function getCredentialModeFromExtraConfig(extraConfig?: ExtraConfigInput): AccountCredentialMode | undefined {
-  const parsed = parseExtraConfig(extraConfig);
+  const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
   return normalizeCredentialMode(parsed.credentialMode);
 }
 
 export function getOauthProviderFromExtraConfig(extraConfig?: ExtraConfigInput): string | undefined {
-  const parsed = parseExtraConfig(extraConfig);
-  return normalizeNonEmptyString(parsed.oauth?.provider);
+  const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
+  return asNonEmptyString(parsed.oauth?.provider);
 }
 
 function getOauthProvider(input?: OauthProviderInput): string | undefined {
   if (!isOauthProviderCarrier(input)) {
     return getOauthProviderFromExtraConfig(input);
   }
-  return normalizeNonEmptyString(input.oauthProvider)
+  return asNonEmptyString(input.oauthProvider)
     ?? getOauthProviderFromExtraConfig(input.extraConfig);
 }
 
@@ -194,23 +163,19 @@ type DirectAccountRoutingInput = {
   oauthProvider?: string | null;
 };
 
-function hasCredentialValue(value: string | null | undefined): boolean {
-  return typeof value === 'string' && value.trim().length > 0;
-}
-
 export function supportsDirectAccountRoutingConnection(account: DirectAccountRoutingInput): boolean {
   const credentialMode = getCredentialModeFromExtraConfig(account.extraConfig);
   if (hasOauthProvider(account)) {
-    return hasCredentialValue(account.accessToken) || hasCredentialValue(account.apiToken);
+    return isNonEmptyString(account.accessToken) || isNonEmptyString(account.apiToken);
   }
   if (credentialMode === 'apikey') {
-    return hasCredentialValue(account.apiToken);
+    return isNonEmptyString(account.apiToken);
   }
   if (credentialMode === 'session') {
     return false;
   }
-  if (hasCredentialValue(account.accessToken)) return false;
-  return hasCredentialValue(account.apiToken);
+  if (isNonEmptyString(account.accessToken)) return false;
+  return isNonEmptyString(account.apiToken);
 }
 
 export function requiresManagedAccountTokens(account: DirectAccountRoutingInput): boolean {
@@ -218,7 +183,7 @@ export function requiresManagedAccountTokens(account: DirectAccountRoutingInput)
   if (hasOauthProvider(account)) return false;
   if (credentialMode === 'apikey') return false;
   if (credentialMode === 'session') return true;
-  if (hasCredentialValue(account.apiToken) && !hasCredentialValue(account.accessToken)) return false;
+  if (isNonEmptyString(account.apiToken) && !isNonEmptyString(account.accessToken)) return false;
   return true;
 }
 
@@ -242,12 +207,12 @@ export type StoredAccountTokenGroupInfo = StoredSub2ApiGroupInfo;
 export type StoredAccountTokenGroups = StoredSub2ApiGroups;
 
 export function getSub2ApiAuthFromExtraConfig(extraConfig?: ExtraConfigInput): ManagedSub2ApiAuth | null {
-  const parsed = parseExtraConfig(extraConfig);
+  const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
   const raw = parsed.sub2apiAuth;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const refreshToken = normalizeNonEmptyString(raw.refreshToken);
+  const refreshToken = asNonEmptyString(raw.refreshToken);
   if (!refreshToken) return null;
-  const tokenExpiresAt = normalizeTimestampMs(raw.tokenExpiresAt);
+  const tokenExpiresAt = parsePositiveInteger(raw.tokenExpiresAt);
   return tokenExpiresAt
     ? { refreshToken, tokenExpiresAt }
     : { refreshToken };
@@ -265,11 +230,11 @@ function normalizeSub2ApiGroupItem(raw: unknown): StoredSub2ApiGroupInfo | null 
   }
   if (!isRecord(raw)) return null;
 
-  const rawValue = normalizeNonEmptyString(raw.value);
-  const rawId = normalizeNonEmptyString(raw.id) ?? normalizeNonEmptyString(raw.groupId ?? raw.group_id);
+  const rawValue = asNonEmptyString(raw.value);
+  const rawId = asNonEmptyString(raw.id) ?? asNonEmptyString(raw.groupId ?? raw.group_id);
   const parsedId = normalizeUserId(raw.id ?? raw.groupId ?? raw.group_id ?? raw.value);
   const id = rawId ?? (parsedId ? String(parsedId) : undefined);
-  const name = normalizeNonEmptyString(raw.name ?? raw.groupName ?? raw.group_name ?? raw.title ?? raw.label);
+  const name = asNonEmptyString(raw.name ?? raw.groupName ?? raw.group_name ?? raw.title ?? raw.label);
   const value = rawValue ?? id ?? name;
   if (!value) return null;
 
@@ -388,19 +353,19 @@ function normalizeSubscriptionItem(raw: unknown): SubscriptionPlanSummary | null
   const item = raw as Record<string, unknown>;
   const normalized: SubscriptionPlanSummary = {};
 
-  const id = normalizeUserId(item.id);
+  const id = parsePositiveInteger(item.id);
   if (id) normalized.id = id;
 
-  const groupId = normalizeUserId(item.groupId ?? item.group_id);
+  const groupId = parsePositiveInteger(item.groupId ?? item.group_id);
   if (groupId) normalized.groupId = groupId;
 
-  const groupName = normalizeNonEmptyString(item.groupName ?? item.group_name);
+  const groupName = asNonEmptyString(item.groupName ?? item.group_name);
   if (groupName) normalized.groupName = groupName;
 
-  const status = normalizeNonEmptyString(item.status);
+  const status = asNonEmptyString(item.status);
   if (status) normalized.status = status;
 
-  const expiresAt = normalizeIsoDateTime(
+  const expiresAt = parseTimestampOrIsoDateTime(
     item.expiresAt
     ?? item.expires_at
     ?? item.expiredAt
@@ -447,7 +412,7 @@ export function normalizeSub2ApiSubscriptionSummary(
   const subscriptions = normalizeSubscriptionItems(body.subscriptions);
   const activeCount = normalizeNonNegativeNumber(body.activeCount ?? body.active_count);
   const totalUsedUsd = normalizeNonNegativeNumber(body.totalUsedUsd ?? body.total_used_usd);
-  const updatedAt = normalizeTimestampMs(body.updatedAt ?? body.updated_at);
+  const updatedAt = parsePositiveInteger(body.updatedAt ?? body.updated_at);
 
   return {
     activeCount: Math.trunc(activeCount ?? subscriptions.length),
@@ -461,21 +426,15 @@ export function buildStoredSub2ApiSubscriptionSummary(
   summary: SubscriptionSummary,
   updatedAt = Date.now(),
 ): StoredSub2ApiSubscriptionSummary {
-  return normalizeSub2ApiSubscriptionSummary({
-    ...summary,
-    updatedAt,
-  }) || {
-    activeCount: Math.max(0, Math.trunc(summary.activeCount || 0)),
-    totalUsedUsd: normalizeNonNegativeNumber(summary.totalUsedUsd) ?? 0,
-    subscriptions: normalizeSubscriptionItems(summary.subscriptions),
-    updatedAt,
-  };
+  const normalized = normalizeSub2ApiSubscriptionSummary({ ...summary, updatedAt });
+  assert(normalized);
+  return normalized;
 }
 
 export function getSub2ApiSubscriptionFromExtraConfig(
   extraConfig?: ExtraConfigInput,
 ): StoredSub2ApiSubscriptionSummary | null {
-  const parsed = parseExtraConfig(extraConfig);
+  const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
   return normalizeSub2ApiSubscriptionSummary(parsed.sub2apiSubscription);
 }
 
@@ -484,11 +443,35 @@ export function guessPlatformUserIdFromUsername(username?: string | null): numbe
   if (!text) return undefined;
   const match = text.match(/(\d{3,8})$/);
   if (!match?.[1]) return undefined;
-  return normalizeUserId(match[1]);
+  return parsePositiveInteger(match[1]);
 }
 
 export function resolvePlatformUserId(extraConfig?: ExtraConfigInput, username?: string | null): number | undefined {
   return getPlatformUserIdFromExtraConfig(extraConfig) || guessPlatformUserIdFromUsername(username);
+}
+
+/**
+ * Resolve the platform identity returned by a login, with the legacy username
+ * suffix guess retained only as a compatibility fallback.
+ *
+ * Keeping this policy in the account service layer prevents HTTP route adapters
+ * from encoding platform-specific identity rules themselves.
+ */
+export function resolvePlatformUserIdFromLogin(
+  reportedPlatformUserId: number | undefined,
+  username?: string | null,
+): number | undefined {
+  return parsePositiveInteger(reportedPlatformUserId) || guessPlatformUserIdFromUsername(username);
+}
+
+export function resolveVerifiedPlatformUserId(
+  reportedPlatformUserId: number | undefined,
+  requestedPlatformUserId: number | undefined,
+  username?: string | null,
+): number | undefined {
+  return parsePositiveInteger(reportedPlatformUserId)
+    || parsePositiveInteger(requestedPlatformUserId)
+    || guessPlatformUserIdFromUsername(username);
 }
 
 export function mergeAccountExtraConfig(
@@ -496,7 +479,7 @@ export function mergeAccountExtraConfig(
   patch: Record<string, unknown>,
 ): string {
   const merged: Record<string, unknown> = {
-    ...parseExtraConfig(extraConfig),
+    ...parseRecordOrEmpty(extraConfig),
     ...patch,
   };
   return JSON.stringify(merged);
@@ -506,7 +489,7 @@ export function getAutoReloginConfig(extraConfig?: ExtraConfigInput): {
   username: string;
   passwordCipher: string;
 } | null {
-  const parsed = parseExtraConfig(extraConfig);
+  const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
   const relogin = parsed.autoRelogin;
   if (!relogin || typeof relogin !== 'object' || Array.isArray(relogin)) return null;
 
@@ -515,4 +498,18 @@ export function getAutoReloginConfig(extraConfig?: ExtraConfigInput): {
   if (!username || !passwordCipher) return null;
 
   return { username, passwordCipher };
+}
+
+export function isApiKeyConnection(account: { extraConfig: ExtraConfigInput; accessToken: string | null }): boolean {
+  const explicit = getCredentialModeFromExtraConfig(account.extraConfig);
+  if (explicit && explicit !== 'auto') return explicit === 'apikey';
+  return !(account.accessToken || '').trim();
+}
+
+export function getAccountDisplayMetadata(extraConfig?: ExtraConfigInput): { displayName: string; note: string } {
+  const parsed = parseRecordOrEmpty(extraConfig);
+  return {
+    displayName: typeof parsed.displayName === 'string' ? parsed.displayName : '',
+    note: typeof parsed.note === 'string' ? parsed.note : '',
+  };
 }

@@ -1,12 +1,5 @@
+import { asTrimmedString, isRecord } from '../../../shared/values.js';
 import { normalizeInputFileBlock, toResponsesInputFileBlock } from '../../shared/inputFile.js';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
 
 const RESPONSES_TOOL_CALL_ITEM_TYPES = new Set([
   'function_call',
@@ -121,13 +114,20 @@ function normalizeResponsesContentItem(
   }
 
   if (type === 'input_image' || type === 'image_url') {
-    const imageUrl = normalizeImageUrlValue(item.image_url) ?? normalizeImageUrlValue(item.url);
-    if (!imageUrl) return null;
-    return {
-      ...item,
-      type: 'input_image',
-      image_url: imageUrl,
-    };
+    const { file_id: fileId, image_url: rawImageUrl, url, ...fields } = item;
+    const imageUrl = normalizeImageUrlValue(rawImageUrl) ?? normalizeImageUrlValue(url);
+    if (imageUrl) {
+      return {
+        ...fields,
+        ...(url === undefined ? {} : { url }),
+        type: 'input_image',
+        image_url: imageUrl,
+      };
+    }
+    const normalizedFileId = asTrimmedString(fileId);
+    return normalizedFileId
+      ? { ...fields, type: 'input_image', file_id: normalizedFileId }
+      : null;
   }
 
   if (type === 'input_audio') {
@@ -168,7 +168,7 @@ export function normalizeResponsesMessageContent(
   return content;
 }
 
-function toResponsesInputMessageFromText(text: string): Record<string, unknown> {
+export function toResponsesInputMessageFromText(text: string): Record<string, unknown> {
   return {
     type: 'message',
     role: 'user',

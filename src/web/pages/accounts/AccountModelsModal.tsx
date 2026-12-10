@@ -30,6 +30,7 @@ type AccountModelsModalProps = {
   onSetPendingDisabled: (pendingDisabled: Set<string>) => void;
   onManualInputChange: (value: string) => void;
   onAddManualModels: () => Promise<void> | void;
+  onRemoveManualModel?: (modelName: string) => Promise<void> | void;
 };
 
 export default function AccountModelsModal({
@@ -42,6 +43,7 @@ export default function AccountModelsModal({
   onSetPendingDisabled,
   onManualInputChange,
   onAddManualModels,
+  onRemoveManualModel,
 }: AccountModelsModalProps) {
   return (
     <CenteredModal
@@ -181,8 +183,19 @@ export default function AccountModelsModal({
                           {model.latencyMs}ms
                         </span>
                       ) : null}
-                      {model.isManual ? (
-                        <span className="badge badge-info" style={{ fontSize: 10, flexShrink: 0, padding: '0 4px' }}>手动</span>
+                      {model.isManual && onRemoveManualModel ? (
+                        <button
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            void onRemoveManualModel(model.name);
+                          }}
+                          className="btn btn-ghost btn-compact"
+                          style={{ color: 'var(--color-danger)', flexShrink: 0 }}
+                          title="删除手动添加的模型"
+                        >
+                          ✕ 删除
+                        </button>
                       ) : null}
                       {isDisabled ? (
                         <span className="badge badge-error" style={{ fontSize: 10, flexShrink: 0 }}>禁用</span>
@@ -217,7 +230,7 @@ export default function AccountModelsModal({
               <button
                 disabled={!modelModal.manualModelsInput.trim() || modelModal.addingManualModels}
                 onClick={() => void onAddManualModels()}
-                className="btn btn-primary btn-sm"
+                className="btn btn-primary btn-compact"
                 style={{ whiteSpace: 'nowrap' }}
               >
                 {modelModal.addingManualModels ? <span className="spinner spinner-sm" /> : '添加'}

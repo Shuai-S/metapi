@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { useToast } from '../components/Toast.js';
+import ModernSelect from '../components/ModernSelect.js';
 
 type SiteOption = {
   id: number;
@@ -289,17 +290,15 @@ export default function CustomerBalances() {
             </div>
           </div>
           <div className="customer-balance-form">
-            <select
+            <ModernSelect
               value={form.siteId}
-              onChange={(event) => setForm((current) => ({ ...current, siteId: event.target.value }))}
-            >
-              <option value="">选择站点</option>
-              {sites.map((site) => (
-                <option key={site.id} value={site.id}>
-                  {site.name} · {site.platform}{site.configured ? ' · 已配置' : ''}
-                </option>
-              ))}
-            </select>
+              onChange={(siteId) => setForm((current) => ({ ...current, siteId }))}
+              placeholder="选择站点"
+              options={sites.map((site) => ({
+                value: String(site.id),
+                label: `${site.name} · ${site.platform}${site.configured ? ' · 已配置' : ''}`,
+              }))}
+            />
             <input
               value={form.username}
               onChange={(event) => setForm((current) => ({ ...current, username: event.target.value }))}
@@ -370,17 +369,15 @@ export default function CustomerBalances() {
               )}
 
               <div className="customer-balance-snapshot-bar">
-                <select
-                  value={selectedSnapshot?.id || ''}
-                  onChange={(event) => setSelectedSnapshotId(Number(event.target.value) || null)}
-                >
-                  {snapshots.length === 0 && <option value="">暂无快照</option>}
-                  {snapshots.map((snapshot) => (
-                    <option key={snapshot.id} value={snapshot.id}>
-                      {formatTime(snapshot.createdAt)} · {snapshot.totalUsers} 人 · {formatMoney(snapshot.totalBalance)}
-                    </option>
-                  ))}
-                </select>
+                <ModernSelect
+                  value={selectedSnapshot ? String(selectedSnapshot.id) : ''}
+                  onChange={(value) => setSelectedSnapshotId(Number(value) || null)}
+                  placeholder="暂无快照"
+                  options={snapshots.map((snapshot) => ({
+                    value: String(snapshot.id),
+                    label: `${formatTime(snapshot.createdAt)} · ${snapshot.totalUsers} 人 · ${formatMoney(snapshot.totalBalance)}`,
+                  }))}
+                />
                 {selectedSnapshot && (
                   <div className="customer-balance-summary">
                     <span>客户 {selectedSnapshot.totalUsers}</span>
@@ -397,23 +394,25 @@ export default function CustomerBalances() {
                   onChange={(event) => setFilters((current) => ({ ...current, search: event.target.value }))}
                   placeholder="搜索客户 / 邮箱 / 分组"
                 />
-                <select
+                <ModernSelect
                   value={filters.status}
-                  onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))}
-                >
-                  <option value="">全部状态</option>
-                  <option value="active">active</option>
-                  <option value="disabled">disabled</option>
-                </select>
-                <select
+                  onChange={(status) => setFilters((current) => ({ ...current, status }))}
+                  options={[
+                    { value: '', label: '全部状态' },
+                    { value: 'active', label: 'active' },
+                    { value: 'disabled', label: 'disabled' },
+                  ]}
+                />
+                <ModernSelect
                   value={filters.balance}
-                  onChange={(event) => setFilters((current) => ({ ...current, balance: event.target.value }))}
-                >
-                  <option value="">全部余额</option>
-                  <option value="low">低于 $1</option>
-                  <option value="zero">等于 $0</option>
-                  <option value="negative">负余额</option>
-                </select>
+                  onChange={(balance) => setFilters((current) => ({ ...current, balance }))}
+                  options={[
+                    { value: '', label: '全部余额' },
+                    { value: 'low', label: '低于 $1' },
+                    { value: 'zero', label: '等于 $0' },
+                    { value: 'negative', label: '负余额' },
+                  ]}
+                />
               </div>
 
               <div className="table-container customer-balance-table-wrap">

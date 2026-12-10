@@ -1,14 +1,18 @@
+import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type {
-  LogicalColumnType,
-  SchemaContract,
-  SchemaContractColumn,
-  SchemaContractForeignKey,
-  SchemaContractIndex,
-  SchemaContractUnique,
+import {
+  buildSchemaContractFromSqliteMigrations,
+  resolveMigrationsFolder,
+  type LogicalColumnType,
+  type SchemaContract,
+  type SchemaContractColumn,
+  type SchemaContractForeignKey,
+  type SchemaContractIndex,
+  type SchemaContractUnique,
 } from './schemaContract.js';
+import { resolveRuntimeAssetPath } from './runtimeAssetPaths.js';
 
 export interface GeneratedDialectArtifacts {
   mysqlBootstrap: string;
@@ -29,8 +33,15 @@ function resolveDbDir(): string {
   return dirname(fileURLToPath(import.meta.url));
 }
 
-export function resolveGeneratedArtifactPath(filename: string): string {
-  return resolve(resolveDbDir(), 'generated', filename);
+export function resolveGeneratedArtifactPath(
+  filename: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return resolveRuntimeAssetPath(
+    `dist/server/db/generated/${filename}`,
+    resolve(resolveDbDir(), 'generated', filename),
+    env,
+  );
 }
 
 function quoteIdentifier(dialect: SqlDialect, identifier: string): string {
@@ -170,7 +181,9 @@ function sortTableNamesForCreation(contract: SchemaContract): string[] {
       return;
     }
     visiting.add(tableName);
-    for (const dependency of dependencies.get(tableName) ?? []) {
+    const referencedTables = dependencies.get(tableName);
+    assert(referencedTables);
+    for (const dependency of referencedTables) {
       visit(dependency);
     }
     visiting.delete(tableName);
@@ -378,8 +391,8 @@ export function generateUpgradeSql(
       continue;
     }
 
-    const previousColumns = previousContract.tables[tableName]?.columns ?? {};
-    const currentColumns = currentContract.tables[tableName]?.columns ?? {};
+    const previousColumns = previousContract.tables[tableName].columns;
+    const currentColumns = currentContract.tables[tableName].columns;
     for (const [columnName, column] of Object.entries(currentColumns)) {
       if (previousColumns[columnName]) {
         continue;
@@ -424,11 +437,16 @@ export function generateDialectArtifacts(
   };
 }
 
+// 两条发行线共同支持从 1.4 最后一版 schema 升级，重复生成也需产出同一份 SQL。
+const releaseUpgradeBaseline = '0030_checkin_reward_verification.sql';
+
 export function writeDialectArtifactFiles(
   contract: SchemaContract,
-  previousContract?: SchemaContract | null,
+  existingContract?: SchemaContract | null,
 ): GeneratedDialectArtifacts {
-  const artifacts = generateDialectArtifacts(contract, previousContract);
+  if (existingContract) assertAdditiveSchemaDiff(contract, existingContract);
+  const baseline = buildSchemaContractFromSqliteMigrations(resolveMigrationsFolder(), releaseUpgradeBaseline);
+  const artifacts = generateDialectArtifacts(contract, baseline);
   const artifactEntries = [
     ['mysql.bootstrap.sql', artifacts.mysqlBootstrap],
     ['postgres.bootstrap.sql', artifacts.postgresBootstrap],

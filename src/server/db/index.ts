@@ -1,3 +1,7 @@
+import { isDuplicateColumnError, normalizeSchemaErrorMessage } from './schemaSql.js';
+import { resolveRuntimeSqlitePath } from '../../../scripts/runtime/database-state.mjs';
+import { prepareUpdateCenterDatabaseAttempt } from '../services/updateCenterDatabaseCompatibility.js';
+import { createSqliteQueryQueue } from './sqliteQueryQueue.js';
 import Database from 'better-sqlite3';
 import mysql from 'mysql2/promise';
 import pg from 'pg';
@@ -16,9 +20,8 @@ import { executeLegacyCompat, executeLegacyCompatSync } from './legacySchemaComp
 import { config } from '../config.js';
 import { ensureRuntimeDatabaseReady } from '../runtimeDatabaseBootstrap.js';
 import { mkdirSync } from 'fs';
-import { tmpdir } from 'os';
-import { dirname, resolve } from 'path';
-import { threadId } from 'worker_threads';
+import { dirname } from 'path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 export type RuntimeDbDialect = 'sqlite' | 'mysql' | 'postgres';
 type SqlMethod = 'all' | 'get' | 'run' | 'values' | 'execute';
@@ -84,58 +87,8 @@ function buildPostgresPoolOptions(
 }
 
 function resolveSqlitePath(): string {
-  const raw = (config.dbUrl || '').trim();
-  if (!raw) {
-    const isolatedVitestPath = resolveVitestSqlitePath();
-    if (isolatedVitestPath) {
-      return isolatedVitestPath;
-    }
-    return resolve(`${config.dataDir}/hub.db`);
-  }
-  if (raw === ':memory:') return raw;
-  if (raw.startsWith('file://')) {
-    const parsed = new URL(raw);
-    return decodeURIComponent(parsed.pathname);
-  }
-  if (raw.startsWith('sqlite://')) {
-    return resolve(raw.slice('sqlite://'.length).trim());
-  }
-  return resolve(raw);
-}
-
-function isVitestRuntime(): boolean {
-  if ((process.env.VITEST_POOL_ID || '').trim()) {
-    return true;
-  }
-  if ((process.env.VITEST_WORKER_ID || '').trim()) {
-    return true;
-  }
-  const runtimeArgs = [...process.argv, ...process.execArgv]
-    .map((value) => String(value || '').toLowerCase());
-  return runtimeArgs.some((value) => value.includes('vitest'));
-}
-
-function isDefaultRepoDataDir(value: string | undefined): boolean {
-  const trimmed = (value || '').trim();
-  if (!trimmed) return false;
-  return resolve(trimmed) === resolve('./data');
-}
-
-function resolveVitestSqlitePath(): string | null {
-  if (!isVitestRuntime()) {
-    return null;
-  }
-  if ((process.env.DB_URL || '').trim()) {
-    return null;
-  }
-  if ((process.env.DATA_DIR || '').trim() && !isDefaultRepoDataDir(process.env.DATA_DIR)) {
-    return null;
-  }
-
-  const workerTag = process.env.VITEST_POOL_ID
-    || process.env.VITEST_WORKER_ID
-    || `${process.pid}-${threadId}`;
-  return resolve(tmpdir(), `metapi-vitest-${workerTag}`, 'hub.db');
+  const raw = config.dbUrl.trim();
+  return resolveRuntimeSqlitePath(raw, config.dataDir);
 }
 
 function requireSqliteConnection(): Database.Database {
@@ -376,6 +329,22 @@ function ensureSiteCustomHeadersSchema() {
   if (!tableColumnExists('sites', 'custom_headers')) {
     execSqliteLegacyCompat(`ALTER TABLE sites ADD COLUMN custom_headers text;`);
   }
+}
+
+function ensureSiteCustomHeadersOverrideRequestHeadersSchema() {
+  if (!tableExists('sites')) {
+    return;
+  }
+
+  if (!tableColumnExists('sites', 'custom_headers_override_request_headers')) {
+    execSqliteLegacyCompat(`ALTER TABLE sites ADD COLUMN custom_headers_override_request_headers integer DEFAULT 0;`);
+  }
+
+  execSqliteLegacyCompat(`
+    UPDATE sites
+    SET custom_headers_override_request_headers = 0
+    WHERE custom_headers_override_request_headers IS NULL;
+  `);
 }
 
 function ensureSiteExternalCheckinUrlSchema() {
@@ -682,18 +651,6 @@ function ensureProxyLogStreamTimingSchema() {
   }
 
   proxyLogStreamTimingColumnsAvailable = true;
-}
-
-function normalizeSchemaErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error && 'message' in error) {
-    return String((error as { message?: unknown }).message || '');
-  }
-  return String(error || '');
-}
-
-function isDuplicateColumnError(error: unknown): boolean {
-  const lowered = normalizeSchemaErrorMessage(error).toLowerCase();
-  return lowered.includes('duplicate column') || lowered.includes('already exists');
 }
 
 function isDuplicateIndexError(error: unknown): boolean {
@@ -1118,8 +1075,8 @@ async function sqliteProxyQuery(sqlText: string, params: unknown[], method: SqlM
     const result = statement.run(...params);
     return {
       rows: [],
-      changes: Number(result.changes || 0),
-      lastInsertRowid: Number(result.lastInsertRowid || 0),
+      changes: result.changes,
+      lastInsertRowid: Number(result.lastInsertRowid),
     };
   }
 
@@ -1177,10 +1134,10 @@ async function pgProxyQuery(executor: PgQueryable, sqlText: string, params: unkn
         text: `${sqlText} returning id`,
         values,
       } as pg.QueryConfig);
-      const insertedId = Number((result.rows?.[0] as { id?: unknown } | undefined)?.id ?? 0);
+      const insertedId = Number(result.rows[0]?.id ?? 0);
       return {
         rows: [{
-          changes: Number(result.rowCount || 0),
+          changes: result.rowCount ?? 0,
           lastInsertRowid: Number.isFinite(insertedId) ? insertedId : 0,
         }],
       };
@@ -1196,7 +1153,7 @@ async function pgProxyQuery(executor: PgQueryable, sqlText: string, params: unkn
     return { rows: result.rows };
   }
 
-  return { rows: [{ changes: Number(result.rowCount || 0) }] };
+  return { rows: [{ changes: result.rowCount ?? 0 }] };
 }
 
 function normalizeAllResult(result: unknown): unknown[] {
@@ -1270,9 +1227,8 @@ function shouldWrapObject(value: unknown): value is object {
 function wrapQueryLike<T>(value: T): T {
   if (!shouldWrapObject(value)) return value;
   const target = value as unknown as object;
-  if (wrappedObjects.has(target)) {
-    return wrappedObjects.get(target) as T;
-  }
+  const cached = wrappedObjects.get(target);
+  if (cached) return cached as T;
 
   const proxy = new Proxy(target as Record<string, unknown>, {
     get(innerTarget, prop, receiver) {
@@ -1301,11 +1257,7 @@ function wrapQueryLike<T>(value: T): T {
       }
 
       return (...args: unknown[]) => {
-        const result = original.apply(innerTarget, args);
-        if (shouldWrapObject(result)) {
-          return wrapQueryLike(result);
-        }
-        return result;
+        return wrapQueryLike(original.apply(innerTarget, args));
       };
     },
   });
@@ -1314,9 +1266,11 @@ function wrapQueryLike<T>(value: T): T {
   return proxy as unknown as T;
 }
 
+type TransactionOptions = { isolationLevel?: 'repeatable read' };
+
 function wrapDbClient<T extends object>(
   rawDb: T,
-  customTransaction?: <R>(fn: (tx: any) => Promise<R> | R) => Promise<R>,
+  customTransaction?: <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => Promise<R>,
 ) {
   return new Proxy(rawDb as Record<string, unknown>, {
     get(target, prop, receiver) {
@@ -1338,11 +1292,7 @@ function wrapDbClient<T extends object>(
       }
 
       return (...args: unknown[]) => {
-        const result = original.apply(target, args);
-        if (shouldWrapObject(result)) {
-          return wrapQueryLike(result);
-        }
-        return result;
+        return wrapQueryLike(original.apply(target, args));
       };
     },
   }) as T;
@@ -1364,6 +1314,7 @@ function initSqliteDb() {
   ensureSiteProxySchema();
   ensureSiteUseSystemProxySchema();
   ensureSiteCustomHeadersSchema();
+  ensureSiteCustomHeadersOverrideRequestHeadersSchema();
   ensureSiteExternalCheckinUrlSchema();
   ensureSiteGlobalWeightSchema();
   ensureRouteGroupingSchema();
@@ -1373,11 +1324,25 @@ function initSqliteDb() {
   ensureProxyVideoTaskSchema();
   ensureProxyFileSchema();
 
+  // 所有事务外查询与顶层事务共用队列，防止其他请求读到未提交数据或被一起回滚。
+  const transactionContext = new AsyncLocalStorage<{ active: boolean }>();
+  const enqueue = createSqliteQueryQueue();
   const rawDb = drizzleSqliteProxy(
-    (sqlText, params, method) => sqliteProxyQuery(sqlText, params, method as SqlMethod),
+    (sqlText, params, method) => {
+      const execute = () => sqliteProxyQuery(sqlText, params, method as SqlMethod);
+      return transactionContext.getStore()?.active ? execute() : enqueue(execute);
+    },
     { schema },
   ) as any;
-  return wrapDbClient(rawDb);
+  return wrapDbClient(rawDb, <R>(operation: (tx: any) => Promise<R> | R): Promise<R> => {
+    return enqueue(() => {
+      const context = { active: true };
+      return transactionContext.run(context, async () => {
+        try { return await rawDb.transaction((tx: object) => operation(wrapDbClient(tx))) as R; }
+        finally { context.active = false; }
+      });
+    });
+  });
 }
 
 type AppDb = ReturnType<typeof initSqliteDb>;
@@ -1393,9 +1358,12 @@ function initMysqlDb(): AppDb {
     { schema },
   ) as any;
 
-  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R) => {
+  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => {
     const connection = await mysqlPool!.getConnection();
     try {
+      if (options?.isolationLevel === 'repeatable read') {
+        await connection.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      }
       await connection.beginTransaction();
       const txRaw = drizzleMysqlProxy(
         (sqlText, params, method) => mysqlProxyQuery(connection, sqlText, params, method as SqlMethod),
@@ -1427,10 +1395,10 @@ function initPostgresDb(): AppDb {
     { schema },
   ) as any;
 
-  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R) => {
+  return wrapDbClient(rawDb, async <R>(fn: (tx: any) => Promise<R> | R, options?: TransactionOptions) => {
     const client = await pgPool!.connect();
     try {
-      await client.query('BEGIN');
+      await client.query(options?.isolationLevel === 'repeatable read' ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
       const txRaw = drizzlePgProxy(
         (sqlText, params, method) => pgProxyQuery(client, sqlText, params, method as SqlMethod),
         { schema },
@@ -1458,7 +1426,7 @@ let activeDb: AppDb = initDb();
 
 export const db: any = new Proxy({}, {
   get(_target, prop) {
-    return (activeDb as any)?.[prop as keyof typeof activeDb];
+    return Reflect.get(activeDb, prop);
   },
 });
 export { schema };
@@ -1480,6 +1448,7 @@ export async function closeDbConnections(): Promise<void> {
 }
 
 export async function switchRuntimeDatabase(nextDialect: RuntimeDbDialect, nextDbUrl: string, nextDbSsl?: boolean): Promise<void> {
+  await prepareUpdateCenterDatabaseAttempt({ dialect: nextDialect, connectionString: nextDbUrl, dataDir: config.dataDir });
   const previousDialect = runtimeDbDialect;
   const previousDbUrl = config.dbUrl;
   const previousConfigDialect = config.dbType;
@@ -1517,7 +1486,6 @@ export const __dbProxyTestUtils = {
   shouldWrapObject,
   pgProxyQuery,
   resolveSqlitePath,
-  resolveVitestSqlitePath,
   buildMysqlPoolOptions,
   buildPostgresPoolOptions,
   installPostgresJsonTextParsers,

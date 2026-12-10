@@ -1,3 +1,4 @@
+import { formatDateTimeInputValue } from "../dateTime.js";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
 import { MobileCard, MobileField } from "../components/MobileCard.js";
@@ -20,12 +21,38 @@ type FailureReason = {
   detailHint: string;
 };
 
-function pad2(value: number) {
-  return String(value).padStart(2, "0");
-}
+type CheckinLogEntry = {
+  id?: number;
+  status?: string | null;
+  createdAt?: string | null;
+  message?: string | null;
+  reward?: string | null;
+  presetId?: string | null;
+  rewardKind?: string | null;
+  verificationState?: string | null;
+};
 
-function formatDateTimeInputValue(value: Date) {
-  return `${value.getFullYear()}-${pad2(value.getMonth() + 1)}-${pad2(value.getDate())}T${pad2(value.getHours())}:${pad2(value.getMinutes())}`;
+type CheckinLogRow = CheckinLogEntry & {
+  checkin_logs?: CheckinLogEntry;
+  accounts?: { username?: string | null };
+  sites?: { name?: string; url?: string };
+  outcomeLabel?: string | null;
+  presetLabel?: string | null;
+  failureReason?: FailureReason | null;
+};
+
+const rewardKindLabels = new Map([
+  ["balance", "余额"],
+  ["points", "积分"],
+  ["welfare", "福利钱包"],
+  ["expiring", "限时额度"],
+]);
+
+function VerificationBadge({ state }: { state?: string | null }) {
+  if (state === "verified") return <span className="badge badge-success">余额已验证</span>;
+  if (state === "unverified") return <span className="badge badge-warning">奖励未验证</span>;
+  if (state === "not_applicable") return <span className="badge badge-muted">无需验证</span>;
+  return null;
 }
 
 function getTodayTimeRangeInput(now = new Date()): {
@@ -65,7 +92,7 @@ function parseLocalDateTimeInput(value: string): Date | null {
 }
 
 export default function CheckinLog() {
-  const [logs, setLogs] = useState<any[]>([]);
+  const [logs, setLogs] = useState<CheckinLogRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [triggering, setTriggering] = useState(false);
   const [filter, setFilter] = useState<LogFilter>("all");
@@ -74,13 +101,13 @@ export default function CheckinLog() {
   const isMobile = useIsMobile();
   const toast = useToast();
 
-  function getStatus(log: any): "success" | "failed" | "skipped" {
-    const raw = (log.checkin_logs?.status || log.status || "failed") as string;
+  function getStatus(log: CheckinLogRow): "success" | "failed" | "skipped" {
+    const raw = log.checkin_logs?.status || log.status;
     if (raw === "success" || raw === "skipped") return raw;
     return "failed";
   }
 
-  function getCreatedAtDate(log: any): Date | null {
+  function getCreatedAtDate(log: CheckinLogRow): Date | null {
     const createdAt = log.checkin_logs?.createdAt || log.createdAt;
     return parseServerUtcDateTime(createdAt);
   }
@@ -98,9 +125,7 @@ export default function CheckinLog() {
   const toMs = toRaw?.getTime() ?? null;
   const toExclusiveMs = toMs === null ? null : toMs + 60_000;
 
-  const hasInvalidTimeRange = Boolean(
-    fromMs !== null && toMs !== null && fromMs >= toMs,
-  );
+  const hasInvalidTimeRange = fromMs !== null && toMs !== null && fromMs >= toMs;
 
   const timeFilteredLogs = useMemo(() => {
     if (hasInvalidTimeRange) return [];
@@ -183,9 +208,10 @@ export default function CheckinLog() {
     return "badge-error";
   };
 
-  const getFailureReason = (log: any): FailureReason | null => {
-    const reason = log.failureReason as FailureReason | undefined;
-    if (!reason || !reason.code) return null;
+  const getFailureReason = (log: CheckinLogRow): FailureReason | null => {
+    const reason = log.failureReason;
+    if (!reason?.code) return null;
+    if (reason.code === "unknown_error" && log.outcomeLabel && getStatus(log) !== "failed") return null;
     return reason;
   };
 
@@ -337,12 +363,14 @@ export default function CheckinLog() {
           </div>
         ) : isMobile ? (
           <div className="mobile-card-list">
-            {filtered.map((log: any) => {
+            {filtered.map((log) => {
+              const entry = log.checkin_logs ?? log;
               const status = getStatus(log);
               const reason = getFailureReason(log);
-              const isExpanded =
-                expandedLogId === (log.checkin_logs?.id || log.id);
-              const logId = log.checkin_logs?.id || log.id;
+              const preset = log.presetLabel || entry.presetId;
+              const rewardKind = rewardKindLabels.get(entry.rewardKind ?? "");
+              const logId = entry.id ?? null;
+              const isExpanded = logId !== null && expandedLogId === logId;
               return (
                 <MobileCard
                   key={logId}
@@ -369,9 +397,7 @@ export default function CheckinLog() {
                 >
                   <MobileField
                     label="时间"
-                    value={formatCheckinLogTime(
-                      log.checkin_logs?.createdAt || log.createdAt,
-                    )}
+                    value={formatCheckinLogTime(entry.createdAt)}
                   />
                   <MobileField
                     label="站点"
@@ -400,32 +426,30 @@ export default function CheckinLog() {
                       )
                     }
                   />
-                  <MobileField
-                    label="分类"
-                    value={
-                      reason ? (
-                        <span
-                          className="badge badge-info"
-                          data-tooltip={reason.detailHint}
-                        >
+                  {preset && <MobileField label="签到预设" value={preset} />}
+                  <MobileField label="结果" value={log.outcomeLabel || entry.message || statusLabel(status)} />
+                  {reason && reason.title !== log.outcomeLabel && (
+                    <MobileField
+                      label="分类"
+                      value={
+                        <span className="badge badge-info" data-tooltip={reason.detailHint}>
                           {reason.title}
                         </span>
-                      ) : (
-                        <span className="badge badge-muted">-</span>
-                      )
-                    }
-                  />
+                      }
+                    />
+                  )}
                   <MobileField
-                    label="奖励"
-                    value={log.checkin_logs?.reward || "-"}
+                    label={rewardKind ? `奖励（${rewardKind}）` : "奖励"}
+                    value={entry.reward || "-"}
                   />
+                  {entry.verificationState && (
+                    <MobileField label="验证状态" value={<VerificationBadge state={entry.verificationState} />} />
+                  )}
                   {isExpanded ? (
                     <div className="mobile-card-extra">
-                      <MobileField
-                        label="信息"
-                        stacked
-                        value={log.checkin_logs?.message || log.message}
-                      />
+                      {entry.message && entry.message !== log.outcomeLabel && (
+                        <MobileField label="原始信息" stacked value={entry.message} />
+                      )}
                       <MobileField
                         label="建议"
                         stacked
@@ -443,24 +467,25 @@ export default function CheckinLog() {
               <tr>
                 <th>时间</th>
                 <th>账号</th>
-                <th>站点</th>
+                <th>站点 / 预设</th>
                 <th>状态</th>
                 <th>分类</th>
-                <th>信息</th>
+                <th>结果</th>
                 <th>建议</th>
                 <th>奖励</th>
               </tr>
             </thead>
             <tbody>
-              {filtered.map((log: any) => {
+              {filtered.map((log) => {
+                const entry = log.checkin_logs ?? log;
                 const status = getStatus(log);
                 const reason = getFailureReason(log);
+                const preset = log.presetLabel || entry.presetId;
+                const rewardKind = rewardKindLabels.get(entry.rewardKind ?? "");
                 return (
-                  <tr key={log.checkin_logs?.id || log.id}>
+                  <tr key={entry.id}>
                     <td style={{ fontSize: 12, whiteSpace: "nowrap" }}>
-                      {formatCheckinLogTime(
-                        log.checkin_logs?.createdAt || log.createdAt,
-                      )}
+                      {formatCheckinLogTime(entry.createdAt)}
                     </td>
                     <td
                       style={{
@@ -493,6 +518,11 @@ export default function CheckinLog() {
                           {log.sites?.name || "-"}
                         </span>
                       )}
+                      {preset && (
+                        <div style={{ marginTop: 4, fontSize: 12, color: "var(--color-text-secondary)" }}>
+                          {preset}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <span className={`badge ${statusClass(status)}`}>
@@ -500,7 +530,7 @@ export default function CheckinLog() {
                       </span>
                     </td>
                     <td>
-                      {reason ? (
+                      {reason && reason.title !== log.outcomeLabel ? (
                         <span
                           className="badge badge-info"
                           data-tooltip={reason.detailHint}
@@ -519,8 +549,9 @@ export default function CheckinLog() {
                           textOverflow: "ellipsis",
                           whiteSpace: "nowrap",
                         }}
+                        title={entry.message || undefined}
                       >
-                        {log.checkin_logs?.message || log.message}
+                        {log.outcomeLabel || entry.message || statusLabel(status)}
                       </span>
                     </td>
                     <td style={{ maxWidth: 220 }}>
@@ -538,7 +569,10 @@ export default function CheckinLog() {
                         {reason?.actionHint || "-"}
                       </span>
                     </td>
-                    <td>{log.checkin_logs?.reward || "-"}</td>
+                    <td>
+                      <div>{entry.reward || "-"}{rewardKind && `（${rewardKind}）`}</div>
+                      <VerificationBadge state={entry.verificationState} />
+                    </td>
                   </tr>
                 );
               })}

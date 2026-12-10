@@ -1,3 +1,4 @@
+import { withConfig } from '../test-fixtures/withConfig.js';
 import { describe, expect, it } from 'vitest';
 import {
   buildStoredAccountTokenGroups,
@@ -19,10 +20,10 @@ import {
   mergeAccountExtraConfig,
   normalizeCredentialMode,
   resolvePlatformUserId,
+  resolvePlatformUserIdFromLogin,
   requiresManagedAccountTokens,
   supportsDirectAccountRoutingConnection,
 } from './accountExtraConfig.js';
-import { config } from '../config.js';
 
 describe('accountExtraConfig', () => {
   it('reads platformUserId from extra config when present', () => {
@@ -40,6 +41,11 @@ describe('accountExtraConfig', () => {
 
   it('prefers configured user id over guessed user id', () => {
     expect(resolvePlatformUserId(JSON.stringify({ platformUserId: 5001 }), 'linuxdo_7659')).toBe(5001);
+  });
+
+  it('prefers the login-reported user id over the username fallback', () => {
+    expect(resolvePlatformUserIdFromLogin(500123, 'alice_1999')).toBe(500123);
+    expect(resolvePlatformUserIdFromLogin(undefined, 'alice_1999')).toBe(1999);
   });
 
   it('merges platformUserId into existing config without dropping keys', () => {
@@ -126,22 +132,17 @@ describe('accountExtraConfig', () => {
   });
 
   it('resolves account proxy url from custom override before system proxy', () => {
-    const previousSystemProxyUrl = config.systemProxyUrl;
-    try {
-      config.systemProxyUrl = 'http://127.0.0.1:7890';
-      expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
-        proxyUrl: 'http://account-proxy:8080',
-        useSystemProxy: true,
-      }))).toBe('http://account-proxy:8080');
-      expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
-        useSystemProxy: true,
-      }))).toBe('http://127.0.0.1:7890');
-      expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
-        useSystemProxy: false,
-      }))).toBeNull();
-    } finally {
-      config.systemProxyUrl = previousSystemProxyUrl;
-    }
+    withConfig({ systemProxyUrl: 'http://127.0.0.1:7890' });
+    expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
+      proxyUrl: 'http://account-proxy:8080',
+      useSystemProxy: true,
+    }))).toBe('http://account-proxy:8080');
+    expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
+      useSystemProxy: true,
+    }))).toBe('http://127.0.0.1:7890');
+    expect(resolveProxyUrlFromExtraConfig(JSON.stringify({
+      useSystemProxy: false,
+    }))).toBeNull();
   });
 
   it('treats auto-mode api token connections as direct-account routable', () => {

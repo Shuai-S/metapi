@@ -1,7 +1,12 @@
+import { parseBatchIds } from "../../shared/numbers.js";
+import { withTimeout } from "../../shared/async.js";
+import { isNonEmptyString, parseQueryFlag } from "../../shared/values.js";
+import { parseAccountIdentityChange, parseIdentityCoverageRefresh } from '../../contracts/resourceIdentityPayloads.js';
+import { changeAccountIdentity, refreshAccountIdentityCoverage, ResourceIdentityError } from '../../services/accountIdentityService.js';
+import { projectManagementAccount } from '../../services/managementResourceProjection.js';
 import { FastifyInstance } from "fastify";
 import { db, schema, runtimeDbDialect } from "../../db/index.js";
-import { insertAndGetById } from "../../db/insertHelpers.js";
-import { and, eq, gte, lt, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { refreshBalance } from "../../services/balanceService.js";
 import { getAdapter } from "../../services/platforms/index.js";
 import {
@@ -10,22 +15,18 @@ import {
 } from "../../services/accountMutationWorkflow.js";
 import {
   getCredentialModeFromExtraConfig,
-  getProxyUrlFromExtraConfig,
-  guessPlatformUserIdFromUsername,
-  hasOauthProvider,
   getSub2ApiAuthFromExtraConfig,
+  guessPlatformUserIdFromUsername,
   mergeAccountExtraConfig,
   normalizeCredentialMode as normalizeCredentialModeInput,
-  resolvePlatformUserId,
   type AccountCredentialMode,
 } from "../../services/accountExtraConfig.js";
 import { encryptAccountPassword } from "../../services/accountCredentialService.js";
 import { reauthorizeAccountWithPassword } from "../../services/accountSessionReloginService.js";
-import { applyAccountUpdateWorkflow } from "../../services/accountUpdateWorkflow.js";
+import { AccountLoginError, loginAndPersistAccount } from "../../services/accountLoginWorkflow.js";
+import { AccountUpdateConflictError, applyAccountUpdateWorkflow } from "../../services/accountUpdateWorkflow.js";
+import { updateAccountSessionCredentials } from "../../services/accountCredentialUpdateService.js";
 import { startBackgroundTask } from "../../services/backgroundTaskService.js";
-import { parseCheckinRewardAmount } from "../../services/checkinRewardParser.js";
-import { estimateRewardWithTodayIncomeFallback } from "../../services/todayIncomeRewardService.js";
-import { getLocalDayRangeUtc } from "../../services/localTimeService.js";
 import {
   buildRuntimeHealthForAccount,
   setAccountRuntimeHealth,
@@ -38,7 +39,12 @@ import {
   withSiteRecordProxyRequestInit,
 } from "../../services/siteProxy.js";
 import { createRateLimitGuard } from "../../middleware/requestRateLimit.js";
-import { getAccountsSnapshot } from "../../services/accountsOverviewService.js";
+import {
+  getAccountsSnapshot,
+  buildCapabilitiesForAccount,
+  buildCapabilitiesFromCredentialMode,
+  resolveStoredCredentialMode,
+} from "../../services/accountsOverviewService.js";
 import {
   type AccountCreatePayload,
   parseAccountBatchPayload,
@@ -53,18 +59,35 @@ import {
 } from "../../contracts/accountsRoutePayloads.js";
 import {
   requireSiteApiBaseUrl,
-  runWithSiteApiEndpointPool,
 } from "../../services/siteApiEndpointService.js";
+import {
+  diagnoseAccountVerificationFailure,
+  type AccountVerificationFailureReason,
+} from "../../services/accountVerificationDiagnostics.js";
 import {
   buildBatchApiKeyConnectionName,
   parseBatchApiKeys,
-} from "../../services/apiKeyBatch.js";
-import { createManualAccount } from "../../services/manualAccountCreationService.js";
+} from "../../services/shared/apiKeyBatchCore.js";
+import {
+  ACCOUNT_VERIFY_TIMEOUT_MS,
+  buildAccountVerifyTimeoutMessage,
+  createManualAccount,
+  getModelsWithSiteApiEndpointPool,
+} from "../../services/manualAccountCreationService.js";
+import {
+  AccountManualModelServiceError,
+  removeManualModelsFromAccount,
+} from "../../services/accountManualModelService.js";
 
 type AccountWithSiteRow = {
   accounts: typeof schema.accounts.$inferSelect;
   sites: typeof schema.sites.$inferSelect;
 };
+
+function managementAccountMutationResult(account: typeof schema.accounts.$inferSelect | undefined): { success: true; id: number; identityRevision: number } {
+  if (!account) throw new AccountUpdateConflictError('连接已变更或删除，请重新读取');
+  return { success: true, id: account.id, identityRevision: account.identityRevision };
+}
 
 type AccountHealthRefreshResult = {
   accountId: number;
@@ -74,18 +97,6 @@ type AccountHealthRefreshResult = {
   state: RuntimeHealthState;
   message: string;
 };
-
-type AccountCapabilities = {
-  canCheckin: boolean;
-  canRefreshBalance: boolean;
-  proxyOnly: boolean;
-};
-
-type VerifyFailureReason =
-  | "needs-user-id"
-  | "invalid-user-id"
-  | "shield-blocked"
-  | null;
 
 const limitAccountLogin = createRateLimitGuard({
   bucket: "accounts-login",
@@ -99,75 +110,8 @@ const limitAccountVerifyToken = createRateLimitGuard({
   windowMs: 60_000,
 });
 
-function parseBooleanFlag(raw?: string): boolean {
-  if (!raw) return false;
-  const normalized = raw.trim().toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes";
-}
-
-function hasSessionTokenValue(value: string | null | undefined): boolean {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
 function resolveRequestedCredentialMode(input: unknown): AccountCredentialMode {
   return normalizeCredentialModeInput(input) || "auto";
-}
-
-function resolveStoredCredentialMode(
-  account: typeof schema.accounts.$inferSelect,
-): AccountCredentialMode {
-  const fromConfig = getCredentialModeFromExtraConfig(account.extraConfig);
-  if (fromConfig && fromConfig !== "auto") return fromConfig;
-  return hasSessionTokenValue(account.accessToken) ? "session" : "apikey";
-}
-
-function buildCapabilitiesFromCredentialMode(
-  credentialMode: AccountCredentialMode,
-  hasSessionToken: boolean,
-  oauthIdentity?:
-    | string
-    | null
-    | Pick<
-        typeof schema.accounts.$inferSelect,
-        "extraConfig" | "oauthProvider"
-      >,
-): AccountCapabilities {
-  if (hasOauthProvider(oauthIdentity)) {
-    return {
-      canCheckin: false,
-      canRefreshBalance: false,
-      proxyOnly: true,
-    };
-  }
-  const sessionCapable =
-    credentialMode === "session"
-      ? hasSessionToken
-      : credentialMode === "apikey"
-        ? false
-        : hasSessionToken;
-  return {
-    canCheckin: sessionCapable,
-    canRefreshBalance: sessionCapable,
-    proxyOnly: !sessionCapable,
-  };
-}
-
-function buildCapabilitiesForAccount(
-  account: typeof schema.accounts.$inferSelect,
-): AccountCapabilities {
-  const credentialMode = resolveStoredCredentialMode(account);
-  return buildCapabilitiesFromCredentialMode(
-    credentialMode,
-    hasSessionTokenValue(account.accessToken),
-    account,
-  );
-}
-
-function normalizeBatchIds(input: unknown): number[] {
-  if (!Array.isArray(input)) return [];
-  return input
-    .map((item) => Number.parseInt(String(item), 10))
-    .filter((id) => Number.isFinite(id) && id > 0);
 }
 
 function normalizePinnedFlag(input: unknown): boolean | null {
@@ -233,26 +177,10 @@ function normalizeOptionalRemark(input: unknown): {
   return { present: true, remark: trimmed || null };
 }
 
-async function getNextAccountSortOrder(): Promise<number> {
-  const rows = await db
-    .select({ sortOrder: schema.accounts.sortOrder })
-    .from(schema.accounts)
-    .all();
-  const max = rows.reduce(
-    (currentMax, row) => Math.max(currentMax, row.sortOrder || 0),
-    -1,
-  );
-  return max + 1;
-}
-
 type LoginFailureInfo = {
   message: string;
   shieldBlocked: boolean;
 };
-
-const ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS = 10_000;
-const ACCOUNT_VERIFY_TIMEOUT_MS = 10_000;
-const ACCOUNT_VERIFY_DIAG_TIMEOUT_MS = 2_500;
 
 function normalizeLoginFailure(
   message: string | null | undefined,
@@ -284,6 +212,8 @@ function normalizeLoginFailure(
   };
 }
 
+const ACCOUNT_HEALTH_REFRESH_TIMEOUT_MS = 10_000;
+
 function summarizeAccountHealthRefresh(results: AccountHealthRefreshResult[]) {
   return {
     total: results.length,
@@ -296,24 +226,6 @@ function summarizeAccountHealthRefresh(results: AccountHealthRefreshResult[]) {
     failed: results.filter((item) => item.status === "failed").length,
     skipped: results.filter((item) => item.status === "skipped").length,
   };
-}
-
-async function withTimeout<T>(
-  fn: () => Promise<T>,
-  timeoutMs: number,
-  timeoutMessage: string,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  try {
-    return await Promise.race([
-      fn(),
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
 }
 
 function isVerificationTimeoutError(error: unknown): boolean {
@@ -333,65 +245,6 @@ function isVerificationTimeoutError(error: unknown): boolean {
   );
 }
 
-function buildAccountVerifyTimeoutMessage(): string {
-  return `Token verification timed out (${Math.max(1, Math.round(ACCOUNT_VERIFY_TIMEOUT_MS / 1000))}s)`;
-}
-
-async function getModelsWithSiteApiEndpointPool(
-  site: typeof schema.sites.$inferSelect,
-  adapter: NonNullable<ReturnType<typeof getAdapter>>,
-  accessToken: string,
-  platformUserId?: number,
-): Promise<string[]> {
-  const timeoutMessage = buildAccountVerifyTimeoutMessage();
-  const deadline = Date.now() + ACCOUNT_VERIFY_TIMEOUT_MS;
-  return runWithSiteApiEndpointPool(site, (target) => {
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      throw new Error(timeoutMessage);
-    }
-    return withTimeout(
-      () => adapter.getModels(target.baseUrl, accessToken, platformUserId),
-      remainingMs,
-      timeoutMessage,
-    );
-  });
-}
-
-function resolveUserIdFailureReason(
-  message: string,
-  hasProvidedUserId: boolean,
-): VerifyFailureReason {
-  const lowered = String(message || "")
-    .trim()
-    .toLowerCase();
-  if (!lowered) return null;
-
-  if (
-    lowered.includes("mismatch") ||
-    lowered.includes("not match") ||
-    lowered.includes("invalid user id") ||
-    lowered.includes("wrong user id")
-  ) {
-    return "invalid-user-id";
-  }
-
-  if (
-    lowered.includes("missing new-api-user") ||
-    lowered.includes("new-api-user required") ||
-    lowered.includes("requires user id") ||
-    lowered.includes("missing user id")
-  ) {
-    return "needs-user-id";
-  }
-
-  if (lowered.includes("new-api-user") || lowered.includes("user id")) {
-    return hasProvidedUserId ? "invalid-user-id" : "needs-user-id";
-  }
-
-  return null;
-}
-
 async function refreshRuntimeHealthForRow(
   row: AccountWithSiteRow,
 ): Promise<AccountHealthRefreshResult> {
@@ -405,6 +258,7 @@ async function refreshRuntimeHealthForRow(
     (row.sites.status || "active") === "disabled"
   ) {
     setAccountRuntimeHealth(accountId, {
+      expectedIdentityRevision: row.accounts.identityRevision,
       state: "disabled",
       reason: "账号或站点已禁用",
       source: "health-refresh",
@@ -459,6 +313,7 @@ async function refreshRuntimeHealthForRow(
   } catch (error: any) {
     const message = String(error?.message || "健康检查失败");
     setAccountRuntimeHealth(accountId, {
+      expectedIdentityRevision: row.accounts.identityRevision,
       state: "unhealthy",
       reason: message,
       source: "health-refresh",
@@ -497,14 +352,40 @@ async function executeRefreshAccountRuntimeHealth(accountId?: number) {
 }
 
 export async function accountsRoutes(app: FastifyInstance) {
+  app.post<{ Params: { id: string }; Body: unknown }>('/api/accounts/:id/coverage', async (request, reply) => {
+    const accountId = Number(request.params.id);
+    const parsed = parseIdentityCoverageRefresh(request.body);
+    if (!Number.isSafeInteger(accountId) || accountId <= 0 || !parsed.success) return reply.code(400).send({ message: '模型刷新参数无效' });
+    try {
+      return await refreshAccountIdentityCoverage(accountId, parsed.data.expectedRevision);
+    } catch (error) {
+      if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+      throw error;
+    }
+  });
+  app.post<{ Params: { id: string }; Body: unknown }>("/api/accounts/:id/identity-change", async (request, reply) => {
+    const accountId = Number(request.params.id);
+    const parsed = parseAccountIdentityChange(request.body);
+    if (!Number.isSafeInteger(accountId) || accountId <= 0 || !parsed.success) return reply.code(400).send({ message: '身份变更参数无效' });
+    try {
+      return await changeAccountIdentity(accountId, parsed.data);
+    } catch (error) {
+      if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
+      throw error;
+    }
+  });
   // List all accounts (with site info)
-  app.get<{ Querystring: { refresh?: string } }>(
+  app.get<{ Querystring: { refresh?: string; view?: string } }>(
     "/api/accounts",
     async (request, reply) => {
       const snapshot = await getAccountsSnapshot({
-        forceRefresh: parseBooleanFlag(request.query.refresh),
+        forceRefresh: request.query.view === "management" || parseQueryFlag(request.query.refresh),
       });
       reply.header("x-accounts-snapshot-cache", snapshot.cacheStatus);
+      if (request.query.view === "management") {
+        reply.header("Cache-Control", "no-store");
+        return { generatedAt: snapshot.generatedAt, accounts: snapshot.payload.accounts.map(projectManagementAccount) };
+      }
       return {
         generatedAt: snapshot.generatedAt,
         accounts: snapshot.payload.accounts,
@@ -514,7 +395,7 @@ export async function accountsRoutes(app: FastifyInstance) {
   );
 
   // Login to a site and auto-create account
-  app.post<{ Body: unknown }>(
+  app.post<{ Body: unknown; Querystring: { view?: string } }>(
     "/api/accounts/login",
     { preHandler: [limitAccountLogin] },
     async (request, reply) => {
@@ -525,181 +406,17 @@ export async function accountsRoutes(app: FastifyInstance) {
           .send({ success: false, message: parsedBody.error });
       }
 
-      const { siteId, username, password, remark } = parsedBody.data;
-      const normalizedRemark = normalizeOptionalRemark(remark);
-
-      // Get site info
-      const site = await db
-        .select()
-        .from(schema.sites)
-        .where(eq(schema.sites.id, siteId))
-        .get();
-      if (!site) return { success: false, message: "site not found" };
-
-      // Get platform adapter
-      const adapter = getAdapter(site.platform);
-      if (!adapter)
-        return { success: false, message: `不支持的平台: ${site.platform}` };
-
-      // Login to the target site
-      const loginResult = await adapter.login(site.url, username, password);
-      if (!loginResult.success || !loginResult.accessToken) {
-        const normalizedFailure = normalizeLoginFailure(loginResult.message);
-        return {
-          success: false,
-          shieldBlocked: normalizedFailure.shieldBlocked,
-          message: normalizedFailure.message,
-        };
-      }
-
-      const guessedPlatformUserId = guessPlatformUserIdFromUsername(username);
-
-      // Auto-fetch API token(s)
-      let apiToken: string | null = null;
-      let apiTokens: Array<{
-        name?: string | null;
-        key?: string | null;
-        enabled?: boolean | null;
-      }> = [];
       try {
-        apiToken = await adapter.getApiToken(
-          site.url,
-          loginResult.accessToken,
-          guessedPlatformUserId,
-        );
-      } catch {}
-      try {
-        apiTokens = await adapter.getApiTokens(
-          site.url,
-          loginResult.accessToken,
-          guessedPlatformUserId,
-        );
-      } catch {}
-
-      const preferredApiToken =
-        apiTokens.find((token) => token.enabled !== false && token.key)?.key ||
-        apiToken ||
-        null;
-      const existing = await db
-        .select()
-        .from(schema.accounts)
-        .where(
-          and(
-            eq(schema.accounts.siteId, siteId),
-            eq(schema.accounts.username, username),
-          ),
-        )
-        .get();
-
-      const extraConfigPatch: Record<string, unknown> = {
-        credentialMode: "session",
-        autoRelogin: {
-          username,
-          passwordCipher: encryptAccountPassword(password),
-          updatedAt: new Date().toISOString(),
-        },
-      };
-      if (guessedPlatformUserId) {
-        extraConfigPatch.platformUserId = guessedPlatformUserId;
-      }
-      const normalizedLoginPlatform = String(
-        adapter.platformName || site.platform || "",
-      )
-        .trim()
-        .toLowerCase();
-      if (normalizedLoginPlatform === "sub2api") {
-        if (loginResult.refreshToken) {
-          const sub2apiAuth: Record<string, unknown> = {
-            refreshToken: loginResult.refreshToken,
-          };
-          if (
-            typeof loginResult.tokenExpiresAt === "number" &&
-            Number.isFinite(loginResult.tokenExpiresAt) &&
-            loginResult.tokenExpiresAt > 0
-          ) {
-            sub2apiAuth.tokenExpiresAt = Math.trunc(loginResult.tokenExpiresAt);
-          }
-          extraConfigPatch.sub2apiAuth = sub2apiAuth;
-        } else {
-          extraConfigPatch.sub2apiAuth = undefined;
+        const result = await loginAndPersistAccount(parsedBody.data);
+        if (request.query.view === 'management' && result.success) {
+          const saved = managementAccountMutationResult(result.account);
+          return { success: true, account: { id: saved.id, identityRevision: saved.identityRevision }, tokenCount: result.tokenCount, reusedAccount: result.reusedAccount };
         }
+        return result;
+      } catch (error) {
+        if (error instanceof AccountLoginError) return reply.code(error.statusCode).send({ success: false, message: error.message });
+        throw error;
       }
-      const extraConfig = mergeAccountExtraConfig(
-        existing?.extraConfig,
-        extraConfigPatch,
-      );
-
-      // Create or update account
-      let accountId = existing?.id;
-      if (existing) {
-        await db
-          .update(schema.accounts)
-          .set({
-            accessToken: loginResult.accessToken,
-            apiToken: preferredApiToken || undefined,
-            checkinEnabled: true,
-            status: "active",
-            extraConfig,
-            ...(normalizedRemark.present ? { remark: normalizedRemark.remark } : {}),
-            updatedAt: new Date().toISOString(),
-          })
-          .where(eq(schema.accounts.id, existing.id))
-          .run();
-      } else {
-        const created = await insertAndGetById<
-          typeof schema.accounts.$inferSelect
-        >({
-          table: schema.accounts,
-          idColumn: schema.accounts.id,
-          values: {
-            siteId,
-            username,
-            remark: normalizedRemark.remark,
-            accessToken: loginResult.accessToken,
-            apiToken: preferredApiToken || undefined,
-            checkinEnabled: true,
-            extraConfig,
-            isPinned: false,
-            sortOrder: await getNextAccountSortOrder(),
-          },
-          insertErrorMessage: "account create failed",
-          loadErrorMessage: "account create failed",
-        });
-        accountId = created.id;
-      }
-
-      const result = await db
-        .select()
-        .from(schema.accounts)
-        .where(eq(schema.accounts.id, accountId!))
-        .get();
-      if (!result) {
-        return { success: false, message: "account create failed" };
-      }
-
-      await convergeAccountMutation({
-        accountId: result.id,
-        preferredApiToken,
-        defaultTokenSource: "sync",
-        upstreamTokens: apiTokens,
-        refreshBalance: true,
-        refreshModels: true,
-        rebuildRoutes: true,
-        continueOnError: true,
-      });
-
-      const account = await db
-        .select()
-        .from(schema.accounts)
-        .where(eq(schema.accounts.id, result.id))
-        .get();
-      return {
-        success: true,
-        account,
-        apiTokenFound: !!preferredApiToken,
-        tokenCount: apiTokens.length,
-        reusedAccount: !!existing,
-      };
     },
   );
 
@@ -716,6 +433,8 @@ export async function accountsRoutes(app: FastifyInstance) {
       }
 
       const { siteId, platformUserId } = parsedBody.data;
+      const parsedProxy = parseSiteProxyUrlInput(parsedBody.data.proxyUrl);
+      if (!parsedProxy.valid) return reply.code(400).send({ success: false, message: "Invalid proxyUrl" });
       const accessToken = (parsedBody.data.accessToken || "").trim();
       const credentialMode = resolveRequestedCredentialMode(
         parsedBody.data.credentialMode,
@@ -751,116 +470,32 @@ export async function accountsRoutes(app: FastifyInstance) {
         normalizedPlatform === "new-api" || normalizedPlatform === "anyrouter";
       const diagnoseVerificationFailure = async (
         options: { useApiEndpointPool?: boolean } = {},
-      ): Promise<VerifyFailureReason> => {
-        const parseFailureReason = (
-          bodyText: string,
-          contentType: string,
-        ): VerifyFailureReason => {
-          const text = bodyText || "";
-          const ct = (contentType || "").toLowerCase();
-          if (
-            !skipRawShieldDetection &&
-            ct.includes("text/html") &&
-            /var\s+arg1\s*=|acw_sc__v2|cdn_sec_tc|<script/i.test(text)
-          ) {
-            return "shield-blocked";
-          }
-
-          try {
-            const body = JSON.parse(text) as any;
-            const message =
-              typeof body?.message === "string" ? body.message : "";
-            const userIdReason = resolveUserIdFailureReason(
-              message,
-              hasProvidedUserId,
-            );
-            if (userIdReason) return userIdReason;
-            if (
-              !skipRawShieldDetection &&
-              /shield|challenge|captcha|acw_sc__v2|arg1/i.test(message)
-            ) {
-              return "shield-blocked";
-            }
-          } catch {}
-
-          return null;
-        };
-
+      ): Promise<AccountVerificationFailureReason> => {
+        let diagnosticBaseUrl: string;
         try {
-          const { fetch } = await import("undici");
-          const candidates = new Set<string>();
-          const raw = accessToken.startsWith("Bearer ")
-            ? accessToken.slice(7).trim()
-            : accessToken;
-          if (raw) {
-            if (raw.includes("=")) candidates.add(raw);
-            candidates.add(`session=${raw}`);
-            candidates.add(`token=${raw}`);
-          }
+          diagnosticBaseUrl = options.useApiEndpointPool
+            ? await requireSiteApiBaseUrl(site)
+            : site.url;
+        } catch {
+          // Endpoint selection failures were historically best-effort
+          // diagnostics; retain the generic verification response.
+          return null;
+        }
 
-          const diagnosticUserId = hasProvidedUserId
-            ? String(parsedPlatformUserId)
-            : "0";
-          const headerVariants: Record<string, string>[] = [
-            {
-              Authorization: `Bearer ${accessToken}`,
-              "Content-Type": "application/json",
-              "New-Api-User": diagnosticUserId,
-            },
-          ];
-
-          for (const cookie of candidates) {
-            headerVariants.push({
-              Cookie: cookie,
-              "Content-Type": "application/json",
-              "X-Requested-With": "XMLHttpRequest",
-              ...(hasProvidedUserId
-                ? { "New-Api-User": diagnosticUserId }
-                : {}),
-            });
-          }
-
-          const tryBaseUrl = async (
-            baseUrl: string,
-          ): Promise<VerifyFailureReason> => {
-            let sawNetworkError = false;
-            let sawResponse = false;
-            for (const headers of headerVariants) {
-              try {
-                const testRes = await fetch(
-                  `${baseUrl.replace(/\/+$/, "")}/api/user/self`,
-                  withSiteRecordProxyRequestInit(site, {
-                    headers,
-                    signal: AbortSignal.timeout(ACCOUNT_VERIFY_DIAG_TIMEOUT_MS),
-                  }),
-                );
-                sawResponse = true;
-                const bodyText = await testRes.text();
-                const contentType = testRes.headers.get("content-type") || "";
-                const reason = parseFailureReason(bodyText, contentType);
-                if (reason) return reason;
-              } catch {
-                sawNetworkError = true;
-              }
-            }
-            if (sawNetworkError && !sawResponse) {
-              throw new Error(`diagnostic request timed out for ${baseUrl}`);
-            }
-            return null;
-          };
-
-          if (options.useApiEndpointPool) {
-            const diagnosticBaseUrl = await requireSiteApiBaseUrl(site);
-            return await tryBaseUrl(diagnosticBaseUrl);
-          }
-
-          return await tryBaseUrl(site.url);
-        } catch {}
-
-        return null;
+        const diagnostic = await diagnoseAccountVerificationFailure({
+          baseUrl: diagnosticBaseUrl,
+          accessToken,
+          platformUserId: parsedPlatformUserId,
+          skipRawShieldDetection,
+          requestInit: (headers, signal) => withSiteRecordProxyRequestInit(site, {
+            headers,
+            signal,
+          }, parsedProxy.proxyUrl),
+        });
+        return diagnostic.reason;
       };
       const buildVerificationFailureResponse = (
-        failureReason: VerifyFailureReason,
+        failureReason: AccountVerificationFailureReason,
       ) => {
         if (failureReason === "needs-user-id") {
           return {
@@ -906,12 +541,12 @@ export async function accountsRoutes(app: FastifyInstance) {
 
       if (credentialMode === "apikey") {
         try {
-          const models = await getModelsWithSiteApiEndpointPool(
+          const models = await withAccountProxyOverride(parsedProxy.proxyUrl, () => getModelsWithSiteApiEndpointPool(
             site,
             adapter,
             accessToken,
             parsedPlatformUserId,
-          );
+          ));
           const availableModels = Array.isArray(models)
             ? models.filter(
                 (item) => typeof item === "string" && item.trim().length > 0,
@@ -949,9 +584,9 @@ export async function accountsRoutes(app: FastifyInstance) {
       try {
         result = await withTimeout(
           () =>
-            adapter.verifyToken(site.url, accessToken, parsedPlatformUserId),
+            withAccountProxyOverride(parsedProxy.proxyUrl, () => adapter.verifyToken(site.url, accessToken, parsedPlatformUserId)),
           ACCOUNT_VERIFY_TIMEOUT_MS,
-          `Token verification timed out (${Math.max(1, Math.round(ACCOUNT_VERIFY_TIMEOUT_MS / 1000))}s)`,
+          buildAccountVerifyTimeoutMessage(),
         );
       } catch (err: any) {
         if (isVerificationTimeoutError(err)) {
@@ -972,6 +607,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         return {
           success: true,
           tokenType: "session",
+          platformUserId: result.platformUserId,
           userInfo: result.userInfo,
           balance: result.balance,
           apiToken: result.apiToken,
@@ -995,123 +631,9 @@ export async function accountsRoutes(app: FastifyInstance) {
       }
 
       // Try to explain unknown failures: missing user id vs anti-bot challenge page.
-      const detectVerifyFailureReason =
-        async (): Promise<VerifyFailureReason> => {
-          const parseFailureReason = (
-            bodyText: string,
-            contentType: string,
-          ): VerifyFailureReason => {
-            const text = bodyText || "";
-            const ct = (contentType || "").toLowerCase();
-            if (
-              !skipRawShieldDetection &&
-              ct.includes("text/html") &&
-              /var\s+arg1\s*=|acw_sc__v2|cdn_sec_tc|<script/i.test(text)
-            ) {
-              return "shield-blocked";
-            }
-
-            try {
-              const body = JSON.parse(text) as any;
-              const message =
-                typeof body?.message === "string" ? body.message : "";
-              const userIdReason = resolveUserIdFailureReason(
-                message,
-                hasProvidedUserId,
-              );
-              if (userIdReason) return userIdReason;
-              if (
-                !skipRawShieldDetection &&
-                /shield|challenge|captcha|acw_sc__v2|arg1/i.test(message)
-              ) {
-                return "shield-blocked";
-              }
-            } catch {}
-
-            return null;
-          };
-
-          try {
-            const { fetch } = await import("undici");
-            const candidates = new Set<string>();
-            const raw = accessToken.startsWith("Bearer ")
-              ? accessToken.slice(7).trim()
-              : accessToken;
-            if (raw) {
-              if (raw.includes("=")) candidates.add(raw);
-              candidates.add(`session=${raw}`);
-              candidates.add(`token=${raw}`);
-            }
-
-            const diagnosticUserId = hasProvidedUserId
-              ? String(parsedPlatformUserId)
-              : "0";
-            const headerVariants: Record<string, string>[] = [
-              {
-                Authorization: `Bearer ${accessToken}`,
-                "Content-Type": "application/json",
-                "New-Api-User": diagnosticUserId,
-              },
-            ];
-
-            for (const cookie of candidates) {
-              headerVariants.push({
-                Cookie: cookie,
-                "Content-Type": "application/json",
-                "X-Requested-With": "XMLHttpRequest",
-                ...(hasProvidedUserId
-                  ? { "New-Api-User": diagnosticUserId }
-                  : {}),
-              });
-            }
-
-            for (const headers of headerVariants) {
-              try {
-                const testRes = await fetch(
-                  `${site.url}/api/user/self`,
-                  withSiteRecordProxyRequestInit(site, {
-                    headers,
-                    signal: AbortSignal.timeout(ACCOUNT_VERIFY_DIAG_TIMEOUT_MS),
-                  }),
-                );
-                const bodyText = await testRes.text();
-                const contentType = testRes.headers.get("content-type") || "";
-                const reason = parseFailureReason(bodyText, contentType);
-                if (reason) return reason;
-              } catch {}
-            }
-          } catch {}
-
-          return null;
-        };
-
-      const failureReason = await detectVerifyFailureReason();
-      if (failureReason === "needs-user-id") {
-        return {
-          success: false,
-          needsUserId: true,
-          message:
-            "This site requires a user ID. Please fill in your site user ID.",
-        };
-      }
-
-      if (failureReason === "invalid-user-id") {
-        return {
-          success: false,
-          invalidUserId: true,
-          message:
-            "The provided user ID does not match this token. Please check your site user ID.",
-        };
-      }
-
-      if (failureReason === "shield-blocked") {
-        return {
-          success: false,
-          shieldBlocked: true,
-          message:
-            "This site is shielded by anti-bot challenge. Create an API key on the target site and import that key.",
-        };
-      }
+      const failureReason = await diagnoseVerificationFailure();
+      const failureResponse = buildVerificationFailureResponse(failureReason);
+      if (failureResponse) return failureResponse;
 
       return {
         success: false,
@@ -1186,7 +708,7 @@ export async function accountsRoutes(app: FastifyInstance) {
     },
   );
 
-  app.post<{ Params: { id: string }; Body: unknown }>(
+  app.post<{ Params: { id: string }; Body: unknown; Querystring: { view?: string } }>(
     "/api/accounts/:id/rebind-session",
     async (request, reply) => {
       const parsedBody = parseAccountRebindSessionPayload(request.body);
@@ -1222,152 +744,35 @@ export async function accountsRoutes(app: FastifyInstance) {
 
       const account = row.accounts;
       const site = row.sites;
-      const adapter = getAdapter(site.platform);
-      if (!adapter) {
-        return reply
-          .code(400)
-          .send({
-            success: false,
-            message: `platform not supported: ${site.platform}`,
-          });
-      }
-
-      const bodyPlatformUserId = Number.parseInt(
-        String(parsedBody.data.platformUserId ?? ""),
-        10,
-      );
-      const candidatePlatformUserId =
-        Number.isFinite(bodyPlatformUserId) && bodyPlatformUserId > 0
-          ? bodyPlatformUserId
-          : resolvePlatformUserId(account.extraConfig, account.username);
-
-      let verifyResult: any;
       try {
-        verifyResult = await withAccountProxyOverride(
-          getProxyUrlFromExtraConfig(account.extraConfig),
-          () =>
-            adapter.verifyToken(
-              site.url,
-              nextAccessToken,
-              candidatePlatformUserId,
-            ),
-        );
-      } catch (err: any) {
-        return reply.code(400).send({
-          success: false,
-          message: appendSessionTokenRebindHint(
-            err?.message || "Token 验证失败",
-          ),
-        });
-      }
-
-      if (verifyResult?.tokenType !== "session") {
-        return reply.code(400).send({
-          success: false,
-          message: "新的 Token 验证失败：请提供可用的 Session Token",
-        });
-      }
-
-      const nextUsernameRaw =
-        typeof verifyResult?.userInfo?.username === "string"
-          ? verifyResult.userInfo.username.trim()
-          : "";
-      const nextUsername = nextUsernameRaw || account.username || "";
-      const inferredPlatformUserId = resolvePlatformUserId(
-        account.extraConfig,
-        nextUsername,
-      );
-      const resolvedPlatformUserId =
-        Number.isFinite(bodyPlatformUserId) && bodyPlatformUserId > 0
-          ? bodyPlatformUserId
-          : inferredPlatformUserId;
-      const nextApiToken =
-        typeof verifyResult?.apiToken === "string" &&
-        verifyResult.apiToken.trim().length > 0
-          ? verifyResult.apiToken.trim()
-          : account.apiToken || "";
-
-      const updates: Record<string, unknown> = {
-        accessToken: nextAccessToken,
-        status: "active",
-        updatedAt: new Date().toISOString(),
-      };
-      if (nextUsername) {
-        updates.username = nextUsername;
-      }
-      if (nextApiToken) {
-        updates.apiToken = nextApiToken;
-      }
-      const extraConfigPatch: Record<string, unknown> = {
-        credentialMode: "session",
-      };
-      if (resolvedPlatformUserId) {
-        extraConfigPatch.platformUserId = resolvedPlatformUserId;
-      }
-      if ((site.platform || "").toLowerCase() === "sub2api") {
-        const existingManagedAuth = getSub2ApiAuthFromExtraConfig(
-          account.extraConfig,
-        );
-        const requestedRefreshToken = normalizeManagedRefreshToken(
-          parsedBody.data.refreshToken,
-        );
-        const requestedTokenExpiresAt = normalizeManagedTokenExpiresAt(
-          parsedBody.data.tokenExpiresAt,
-        );
-        const nextRefreshToken =
-          requestedRefreshToken || existingManagedAuth?.refreshToken;
-        const nextTokenExpiresAt =
-          requestedTokenExpiresAt ?? existingManagedAuth?.tokenExpiresAt;
-        if (nextRefreshToken) {
-          extraConfigPatch.sub2apiAuth = nextTokenExpiresAt
-            ? {
-                refreshToken: nextRefreshToken,
-                tokenExpiresAt: nextTokenExpiresAt,
-              }
-            : { refreshToken: nextRefreshToken };
+        if (parsedBody.data.expectedIdentityRevision !== undefined && parsedBody.data.expectedIdentityRevision !== account.identityRevision) {
+          throw new ResourceIdentityError(409, '连接身份已变更，请重新读取并验证');
         }
+        const result = await updateAccountSessionCredentials(account, site, {
+          accessToken: nextAccessToken,
+          platformUserId: parsedBody.data.platformUserId,
+          refreshToken: normalizeManagedRefreshToken(parsedBody.data.refreshToken),
+          tokenExpiresAt: normalizeManagedTokenExpiresAt(parsedBody.data.tokenExpiresAt),
+          reactivate: true,
+        });
+        const saved = managementAccountMutationResult(result.account);
+        return {
+          success: true,
+          account: request.query.view === 'management' ? { id: saved.id, identityRevision: saved.identityRevision } : result.account,
+          tokenType: "session", credentialMode: "session",
+          capabilities: buildCapabilitiesForAccount(result.account),
+          apiTokenFound: result.apiTokenFound, identityChanged: result.identityChanged,
+          identityRevision: saved.identityRevision,
+        };
+      } catch (error) {
+        const statusCode = error instanceof Error && 'statusCode' in error ? Number(error.statusCode) : 400;
+        return reply.code(statusCode).send({ success: false, message: error instanceof Error ? appendSessionTokenRebindHint(error.message) : 'Token 验证失败' });
       }
-      updates.extraConfig = mergeAccountExtraConfig(
-        account.extraConfig,
-        extraConfigPatch,
-      );
-
-      await db
-        .update(schema.accounts)
-        .set(updates)
-        .where(eq(schema.accounts.id, accountId))
-        .run();
-
-      await convergeAccountMutation({
-        accountId,
-        preferredApiToken: nextApiToken,
-        defaultTokenSource: "sync",
-        refreshBalance: true,
-        refreshModels: true,
-        rebuildRoutes: true,
-        continueOnError: true,
-      });
-
-      const latest = await db
-        .select()
-        .from(schema.accounts)
-        .where(eq(schema.accounts.id, accountId))
-        .get();
-      return {
-        success: true,
-        account: latest,
-        tokenType: "session",
-        credentialMode: "session",
-        capabilities: latest
-          ? buildCapabilitiesForAccount(latest)
-          : buildCapabilitiesFromCredentialMode("session", true, null),
-        apiTokenFound: !!nextApiToken,
-      };
     },
   );
 
   // Add an account (manual credential input)
-  app.post<{ Body: unknown }>("/api/accounts", async (request, reply) => {
+  app.post<{ Body: unknown; Querystring: { view?: string } }>("/api/accounts", async (request, reply) => {
     const parsedBody = parseAccountCreatePayload(request.body);
     if (!parsedBody.success) {
       return reply
@@ -1434,17 +839,18 @@ export async function accountsRoutes(app: FastifyInstance) {
             index,
             status: "created",
             id: created.account.id,
+            identityRevision: created.account.identityRevision,
             username: created.account.username || null,
             queued: created.queued === true,
             message: created.message || null,
             modelCount: created.modelCount || 0,
           });
-        } catch (error: any) {
+        } catch (error) {
           items.push({
             index,
             status: "failed",
-            message: error?.message || "创建失败",
-            requiresVerification: error?.requiresVerification === true,
+            message: error instanceof Error ? error.message : "创建失败",
+            requiresVerification: error instanceof Error && 'requiresVerification' in error && error.requiresVerification === true,
           });
         }
       }
@@ -1480,6 +886,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         credentialMode,
         rawAccessToken: requestedTokens[0]!,
       });
+      if (request.query.view === 'management') return { ...managementAccountMutationResult(created.account), queued: created.queued, jobId: created.jobId, message: created.message, modelCount: created.modelCount };
       return {
         ...created.account,
         tokenType: created.tokenType,
@@ -1492,20 +899,20 @@ export async function accountsRoutes(app: FastifyInstance) {
         jobId: created.jobId,
         message: created.message,
       };
-    } catch (err: any) {
+    } catch (err) {
       return reply.code(400).send({
         success: false,
-        requiresVerification: err?.requiresVerification === true,
+        requiresVerification: err instanceof Error && 'requiresVerification' in err && err.requiresVerification === true,
         message:
           credentialMode !== "apikey"
-            ? appendSessionTokenRebindHint(err?.message || "Token 验证失败")
-            : err?.message || "API Key 验证失败",
+            ? appendSessionTokenRebindHint(err instanceof Error ? err.message : "Token 验证失败")
+            : err instanceof Error ? err.message : "API Key 验证失败",
       });
     }
   });
 
   // Update an account
-  app.put<{ Params: { id: string }; Body: unknown }>(
+  app.put<{ Params: { id: string }; Body: unknown; Querystring: { view?: string } }>(
     "/api/accounts/:id",
     async (request, reply) => {
       const id = parseInt(request.params.id);
@@ -1513,8 +920,8 @@ export async function accountsRoutes(app: FastifyInstance) {
       if (!parsedBody.success) {
         return reply.code(400).send({ message: parsedBody.error });
       }
-      const body = parsedBody.data as Record<string, unknown>;
-      const row = await db
+      const body = parsedBody.data;
+      const row: AccountWithSiteRow | undefined = await db
         .select()
         .from(schema.accounts)
         .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
@@ -1525,18 +932,18 @@ export async function accountsRoutes(app: FastifyInstance) {
       }
       const account = row.accounts;
       const site = row.sites;
-      const updates: any = {};
-      for (const key of [
-        "username",
-        "accessToken",
-        "apiToken",
-        "status",
-        "checkinEnabled",
-        "unitCost",
-        "extraConfig",
-      ]) {
-        if (body[key] !== undefined) updates[key] = body[key];
+      if (body.expectedIdentityRevision !== undefined && body.expectedIdentityRevision !== account.identityRevision) {
+        return reply.code(409).send({ success: false, message: '连接身份已变更，请重新读取并验证' });
       }
+      const updates: Partial<typeof schema.accounts.$inferInsert> = {
+        ...(body.username !== undefined ? { username: body.username } : {}),
+        ...(body.accessToken !== undefined ? { accessToken: body.accessToken } : {}),
+        ...(body.apiToken !== undefined ? { apiToken: body.apiToken } : {}),
+        ...(body.status !== undefined ? { status: body.status } : {}),
+        ...(body.checkinEnabled !== undefined ? { checkinEnabled: body.checkinEnabled } : {}),
+        ...(body.unitCost !== undefined ? { unitCost: body.unitCost } : {}),
+        ...(body.extraConfig !== undefined ? { extraConfig: body.extraConfig !== null && typeof body.extraConfig !== 'string' ? JSON.stringify(body.extraConfig) : body.extraConfig } : {}),
+      };
 
       const normalizedRemark = normalizeOptionalRemark(body.remark);
       if (normalizedRemark.present) updates.remark = normalizedRemark.remark;
@@ -1748,6 +1155,13 @@ export async function accountsRoutes(app: FastifyInstance) {
         });
       }
 
+      if (body.displayName !== undefined || body.note !== undefined) {
+        updates.extraConfig = mergeAccountExtraConfig(updates.extraConfig ?? account.extraConfig, {
+          ...(body.displayName !== undefined ? { displayName: body.displayName } : {}),
+          ...(body.note !== undefined ? { note: body.note } : {}),
+        });
+      }
+
       const nextAccessToken =
         typeof updates.accessToken === "string"
           ? updates.accessToken
@@ -1767,9 +1181,20 @@ export async function accountsRoutes(app: FastifyInstance) {
       const nextCredentialMode =
         explicitNextMode && explicitNextMode !== "auto"
           ? explicitNextMode
-          : hasSessionTokenValue(nextAccessToken)
+          : isNonEmptyString(nextAccessToken)
             ? "session"
             : "apikey";
+      // 密码登录刚由上游签发 Session Token，凭据本身已通过登录认证，无需再次校验。
+      const performedPasswordLogin = Boolean(requestedPassword);
+      if (!performedPasswordLogin && nextAccessToken !== account.accessToken && nextCredentialMode === 'session' && !account.oauthProvider) {
+        const result = await updateAccountSessionCredentials(account, site, {
+          accessToken: nextAccessToken, updates,
+          refreshToken: normalizeManagedRefreshToken(body.refreshToken),
+          tokenExpiresAt: normalizeManagedTokenExpiresAt(body.tokenExpiresAt),
+        });
+        if (request.query.view === 'management') return { ...managementAccountMutationResult(result.account), identityChanged: result.identityChanged };
+        return result.account;
+      }
       const nextStatus =
         typeof updates.status === "string" && updates.status.trim()
           ? updates.status.trim()
@@ -1789,17 +1214,21 @@ export async function accountsRoutes(app: FastifyInstance) {
 
       const { account: updatedAccount } = await applyAccountUpdateWorkflow({
         accountId: id,
+        expectedIdentityRevision: account.identityRevision,
+        expectedAccount: account,
         updates,
         preferredApiToken:
-          nextCredentialMode !== "apikey" ? nextApiToken : null,
+          nextCredentialMode !== "apikey" && body.apiToken !== undefined ? nextApiToken : null,
         refreshModels: needsModelRefresh,
         preserveExpiredStatus: isExpiredApiKeyAccount,
         allowInactiveModelRefresh: shouldAttemptExpiredApiKeyRecovery,
         reactivateAfterSuccessfulModelRefresh:
           shouldAttemptExpiredApiKeyRecovery,
         continueOnError: true,
+        allowCredentialModeTransition: performedPasswordLogin,
       });
 
+      if (request.query.view === 'management') return managementAccountMutationResult(updatedAccount);
       return updatedAccount;
     },
   );
@@ -1821,7 +1250,7 @@ export async function accountsRoutes(app: FastifyInstance) {
       return reply.code(400).send({ message: parsedBody.error });
     }
 
-    const ids = normalizeBatchIds(parsedBody.data.ids);
+    const ids = parseBatchIds(parsedBody.data.ids);
     const action = String(parsedBody.data.action || "").trim();
     if (ids.length === 0) {
       return reply.code(400).send({ message: "ids is required" });
@@ -2158,6 +1587,49 @@ export async function accountsRoutes(app: FastifyInstance) {
         return reply
           .code(500)
           .send({ success: false, message: err?.message || "保存失败" });
+      }
+    },
+  );
+
+  // Remove manually added models from an account
+  app.delete<{ Params: { id: string }; Body: unknown }>(
+    "/api/accounts/:id/models/manual",
+    async (request, reply) => {
+      const parsedBody = parseAccountManualModelsPayload(request.body);
+      if (!parsedBody.success) {
+        return reply.code(400).send({ message: parsedBody.error });
+      }
+
+      const accountId = parseInt(request.params.id, 10);
+      if (!Number.isFinite(accountId) || accountId <= 0) {
+        return reply.code(400).send({ message: "账号 ID 无效" });
+      }
+
+      const { models } = parsedBody.data;
+      if (!Array.isArray(models) || models.length === 0) {
+        return reply.code(400).send({ message: "模型列表不能为空" });
+      }
+
+      const normalizedModels = Array.from(
+        new Set(
+          models.map((m) => String(m).trim()).filter((m) => m.length > 0),
+        ),
+      );
+      if (normalizedModels.length === 0) {
+        return reply.code(400).send({ message: "模型列表不能为空" });
+      }
+
+      try {
+        await removeManualModelsFromAccount(accountId, normalizedModels);
+
+        return { success: true };
+      } catch (err: any) {
+        if (err instanceof AccountManualModelServiceError) {
+          return reply.code(err.statusCode).send({ message: err.message });
+        }
+        return reply
+          .code(500)
+          .send({ success: false, message: err?.message || "删除失败" });
       }
     },
   );

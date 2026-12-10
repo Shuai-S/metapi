@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import { formInputStyle } from './formStyles.js';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import { useToast } from './Toast.js';
-import { persistAuthSession } from '../authSession.js';
 import { useAnimatedVisibility } from './useAnimatedVisibility.js';
 
 export default function ChangeKeyModal({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -43,7 +43,6 @@ export default function ChangeKeyModal({ open, onClose }: { open: boolean; onClo
       const res = await api.changeAuthToken(oldToken, newToken);
       if (res.success) {
         toast.success('Token 已更新，请使用新 Token 重新登录');
-        persistAuthSession(localStorage, newToken);
         onClose();
         setOldToken('');
         setNewToken('');
@@ -60,11 +59,7 @@ export default function ChangeKeyModal({ open, onClose }: { open: boolean; onClo
 
   if (!presence.shouldRender) return null;
 
-  const inputStyle: React.CSSProperties = {
-    width: '100%', padding: '10px 14px', border: '1px solid var(--color-border)',
-    borderRadius: 'var(--radius-sm)', fontSize: 13, outline: 'none',
-    background: 'var(--color-bg)', color: 'var(--color-text-primary)',
-  };
+  const inputStyle = formInputStyle;
 
   const modal = (
     <div className={`modal-backdrop ${presence.isVisible ? '' : 'is-closing'}`.trim()} onClick={onClose}>

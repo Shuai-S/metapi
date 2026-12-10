@@ -1,0 +1,14 @@
+allowBuilds:
+  better-sqlite3: true
+  electron-winstaller: false
+  esbuild: true
+overrides:
+  minimist: '^1.2.8'
+  '@electron/rebuild>node-abi': '^4.43.0'
+  'minimatch@>=7.0.0 <11.0.8': '$minimatch'
+  '@esbuild-kit/core-utils>esbuild': '$esbuild'
+  'app-builder-lib>tar': '$tar'
+  'mermaid>katex': '^0.18.10'
+  'vitepress>vite': '$vite'
+  'vitepress>@docsearch/css': '3.9.0'
+  'vitepress>@docsearch/js': '3.9.0'

@@ -1,23 +1,19 @@
+import { parseSseBlock } from '../domain/sse.js';
+import { parseNumberInput } from '../numberFormat.js';
+import { PiStatus } from '../components/PiMascot.js';
+import { useRequestPi, REQUEST_PI_WORKING, REQUEST_PI_SUCCESS, REQUEST_PI_STOPPED, REQUEST_PI_INCOMPLETE } from './model-tester/useRequestPi.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
-import { clearAuthSession, getAuthToken } from '../authSession.js';
 import {
   DEBUG_TABS,
   DEFAULT_INPUTS,
-  DEFAULT_MODE_STATE,
   DEFAULT_PARAMETER_ENABLED,
   MODEL_TESTER_STORAGE_KEY,
   MESSAGE_STATUS,
   buildApiPayload,
-  buildEmbeddingsRequestEnvelope,
   buildFileUploadRequestEnvelope,
   buildGeminiNativeConversationProxyEnvelope,
-  buildImagesEditRequestEnvelope,
-  buildImagesGenerationsRequestEnvelope,
   buildRawProxyRequestEnvelope,
-  buildSearchRequestEnvelope,
-  buildVideoCreateRequestEnvelope,
-  buildVideoInspectRequestEnvelope,
   attachForcedChannelToEnvelope,
   countConversationTurns,
   collectModelTesterModelNames,
@@ -41,15 +37,13 @@ import {
   type ConversationUploadedFile,
   type DebugTab,
   type ModelTesterInputs,
-  type ModelTesterModeState,
-    type ParameterEnabled,
-    type PlaygroundMode,
-    type PlaygroundProtocol,
-    type PlaygroundMultipartFile,
-    type ProxyTestEnvelope,
-    type TestTargetFormat,
-    type TestChatPayload,
-  } from './helpers/modelTesterSession.js';
+  type ParameterEnabled,
+  type PlaygroundMode,
+  type PlaygroundProtocol,
+  type ProxyTestEnvelope,
+  type TestTargetFormat,
+  type TestChatPayload,
+} from './helpers/modelTesterSession.js';
 import {
   buildConversationFileAccept,
   buildConversationFileHint,
@@ -62,6 +56,17 @@ import ModernSelect from '../components/ModernSelect.js';
 import { useAnimatedVisibility } from '../components/useAnimatedVisibility.js';
 import { useIsMobile } from '../components/useIsMobile.js';
 import { tr } from '../i18n.js';
+
+function createRawEventAppender(setDebugResponse: (text: string) => void) {
+  const rawEvents: string[] = [];
+  return (raw: string) => {
+    rawEvents.push(raw);
+    if (rawEvents.length > 500) {
+      rawEvents.splice(0, rawEvents.length - 500);
+    }
+    setDebugResponse(rawEvents.join('\n'));
+  };
+}
 
 type ChatJobResponse = {
   jobId: string;
@@ -94,23 +99,6 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 
 const createConversationFileLocalId = () =>
   `draft-file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
-const summarizeModeRequest = (
-  mode: PlaygroundMode,
-  input: string,
-  modeState: ModelTesterModeState,
-  videoAction: 'get' | 'delete',
-): string => {
-  if (mode === 'embeddings') return input.trim() || modeState.embeddingsInput.trim() || 'Embedding request';
-  if (mode === 'search') return input.trim() || modeState.searchQuery.trim() || 'Search request';
-  if (mode === 'images.generate' || mode === 'images.edit') return input.trim() || modeState.imagesPrompt.trim() || 'Image request';
-  if (mode === 'videos.create') return input.trim() || modeState.videosPrompt.trim() || 'Video request';
-  if (mode === 'videos.inspect') {
-    const id = input.trim() || modeState.videosInspectId.trim();
-    return `${videoAction.toUpperCase()} ${id || 'video'}`;
-  }
-  return input.trim();
-};
 
 const readFileAsDataUrl = (file: File): Promise<string> => new Promise((resolve, reject) => {
   const reader = new FileReader();
@@ -401,7 +389,7 @@ const applyAssistantDelta = (
   }
 
   if (delta.contentDelta) {
-    const existingContent = next.content || '';
+    const existingContent = next.content;
     const contentAppend = toIncrementalText(existingContent, delta.contentDelta);
     if (!contentAppend) {
       return replaceMessageAt(messages, targetIndex, next);
@@ -435,33 +423,16 @@ const parseStreamErrorText = async (response: Response): Promise<string> => {
   }
 };
 
-const parseSseBlock = (block: string): { event: string; data: string | null } => {
-  const lines = block.split(/\r?\n/);
-  let event = 'message';
-  const dataLines: string[] = [];
-
-  for (const line of lines) {
-    if (line.startsWith('event:')) {
-      event = line.slice(6).trim();
-      continue;
-    }
-    if (line.startsWith('data:')) {
-      dataLines.push(line.slice(5).trimStart());
-    }
-  }
-
-  return {
-    event,
-    data: dataLines.length > 0 ? dataLines.join('\n') : null,
-  };
-};
-
 const parseAnyStreamDelta = (eventPayload: any): {
   contentDelta?: string;
   reasoningDelta?: string;
   done?: boolean;
 } => {
   if (!eventPayload || typeof eventPayload !== 'object') return {};
+
+  if (eventPayload.type === 'response.failed' || eventPayload.response?.status === 'failed') {
+    throw new Error(extractErrorMessage(eventPayload.response || eventPayload));
+  }
 
   if (Array.isArray(eventPayload.choices)) {
     const choice = eventPayload.choices[0];
@@ -532,7 +503,7 @@ const parseAnyStreamDelta = (eventPayload: any): {
 
     if (eventPayload.type === 'response.output_text.done') return {};
 
-    if (eventPayload.type === 'response.completed' || eventPayload.type === 'response.failed') {
+    if (eventPayload.type === 'response.completed') {
       return { done: true };
     }
 
@@ -582,11 +553,6 @@ const parseAnyStreamDelta = (eventPayload: any): {
   }
 
   return {};
-};
-
-const toNumber = (value: string, fallback: number): number => {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
 };
 
 const splitCsvOrLines = (value: string): string[] =>
@@ -663,7 +629,6 @@ export default function ModelTester() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [inputs, setInputs] = useState<ModelTesterInputs>(DEFAULT_INPUTS);
-  const [modeState, setModeState] = useState<ModelTesterModeState>(DEFAULT_MODE_STATE);
   const [parameterEnabled, setParameterEnabled] = useState<ParameterEnabled>(DEFAULT_PARAMETER_ENABLED);
   const [forcedChannelId, setForcedChannelId] = useState<number | null>(null);
   const [forcedChannelOptions, setForcedChannelOptions] = useState<ForcedChannelOption[]>([]);
@@ -672,6 +637,7 @@ export default function ModelTester() {
   const [forcedChannelHydrationReady, setForcedChannelHydrationReady] = useState(false);
 
   const [sending, setSending] = useState(false);
+  const { presentation: requestPi, begin: beginPi, reset: resetPi } = useRequestPi();
   const [loadingModels, setLoadingModels] = useState(true);
   const [error, setError] = useState('');
   const [pendingPayload, setPendingPayload] = useState<TestChatPayload | null>(null);
@@ -700,6 +666,7 @@ export default function ModelTester() {
   const [imageSourceFile, setImageSourceFile] = useState<UploadState | null>(null);
   const [imageMaskFile, setImageMaskFile] = useState<UploadState | null>(null);
   const [conversationFiles, setConversationFiles] = useState<ConversationFileState[]>([]);
+  const uploadingDraft = useRef<ConversationFileState | null>(null);
 
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
@@ -708,6 +675,7 @@ export default function ModelTester() {
   const restoredSessionRef = useRef<ReturnType<typeof parseModelTesterSession>>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
   const streamStopRequestedRef = useRef(false);
+  useEffect(() => () => streamAbortRef.current?.abort(), []);
   const conversationFileCapability = useMemo(
     () => resolveConversationFileCapability(inputs.protocol),
     [inputs.protocol],
@@ -743,10 +711,6 @@ export default function ModelTester() {
     });
   }, []);
 
-  const updateModeState = useCallback(<K extends keyof ModelTesterModeState>(key: K, value: ModelTesterModeState[K]) => {
-    setModeState((prev) => ({ ...prev, [key]: value }));
-  }, []);
-
   const updateProtocol = useCallback((protocol: PlaygroundProtocol) => {
     setInputs((prev) => ({
       ...prev,
@@ -766,7 +730,6 @@ export default function ModelTester() {
     setMessages(restored.messages);
     setInput(restored.input);
     setInputs(restored.inputs);
-    setModeState(restored.modeState);
     setParameterEnabled(restored.parameterEnabled);
     setPendingPayload(restored.pendingPayload);
     setPendingJobId(restored.pendingJobId || null);
@@ -814,7 +777,7 @@ export default function ModelTester() {
         setModels(names);
 
         const restoredModel = restoredSessionRef.current?.inputs.model || '';
-        const currentModel = inputs.model || '';
+        const currentModel = inputs.model;
         const nextModel = restoredModel && names.includes(restoredModel)
           ? restoredModel
           : currentModel && names.includes(currentModel)
@@ -1020,11 +983,12 @@ export default function ModelTester() {
     setConversationFiles((prev) => prev.filter((item) => item.localId !== localId));
   }, [sending]);
 
-  const uploadConversationFiles = useCallback(async (): Promise<ConversationUploadedFile[]> => {
+  const uploadConversationFiles = useCallback(async (isCurrent: () => boolean): Promise<ConversationUploadedFile[]> => {
     if (conversationFiles.length <= 0) return [];
 
     const uploaded: ConversationUploadedFile[] = [];
     for (const item of conversationFiles) {
+      if (!isCurrent()) return [];
       if (item.fileId) {
         uploaded.push({
           fileId: item.fileId,
@@ -1034,6 +998,7 @@ export default function ModelTester() {
         continue;
       }
 
+      uploadingDraft.current = item;
       setConversationFiles((prev) => prev.map((entry) => (
         entry.localId === item.localId
           ? { ...entry, status: 'uploading', errorMessage: null }
@@ -1047,6 +1012,8 @@ export default function ModelTester() {
           mimeType: item.mimeType,
           dataUrl: item.dataUrl,
         })) as { id?: unknown; filename?: unknown; mime_type?: unknown };
+        if (!isCurrent()) return [];
+        uploadingDraft.current = null;
         const fileId = typeof result?.id === 'string' ? result.id.trim() : '';
         if (!fileId) {
           throw new Error('上传成功但未返回 file_id');
@@ -1066,6 +1033,8 @@ export default function ModelTester() {
         uploaded.push({ fileId, filename, mimeType });
         pushDebug('info', `附件上传完成：${filename} -> ${fileId}`);
       } catch (uploadError: any) {
+        if (!isCurrent()) return [];
+        uploadingDraft.current = null;
         const message = uploadError?.message || '附件上传失败';
         setConversationFiles((prev) => prev.map((entry) => (
           entry.localId === item.localId
@@ -1421,6 +1390,7 @@ export default function ModelTester() {
   useEffect(() => {
     if (!pendingJobId) return;
 
+    const reportPi = beginPi();
     let active = true;
     setSending(true);
 
@@ -1428,20 +1398,23 @@ export default function ModelTester() {
       while (active) {
         try {
           const status = await api.getProxyTestJob(pendingJobId) as ChatJobResponse;
-          if (!active) return;
+          if (!active || !reportPi.isCurrent()) return;
 
           if (status.status === 'pending') {
+            reportPi(REQUEST_PI_WORKING);
             await wait(POLL_INTERVAL_MS);
             continue;
           }
 
           if (status.status === 'succeeded') {
+            reportPi(REQUEST_PI_SUCCESS);
             setMessages((prev) => applyAssistantSuccess(prev, status.result));
             setError('');
             setDebugResponse(formatJson(status.result));
             setActiveDebugTab(DEBUG_TABS.RESPONSE);
             pushDebug('info', `任务 ${pendingJobId} 已成功。`);
           } else if (status.status === 'cancelled') {
+            reportPi(REQUEST_PI_STOPPED);
             setMessages((prev) => applyAssistantStopped(prev));
             setError('生成已取消。');
             setDebugResponse(formatJson(status.error));
@@ -1449,6 +1422,7 @@ export default function ModelTester() {
             pushDebug('warn', `任务 ${pendingJobId} 已取消。`);
           } else {
             const message = extractErrorMessage(status.error);
+            reportPi({ state: 'error', label: '请求失败', detail: message });
             setMessages((prev) => applyAssistantError(prev, message));
             setError(message);
             setDebugResponse(formatJson(status.error));
@@ -1462,7 +1436,9 @@ export default function ModelTester() {
           finalizeJob(pendingJobId);
           return;
         } catch (pollError) {
+          if (!active || !reportPi.isCurrent()) return;
           const message = (pollError as any)?.message || '未知轮询错误';
+          reportPi({ state: 'unknown', label: '任务状态暂时未知', detail: '暂时无法读取任务进度，正在重新连接。' });
           pushDebug('warn', `轮询 ${pendingJobId} 失败一次：${message}`);
           await wait(POLL_INTERVAL_MS);
         }
@@ -1473,7 +1449,7 @@ export default function ModelTester() {
     return () => {
       active = false;
     };
-  }, [finalizeJob, pendingJobId, pushDebug]);
+  }, [beginPi, finalizeJob, pendingJobId, pushDebug]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -1514,15 +1490,23 @@ export default function ModelTester() {
   }, [assetPrompt, conversationFileSupported, conversationFiles.length, customRequestBody, customRequestMode, embeddingInputText, imageSourceFile, input, inputs.mode, inputs.model, pendingJobId, searchQueryValue, sending, videoInspectId]);
 
   const startChatJob = useCallback(async (payload: TestChatPayload) => {
+    const reportPi = beginPi();
+    setSending(true);
     try {
       setError('');
       setPendingPayload(payload);
       const created = await api.startProxyTestJob(payload) as { jobId: string };
+      if (!reportPi.isCurrent()) {
+        finalizeJob(created.jobId);
+        return;
+      }
       setPendingJobId(created.jobId);
       setSending(true);
       pushDebug('info', `已创建任务 ${created.jobId}。`);
     } catch (e: any) {
+      if (!reportPi.isCurrent()) return;
       const message = e?.message || '请求失败';
+      reportPi({ state: 'error', label: '请求失败', detail: message });
       setMessages((prev) => applyAssistantError(prev, message));
       setError(message);
       setSending(false);
@@ -1530,9 +1514,10 @@ export default function ModelTester() {
       setActiveDebugTab(DEBUG_TABS.RESPONSE);
       pushDebug('error', `创建任务失败：${message}`);
     }
-  }, [pushDebug]);
+  }, [beginPi, finalizeJob, pushDebug]);
 
   const startStream = useCallback(async (payload: TestChatPayload) => {
+    const reportPi = beginPi();
     const controller = new AbortController();
     streamAbortRef.current = controller;
     streamStopRequestedRef.current = false;
@@ -1543,22 +1528,13 @@ export default function ModelTester() {
 
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
-    const rawEvents: string[] = [];
-    const appendRawEvent = (raw: string) => {
-      rawEvents.push(raw);
-      if (rawEvents.length > 500) {
-        rawEvents.splice(0, rawEvents.length - 500);
-      }
-      setDebugResponse(rawEvents.join('\n'));
-    };
+    const appendRawEvent = createRawEventAppender(setDebugResponse);
 
     try {
       const response = await api.proxyTestStream(payload, controller.signal);
-      if (response.status === 401 || response.status === 403) {
-        const hadToken = Boolean(getAuthToken(localStorage));
-        clearAuthSession(localStorage);
-        if (hadToken) window.location.reload();
-        throw new Error('会话已过期');
+      if (!reportPi.isCurrent()) {
+        await response.body?.cancel().catch(() => {});
+        return;
       }
       if (!response.ok) {
         throw new Error(await parseStreamErrorText(response));
@@ -1575,8 +1551,11 @@ export default function ModelTester() {
 
       while (true) {
         const { done, value } = await reader.read();
+        if (!reportPi.isCurrent()) {
+          await reader.cancel().catch(() => {});
+          return;
+        }
         if (done) break;
-        if (!value) continue;
 
         buffer += decoder.decode(value, { stream: true });
         const chunks = buffer.split(/\r?\n\r?\n/);
@@ -1628,7 +1607,7 @@ export default function ModelTester() {
         const idx = findLastLoadingAssistantIndex(prev);
         if (idx === -1) return prev;
         const finalized = finalizeIncompleteMessage(prev[idx]);
-        if (emptyOutput && !(finalized.content || '').trim() && !(finalized.reasoningContent || '').trim()) {
+        if (emptyOutput && !finalized.content.trim() && !(finalized.reasoningContent || '').trim()) {
           return replaceMessageAt(prev, idx, {
             ...finalized,
             content: '空回复（上游未返回任何内容）',
@@ -1647,14 +1626,17 @@ export default function ModelTester() {
       if (emptyOutput) {
         const message = '上游返回空内容';
         setError(message);
+        reportPi({ state: 'error', label: '请求失败', detail: message });
         pushDebug('error', '流式传输完成但内容为空。');
       } else {
         setError('');
+        reportPi(doneReceived ? REQUEST_PI_SUCCESS : REQUEST_PI_INCOMPLETE);
         pushDebug(doneReceived ? 'info' : 'warn', doneReceived
           ? '流式传输已成功完成。'
           : '流式传输未收到 [DONE] 信号，已在本地完成。');
       }
     } catch (streamError: any) {
+      if (!reportPi.isCurrent()) return;
       const abortedByUser = controller.signal.aborted && streamStopRequestedRef.current;
       const abortedUnexpectedly = controller.signal.aborted
         || streamError?.name === 'AbortError'
@@ -1664,30 +1646,36 @@ export default function ModelTester() {
       if (abortedByUser) {
         setMessages((prev) => applyAssistantStopped(prev));
         setError('生成已停止。');
+        reportPi(REQUEST_PI_STOPPED);
         pushDebug('warn', '流式传输被用户中止。');
       } else if (abortedUnexpectedly) {
         const message = '流式连接中断，请重试。';
         setMessages((prev) => applyAssistantError(prev, message));
         setError(message);
+        reportPi({ state: 'error', label: '请求失败', detail: message });
         pushDebug('error', `流式传输异常中断：${streamError?.message || 'AbortError'}`);
       } else {
         const rawMsg = streamError?.message || '流式请求失败';
         const message = rawMsg === 'This operation was aborted' ? '操作已中止' : rawMsg;
         setMessages((prev) => applyAssistantError(prev, message));
         setError(message);
+        reportPi({ state: 'error', label: '请求失败', detail: message });
         pushDebug('error', `流式传输失败：${message}`);
       }
     } finally {
       if (streamAbortRef.current === controller) streamAbortRef.current = null;
-      streamStopRequestedRef.current = false;
-      setSending(false);
+      if (reportPi.isCurrent()) {
+        streamStopRequestedRef.current = false;
+        setSending(false);
+      }
     }
-  }, [pushDebug]);
+  }, [beginPi, pushDebug]);
 
   const startProxyStream = useCallback(async (
     envelope: ProxyTestEnvelope,
     nextMessages: ChatMessage[],
   ) => {
+    const reportPi = beginPi();
     const controller = new AbortController();
     streamAbortRef.current = controller;
     streamStopRequestedRef.current = false;
@@ -1701,17 +1689,14 @@ export default function ModelTester() {
 
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
-    const rawEvents: string[] = [];
-    const appendRawEvent = (raw: string) => {
-      rawEvents.push(raw);
-      if (rawEvents.length > 500) {
-        rawEvents.splice(0, rawEvents.length - 500);
-      }
-      setDebugResponse(rawEvents.join('\n'));
-    };
+    const appendRawEvent = createRawEventAppender(setDebugResponse);
 
     try {
       const response = await api.proxyTestStream(envelope, controller.signal);
+      if (!reportPi.isCurrent()) {
+        await response.body?.cancel().catch(() => {});
+        return;
+      }
       if (!response.ok) {
         throw new Error(await parseStreamErrorText(response));
       }
@@ -1726,8 +1711,11 @@ export default function ModelTester() {
 
       while (true) {
         const { done, value } = await reader.read();
+        if (!reportPi.isCurrent()) {
+          await reader.cancel().catch(() => {});
+          return;
+        }
         if (done) break;
-        if (!value) continue;
 
         buffer += decoder.decode(value, { stream: true });
         const chunks = buffer.split(/\r?\n\r?\n/);
@@ -1777,7 +1765,7 @@ export default function ModelTester() {
         const idx = findLastLoadingAssistantIndex(prev);
         if (idx === -1) return prev;
         const finalized = finalizeIncompleteMessage(prev[idx]);
-        if (emptyOutput && !(finalized.content || '').trim() && !(finalized.reasoningContent || '').trim()) {
+        if (emptyOutput && !finalized.content.trim() && !(finalized.reasoningContent || '').trim()) {
           return replaceMessageAt(prev, idx, {
             ...finalized,
             content: '空回复（上游未返回任何内容）',
@@ -1795,14 +1783,17 @@ export default function ModelTester() {
       if (emptyOutput) {
         const message = '上游返回空内容';
         setError(message);
+        reportPi({ state: 'error', label: '请求失败', detail: message });
         pushDebug('error', '代理流式传输完成但内容为空。');
       } else {
         setError('');
+        reportPi(doneReceived ? REQUEST_PI_SUCCESS : REQUEST_PI_INCOMPLETE);
         pushDebug(doneReceived ? 'info' : 'warn', doneReceived
           ? '代理流式传输已成功完成。'
           : '代理流式传输未收到 [DONE] 信号，已在本地完成。');
       }
     } catch (streamError: any) {
+      if (!reportPi.isCurrent()) return;
       const abortedByUser = controller.signal.aborted && streamStopRequestedRef.current;
       const abortedUnexpectedly = controller.signal.aborted
         || streamError?.name === 'AbortError'
@@ -1812,20 +1803,25 @@ export default function ModelTester() {
       if (abortedByUser) {
         setMessages((prev) => applyAssistantStopped(prev));
         setError('生成已停止。');
+        reportPi(REQUEST_PI_STOPPED);
       } else if (abortedUnexpectedly) {
         setMessages((prev) => applyAssistantError(prev, '流式连接中断，请重试。'));
         setError('流式连接中断，请重试。');
+        reportPi({ state: 'error', label: '请求失败', detail: '流式连接中断，请重试。' });
       } else {
         const message = streamError?.message || '流式请求失败';
         setMessages((prev) => applyAssistantError(prev, message));
         setError(message);
+        reportPi({ state: 'error', label: '请求失败', detail: message });
       }
     } finally {
       if (streamAbortRef.current === controller) streamAbortRef.current = null;
-      streamStopRequestedRef.current = false;
-      setSending(false);
+      if (reportPi.isCurrent()) {
+        streamStopRequestedRef.current = false;
+        setSending(false);
+      }
     }
-  }, [pushDebug]);
+  }, [beginPi, pushDebug]);
 
   const dispatchPayload = useCallback(async (
     nextMessages: ChatMessage[],
@@ -1866,9 +1862,11 @@ export default function ModelTester() {
       return;
     }
 
+    const reportPi = beginPi();
     setSending(true);
     try {
       const result = await api.proxyTest(effectiveEnvelope);
+      if (!reportPi.isCurrent()) return;
       setDebugResponse(formatJson(result));
       setActiveDebugTab(DEBUG_TABS.RESPONSE);
       setNonConversationResult(result);
@@ -1878,9 +1876,12 @@ export default function ModelTester() {
       }
 
       setError('');
+      reportPi(REQUEST_PI_SUCCESS);
       pushDebug('info', `代理请求成功：${effectiveEnvelope.path}`);
     } catch (requestError: any) {
+      if (!reportPi.isCurrent()) return;
       const message = requestError?.message || '请求失败';
+      reportPi({ state: 'error', label: '请求失败', detail: message });
       if (nextMessages) {
         setMessages((prev) => applyAssistantError(nextMessages, message));
       }
@@ -1889,9 +1890,9 @@ export default function ModelTester() {
       setActiveDebugTab(DEBUG_TABS.RESPONSE);
       pushDebug('error', `代理请求失败：${message}`);
     } finally {
-      setSending(false);
+      if (reportPi.isCurrent()) setSending(false);
     }
-  }, [attachEnvelopeForcedChannel, pushDebug, startProxyStream]);
+  }, [attachEnvelopeForcedChannel, beginPi, pushDebug, startProxyStream]);
 
   const buildPayloadWithMessages = useCallback((nextMessages: ChatMessage[]): {
     payload: TestChatPayload | null;
@@ -1922,17 +1923,25 @@ export default function ModelTester() {
     prompt: string,
     baseMessages: ChatMessage[],
     files: ConversationUploadedFile[] = [],
+    preparation = beginPi(),
   ) => {
+    setSending(true);
     let resolvedFiles = files;
     try {
       resolvedFiles = await resolveConversationReplayFiles(files, inputs.protocol, loadLocalConversationFile);
+      if (!preparation.isCurrent()) return;
     } catch (resolveError: any) {
+      if (!preparation.isCurrent()) return;
       const message = resolveError?.message || '读取会话附件失败';
+      preparation({ state: 'error', label: '请求失败', detail: message });
+      setSending(false);
       setError(message);
       pushDebug('error', message);
       return;
     }
     if (!ensureSupportedConversationFiles(resolvedFiles)) {
+      preparation({ state: 'error', label: '请求失败', detail: '当前协议不支持这些会话附件。' });
+      setSending(false);
       return;
     }
     const userMessage = createConversationUserMessage(prompt, resolvedFiles);
@@ -1947,13 +1956,15 @@ export default function ModelTester() {
     const { payload, syncedCustomBody } = buildPayloadWithMessages(nextMessages);
 
     if (!payload) {
+      preparation({ state: 'error', label: '请求失败', detail: '自定义请求体无效或不包含消息。' });
+      setSending(false);
       setError('自定义请求体无效或不包含消息。');
       pushDebug('error', '从自定义请求体构建请求失败。');
       return;
     }
 
     await dispatchPayload(nextMessages, payload, { syncedCustomBody });
-  }, [buildConversationProxyEnvelope, buildPayloadWithMessages, createConversationUserMessage, customRequestMode, dispatchPayload, dispatchProxyEnvelope, ensureSupportedConversationFiles, inputs.protocol, loadLocalConversationFile, pushDebug]);
+  }, [beginPi, buildConversationProxyEnvelope, buildPayloadWithMessages, createConversationUserMessage, customRequestMode, dispatchPayload, dispatchProxyEnvelope, ensureSupportedConversationFiles, inputs.protocol, loadLocalConversationFile, pushDebug]);
 
   const sendModeRequest = useCallback(async () => {
     const envelope = buildModeProxyEnvelope();
@@ -1988,21 +1999,26 @@ export default function ModelTester() {
     }
 
     if (!customRequestMode && conversationFileSupported && conversationFiles.length > 0) {
+      const preparation = beginPi();
       setSending(true);
       try {
         const draftFiles = inlineConversationFiles();
         if (!ensureSupportedConversationFiles(draftFiles)) {
+          preparation({ state: 'error', label: '请求失败', detail: '当前协议不支持这些会话附件。' });
           setSending(false);
           return;
         }
         const uploadedFiles = conversationFileCapability.documentMode === 'inline_only'
           ? draftFiles
-          : await uploadConversationFiles();
+          : await uploadConversationFiles(preparation.isCurrent);
+        if (!preparation.isCurrent()) return;
         setInput('');
         setConversationFiles([]);
-        await sendWithPrompt(trimmed, messages, uploadedFiles);
+        await sendWithPrompt(trimmed, messages, uploadedFiles, preparation);
       } catch (uploadError: any) {
+        if (!preparation.isCurrent()) return;
         const message = uploadError?.message || '附件上传失败';
+        preparation({ state: 'error', label: '请求失败', detail: message });
         setError(message);
         pushDebug('error', message);
         setSending(false);
@@ -2035,7 +2051,7 @@ export default function ModelTester() {
         { stream: inputs.stream, jobMode: !inputs.stream },
       ),
     );
-  }, [canSend, conversationFileCapability, conversationFileSupported, conversationFiles.length, customRequestBody, customRequestMode, dispatchPayload, ensureSupportedConversationFiles, inlineConversationFiles, input, inputs.mode, messages, pushDebug, sendModeRequest, sendWithPrompt, uploadConversationFiles]);
+  }, [beginPi, canSend, conversationFileCapability, conversationFileSupported, conversationFiles.length, customRequestBody, customRequestMode, dispatchPayload, ensureSupportedConversationFiles, inlineConversationFiles, input, inputs.mode, messages, pushDebug, sendModeRequest, sendWithPrompt, uploadConversationFiles]);
 
   const retryPending = useCallback(async () => {
     if (sending || pendingJobId || !pendingPayload) return;
@@ -2054,22 +2070,32 @@ export default function ModelTester() {
     await dispatchPayload(nextMessages, pendingPayload);
   }, [dispatchPayload, messages, pendingJobId, pendingPayload, pushDebug, sending]);
 
-  const stopGenerating = useCallback(async () => {
-    let hadWork = false;
-
-    if (streamAbortRef.current) {
-      hadWork = true;
-      streamStopRequestedRef.current = true;
-      try {
-        streamAbortRef.current.abort();
-      } catch {
-        // no-op
-      }
-      streamAbortRef.current = null;
+  const abortActiveStream = useCallback(() => {
+    const controller = streamAbortRef.current;
+    if (!controller) return;
+    streamStopRequestedRef.current = true;
+    try {
+      controller.abort();
+    } catch (error) {
+      console.error('取消模型测试流失败', error);
     }
+    streamAbortRef.current = null;
+  }, []);
+
+  const stopGenerating = useCallback(async () => {
+    if (!streamAbortRef.current && !pendingJobId && !sending) return;
+    resetPi(REQUEST_PI_STOPPED);
+    const draft = uploadingDraft.current;
+    uploadingDraft.current = null;
+    if (draft) setConversationFiles(previous => previous.map(file => file.localId === draft.localId && file.status === 'uploading' ? draft : file));
+    setSending(false);
+    setMessages((prev) => applyAssistantStopped(prev));
+    setError('生成已停止。');
+    pushDebug('warn', '生成已被用户停止。');
+
+    abortActiveStream();
 
     if (pendingJobId) {
-      hadWork = true;
       const jobId = pendingJobId;
       setPendingJobId(null);
       try {
@@ -2079,26 +2105,15 @@ export default function ModelTester() {
       }
     }
 
-    if (!hadWork) return;
-    setSending(false);
-    setMessages((prev) => applyAssistantStopped(prev));
-    setError('生成已停止。');
-    pushDebug('warn', '生成已被用户停止。');
-  }, [pendingJobId, pushDebug]);
+  }, [abortActiveStream, pendingJobId, pushDebug, resetPi, sending]);
 
   const clearChat = useCallback(() => {
+    resetPi();
+    uploadingDraft.current = null;
     if (pendingJobId) {
       void api.deleteProxyTestJob(pendingJobId).catch(() => { });
     }
-    if (streamAbortRef.current) {
-      streamStopRequestedRef.current = true;
-      try {
-        streamAbortRef.current.abort();
-      } catch {
-        // no-op
-      }
-      streamAbortRef.current = null;
-    }
+    abortActiveStream();
 
     setMessages([]);
     setPendingPayload(null);
@@ -2127,7 +2142,7 @@ export default function ModelTester() {
     setConversationFiles([]);
     localStorage.removeItem(MODEL_TESTER_STORAGE_KEY);
     pushDebug('info', '对话已清除。');
-  }, [pendingJobId, pushDebug]);
+  }, [abortActiveStream, pendingJobId, pushDebug, resetPi]);
 
   const toggleReasoning = useCallback((messageId: string) => {
     setMessages((prev) => prev.map((message) => {
@@ -2307,7 +2322,7 @@ export default function ModelTester() {
       <div className="page-header">
         <div>
           <h2 className="page-title">{tr('模型测试')}</h2>
-          <p style={{ fontSize: 13, color: 'var(--color-text-muted)', margin: '4px 0 0' }}>
+          <p className="page-subtitle">
             支持流式输出、任务模式、自定义请求体和调试面板。
           </p>
         </div>
@@ -2331,7 +2346,7 @@ export default function ModelTester() {
             onClick={() => { void stopGenerating(); }}
             className="btn btn-ghost"
             style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-            disabled={!pendingJobId && !streamAbortRef.current}
+            disabled={!sending && !pendingJobId && !streamAbortRef.current}
           >
             停止
           </button>
@@ -2345,6 +2360,7 @@ export default function ModelTester() {
           </button>
         </div>
       </div>
+      <PiStatus {...requestPi} />
 
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(4, 1fr)', gap: 12, marginBottom: 16 }} className="animate-slide-up stagger-1">
         <div className="stat-summary-card stat-summary-purple">
@@ -2607,7 +2623,7 @@ export default function ModelTester() {
               max={2}
               step={0.1}
               value={inputs.temperature}
-              onChange={(event) => updateInput('temperature', toNumber(event.target.value, inputs.temperature))}
+              onChange={(event) => updateInput('temperature', parseNumberInput(event.target.value, inputs.temperature))}
               style={{ width: '100%', accentColor: 'var(--color-primary)' }}
               disabled={!parameterEnabled.temperature || customRequestMode}
             />
@@ -2626,7 +2642,7 @@ export default function ModelTester() {
               max={1}
               step={0.05}
               value={inputs.top_p}
-              onChange={(event) => updateInput('top_p', toNumber(event.target.value, inputs.top_p))}
+              onChange={(event) => updateInput('top_p', parseNumberInput(event.target.value, inputs.top_p))}
               style={{ width: '100%', accentColor: 'var(--color-primary)' }}
               disabled={!parameterEnabled.top_p || customRequestMode}
             />
@@ -2645,7 +2661,7 @@ export default function ModelTester() {
               max={2}
               step={0.1}
               value={inputs.frequency_penalty}
-              onChange={(event) => updateInput('frequency_penalty', toNumber(event.target.value, inputs.frequency_penalty))}
+              onChange={(event) => updateInput('frequency_penalty', parseNumberInput(event.target.value, inputs.frequency_penalty))}
               style={{ width: '100%', accentColor: 'var(--color-primary)' }}
               disabled={!parameterEnabled.frequency_penalty || customRequestMode}
             />
@@ -2664,7 +2680,7 @@ export default function ModelTester() {
               max={2}
               step={0.1}
               value={inputs.presence_penalty}
-              onChange={(event) => updateInput('presence_penalty', toNumber(event.target.value, inputs.presence_penalty))}
+              onChange={(event) => updateInput('presence_penalty', parseNumberInput(event.target.value, inputs.presence_penalty))}
               style={{ width: '100%', accentColor: 'var(--color-primary)' }}
               disabled={!parameterEnabled.presence_penalty || customRequestMode}
             />
@@ -2681,7 +2697,7 @@ export default function ModelTester() {
               value={inputs.max_tokens}
               min={1}
               step={1}
-              onChange={(event) => updateInput('max_tokens', toNumber(event.target.value, inputs.max_tokens))}
+              onChange={(event) => updateInput('max_tokens', parseNumberInput(event.target.value, inputs.max_tokens))}
               style={inputBaseStyle}
               disabled={!parameterEnabled.max_tokens || customRequestMode}
             />
@@ -2702,7 +2718,7 @@ export default function ModelTester() {
               placeholder="可选种子值"
               onChange={(event) => {
                 const raw = event.target.value.trim();
-                updateInput('seed', raw.length === 0 ? null : toNumber(raw, 0));
+                updateInput('seed', raw.length === 0 ? null : parseNumberInput(raw, 0));
               }}
               style={inputBaseStyle}
               disabled={!parameterEnabled.seed || customRequestMode}
@@ -2929,7 +2945,7 @@ export default function ModelTester() {
                                   padding: '4px 8px',
                                   borderRadius: 999,
                                   border: '1px solid var(--color-border-light)',
-                                  background: 'var(--color-bg-subtle)',
+                                  background: 'var(--color-bg)',
                                   color: 'var(--color-text-secondary)',
                                   fontSize: 11,
                                   maxWidth: '100%',
@@ -3031,7 +3047,7 @@ export default function ModelTester() {
                     <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr 120px', gap: 10 }}>
                       <input value={searchAllowedDomains} onChange={(event) => setSearchAllowedDomains(event.target.value)} placeholder="allowed_domains (逗号分隔)" style={inputBaseStyle} />
                       <input value={searchBlockedDomains} onChange={(event) => setSearchBlockedDomains(event.target.value)} placeholder="blocked_domains (逗号分隔)" style={inputBaseStyle} />
-                      <input value={searchMaxResults} onChange={(event) => setSearchMaxResults(toNumber(event.target.value, 10))} type="number" min={1} max={20} style={inputBaseStyle} />
+                      <input value={searchMaxResults} onChange={(event) => setSearchMaxResults(parseNumberInput(event.target.value, 10))} type="number" min={1} max={20} style={inputBaseStyle} />
                     </div>
                   </>
                 )}

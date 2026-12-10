@@ -1,3 +1,4 @@
+import { withConfig } from '../test-fixtures/withConfig.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { config } from '../config.js';
 import {
@@ -6,31 +7,20 @@ import {
 } from './proxyChannelCoordinator.js';
 
 describe('proxyChannelCoordinator', () => {
-  const originalStickyEnabled = config.proxyStickySessionEnabled;
-  const originalStickyTtlMs = config.proxyStickySessionTtlMs;
-  const originalConcurrencyLimit = config.proxySessionChannelConcurrencyLimit;
-  const originalQueueWaitMs = config.proxySessionChannelQueueWaitMs;
-  const originalLeaseTtlMs = config.proxySessionChannelLeaseTtlMs;
-  const originalLeaseKeepaliveMs = config.proxySessionChannelLeaseKeepaliveMs;
-
   beforeEach(() => {
     vi.useFakeTimers();
-    config.proxyStickySessionEnabled = true;
-    config.proxyStickySessionTtlMs = 31_000;
-    config.proxySessionChannelConcurrencyLimit = 1;
-    config.proxySessionChannelQueueWaitMs = 200;
-    config.proxySessionChannelLeaseTtlMs = 100;
-    config.proxySessionChannelLeaseKeepaliveMs = 30;
+    withConfig({
+      proxyStickySessionEnabled: true,
+      proxyStickySessionTtlMs: 31_000,
+      proxySessionChannelConcurrencyLimit: 1,
+      proxySessionChannelQueueWaitMs: 200,
+      proxySessionChannelLeaseTtlMs: 100,
+      proxySessionChannelLeaseKeepaliveMs: 30,
+    });
     resetProxyChannelCoordinatorState();
   });
 
   afterEach(() => {
-    config.proxyStickySessionEnabled = originalStickyEnabled;
-    config.proxyStickySessionTtlMs = originalStickyTtlMs;
-    config.proxySessionChannelConcurrencyLimit = originalConcurrencyLimit;
-    config.proxySessionChannelQueueWaitMs = originalQueueWaitMs;
-    config.proxySessionChannelLeaseTtlMs = originalLeaseTtlMs;
-    config.proxySessionChannelLeaseKeepaliveMs = originalLeaseKeepaliveMs;
     resetProxyChannelCoordinatorState();
     vi.useRealTimers();
   });
@@ -44,14 +34,14 @@ describe('proxyChannelCoordinator', () => {
       downstreamApiKeyId: 9,
     });
 
-    proxyChannelCoordinator.bindStickyChannel(key, 42, JSON.stringify({ credentialMode: 'session' }));
+    proxyChannelCoordinator.bindStickyChannel(key, 42);
     expect(proxyChannelCoordinator.getStickyChannelId(key)).toBe(42);
 
     await vi.advanceTimersByTimeAsync(31_100);
     expect(proxyChannelCoordinator.getStickyChannelId(key)).toBeNull();
   });
 
-  it('does not store sticky bindings for apikey-only channels', () => {
+  it('stores sticky bindings for API key channels without requiring account session credentials', () => {
     const key = proxyChannelCoordinator.buildStickySessionKey({
       clientKind: 'codex',
       sessionId: 'turn-456',
@@ -60,11 +50,11 @@ describe('proxyChannelCoordinator', () => {
       downstreamApiKeyId: 9,
     });
 
-    proxyChannelCoordinator.bindStickyChannel(key, 42, JSON.stringify({ credentialMode: 'apikey' }));
-    expect(proxyChannelCoordinator.getStickyChannelId(key)).toBeNull();
+    proxyChannelCoordinator.bindStickyChannel(key, 42);
+    expect(proxyChannelCoordinator.getStickyChannelId(key)).toBe(42);
   });
 
-  it('treats structured oauth providers as session-scoped even when extraConfig omits oauth.provider', () => {
+  it('isolates session bindings by downstream key and clears failed channels', () => {
     const key = proxyChannelCoordinator.buildStickySessionKey({
       clientKind: 'codex',
       sessionId: 'turn-oauth-structured',
@@ -73,11 +63,24 @@ describe('proxyChannelCoordinator', () => {
       downstreamApiKeyId: 9,
     });
 
-    proxyChannelCoordinator.bindStickyChannel(key, 42, {
-      oauthProvider: 'codex',
-      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    proxyChannelCoordinator.bindStickyChannel(key, 42);
+    const otherKey = proxyChannelCoordinator.buildStickySessionKey({
+      clientKind: 'codex', sessionId: 'turn-oauth-structured', requestedModel: 'gpt-5.2',
+      downstreamPath: '/v1/responses', downstreamApiKeyId: 10,
     });
+    expect(proxyChannelCoordinator.getStickyChannelId(otherKey)).toBeNull();
     expect(proxyChannelCoordinator.getStickyChannelId(key)).toBe(42);
+    proxyChannelCoordinator.clearStickyChannel(key, 42);
+    expect(proxyChannelCoordinator.getStickyChannelId(key)).toBeNull();
+  });
+
+  it('requires a downstream session and honors disabled sticky routing', () => {
+    expect(proxyChannelCoordinator.buildStickySessionKey({ requestedModel: 'gpt-5.2', downstreamPath: '/v1/responses' })).toBeNull();
+    proxyChannelCoordinator.bindStickyChannel(null, 42);
+    expect(proxyChannelCoordinator.getStickyChannelId(null)).toBeNull();
+    config.proxyStickySessionEnabled = false;
+    proxyChannelCoordinator.bindStickyChannel('disabled-sticky', 42);
+    expect(proxyChannelCoordinator.getStickyChannelId('disabled-sticky')).toBeNull();
   });
 
   it('queues requests behind the active lease and grants the next waiter after release', async () => {
@@ -228,5 +231,58 @@ describe('proxyChannelCoordinator', () => {
       loadRatio: 0,
       saturated: false,
     });
+  });
+
+  it('limits all channels that belong to the same site', async () => {
+    const first = await proxyChannelCoordinator.acquireSiteLease({ siteId: 91, maxConcurrency: 1 });
+    expect(first.status).toBe('acquired');
+    if (first.status !== 'acquired') return;
+
+    let secondSettled = false;
+    const secondPromise = proxyChannelCoordinator.acquireSiteLease({ siteId: 91, maxConcurrency: 1 })
+      .then((result) => {
+        secondSettled = true;
+        return result;
+      });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(secondSettled).toBe(false);
+
+    first.lease.release();
+    await vi.advanceTimersByTimeAsync(0);
+    const second = await secondPromise;
+    expect(second.status).toBe('acquired');
+    if (second.status === 'acquired') second.lease.release();
+  });
+
+  it('keeps different sites independent and reports site load', async () => {
+    const first = await proxyChannelCoordinator.acquireSiteLease({ siteId: 101, maxConcurrency: 1 });
+    const other = await proxyChannelCoordinator.acquireSiteLease({ siteId: 102, maxConcurrency: 1 });
+    expect(first.status).toBe('acquired');
+    expect(other.status).toBe('acquired');
+    if (first.status !== 'acquired' || other.status !== 'acquired') return;
+
+    const waiting = proxyChannelCoordinator.acquireSiteLease({ siteId: 101, maxConcurrency: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(proxyChannelCoordinator.getSiteLoadSnapshot({ siteId: 101, maxConcurrency: 1 })).toEqual({
+      siteId: 101,
+      concurrencyLimit: 1,
+      activeLeaseCount: 1,
+      waitingCount: 1,
+      loadRatio: 2,
+      saturated: true,
+    });
+    first.lease.release();
+    await vi.advanceTimersByTimeAsync(0);
+    const acquired = await waiting;
+    expect(acquired.status).toBe('acquired');
+    if (acquired.status === 'acquired') acquired.lease.release();
+    other.lease.release();
+  });
+
+  it('does not gate a site when max concurrency is zero', async () => {
+    const first = await proxyChannelCoordinator.acquireSiteLease({ siteId: 111, maxConcurrency: 0 });
+    const second = await proxyChannelCoordinator.acquireSiteLease({ siteId: 111, maxConcurrency: 0 });
+    expect(first.status).toBe('acquired');
+    expect(second.status).toBe('acquired');
   });
 });

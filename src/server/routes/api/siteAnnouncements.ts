@@ -1,11 +1,16 @@
+import { operationsQuerySchema, recordIdsSchema, markRecordsRead, queryAnnouncements, readAnnouncement } from '../../services/operationsRecordService.js';
 import { FastifyInstance } from 'fastify';
-import { and, desc, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { startBackgroundTask } from '../../services/backgroundTaskService.js';
 import { formatUtcSqlDateTime, getResolvedTimeZone } from '../../services/localTimeService.js';
 import { syncSiteAnnouncements } from '../../services/siteAnnouncementService.js';
+import {
+  loadSiteAnnouncements,
+  type SiteAnnouncementListRow,
+} from '../../services/siteAnnouncementStore.js';
 
-type SiteAnnouncementRow = typeof schema.siteAnnouncements.$inferSelect;
+type SiteAnnouncementRow = SiteAnnouncementListRow;
 type SiteAnnouncementsResponseFilters = {
   read?: string;
   status?: string;
@@ -115,6 +120,8 @@ export function buildSiteAnnouncementsResponseRows(
 export async function siteAnnouncementsRoutes(app: FastifyInstance) {
   app.get<{
     Querystring: {
+      view?: string;
+      q?: string;
       limit?: string;
       offset?: string;
       siteId?: string;
@@ -122,31 +129,42 @@ export async function siteAnnouncementsRoutes(app: FastifyInstance) {
       read?: string;
       status?: string;
     };
-  }>('/api/site-announcements', async (request) => {
+  }>('/api/site-announcements', async (request, reply) => {
+    if (request.query.view === 'query') {
+      const parsed = operationsQuerySchema.safeParse(request.query);
+      if (!parsed.success) return reply.code(400).send({ success: false, message: '公告查询参数无效' });
+      const result = await queryAnnouncements(parsed.data);
+      return { ...result, items: result.items.map((row) => normalizeSiteAnnouncementRowForResponse(row)) };
+    }
     const limit = Math.max(1, Math.min(500, Number.parseInt(request.query.limit || '50', 10)));
     const offset = Math.max(0, Number.parseInt(request.query.offset || '0', 10));
-    const filters: any[] = [];
-
     const siteId = Number.parseInt(String(request.query.siteId || ''), 10);
-    if (Number.isFinite(siteId) && siteId > 0) {
-      filters.push(eq(schema.siteAnnouncements.siteId, siteId));
-    }
-
     const platform = String(request.query.platform || '').trim();
-    if (platform) {
-      filters.push(eq(schema.siteAnnouncements.platform, platform));
-    }
 
-    const base = db.select().from(schema.siteAnnouncements);
-    const rows = filters.length > 0
-      ? await base.where(and(...filters)).orderBy(desc(schema.siteAnnouncements.firstSeenAt)).all()
-      : await base.orderBy(desc(schema.siteAnnouncements.firstSeenAt)).all();
+    const rows = await loadSiteAnnouncements({
+      siteId: Number.isFinite(siteId) && siteId > 0 ? siteId : undefined,
+      platform: platform || undefined,
+    });
 
     const filtered = buildSiteAnnouncementsResponseRows(rows, {
       read: request.query.read,
       status: request.query.status,
     });
     return filtered.slice(offset, offset + limit);
+  });
+
+  app.get<{ Params: { id: string } }>('/api/site-announcements/:id', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return reply.code(400).send({ success: false, message: '公告 ID 无效' });
+    const row = await readAnnouncement(id);
+    if (!row) return reply.code(404).send({ success: false, message: '公告不存在或已删除' });
+    return normalizeSiteAnnouncementRowForResponse(row);
+  });
+
+  app.post('/api/site-announcements/read-batch', async (request, reply) => {
+    const parsed = recordIdsSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ success: false, message: '需要 1–500 个记录 ID' });
+    return markRecordsRead('announcements', parsed.data.ids);
   });
 
   app.post<{ Params: { id: string } }>('/api/site-announcements/:id/read', async (request) => {

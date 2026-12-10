@@ -1,8 +1,7 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { describe, expect, it, beforeAll, beforeEach, afterAll } from 'vitest';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { mkdtempSync } from 'node:fs';
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import { resetSnapshots } from '../../test-fixtures/resetSnapshots.js';
+import type { FastifyInstance } from 'fastify';
+import { describe, expect, it, beforeAll, beforeEach } from 'vitest';
 import {
   formatLocalDate,
   formatUtcSqlDateTime,
@@ -18,25 +17,18 @@ describe('accounts api today reward fallback', () => {
   let db: DbModule['db'];
   let schema: DbModule['schema'];
   let repairStoredCreatedAtValues: RepairModule['repairStoredCreatedAtValues'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-accounts-reward-fallback-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../../db/migrate.js');
-    const dbModule = await import('../../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const routesModule = await import('./accounts.js');
     const repairModule = await import('../../services/storedTimestampRepairService.js');
-    db = dbModule.db;
-    schema = dbModule.schema;
     repairStoredCreatedAtValues = repairModule.repairStoredCreatedAtValues;
 
-    app = Fastify();
-    await app.register(routesModule.accountsRoutes);
+    app = await createRouteApp(routesModule.accountsRoutes);
   });
 
   beforeEach(async () => {
+    await resetSnapshots();
     await db.delete(schema.proxyLogs).run();
     await db.delete(schema.checkinLogs).run();
     await db.delete(schema.routeChannels).run();
@@ -46,11 +38,6 @@ describe('accounts api today reward fallback', () => {
     await db.delete(schema.accountTokens).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
-  });
-
-  afterAll(async () => {
-    await app.close();
-    delete process.env.DATA_DIR;
   });
 
   it('uses today income value when checkin reward is missing', async () => {
@@ -280,4 +267,16 @@ describe('accounts api today reward fallback', () => {
     const target = rows.find((row) => row.id === account.id);
     expect(target?.todaySpend).toBe(2.25);
   });
+  it('adds verified preset rewards after estimating legacy income', async () => {
+    const today = formatLocalDate(new Date());
+    const site = await db.insert(schema.sites).values({ name: 'mixed reward', url: 'https://mixed.example.test', platform: 'sub2api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'fixture', extraConfig: JSON.stringify({ todayIncomeSnapshot: { day: today, baseline: 10, latest: 10, updatedAt: new Date().toISOString() } }) }).returning().get();
+    await db.insert(schema.checkinLogs).values([
+      { accountId: account.id, status: 'success', reward: '', message: 'checked in', createdAt: formatUtcSqlDateTime(new Date()) },
+      { accountId: account.id, status: 'success', reward: '3', presetId: 'sub2api-pro-redeem', rewardKind: 'balance', verificationState: 'verified', message: 'preset reward', createdAt: formatUtcSqlDateTime(new Date()) },
+    ]).run();
+    const response = await app.inject({ method: 'GET', url: '/api/accounts' });
+    expect(response.json().accounts.find((row: { id: number }) => row.id === account.id).todayReward).toBe(13);
+  });
+
 });

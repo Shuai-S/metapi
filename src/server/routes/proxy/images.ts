@@ -1,37 +1,44 @@
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { fetch } from 'undici';
 import { config } from '../../config.js';
-import { tokenRouter } from '../../services/tokenRouter.js';
 import { reportProxyAllFailed, reportTokenExpired } from '../../services/alertService.js';
 import { isTokenExpiredError } from '../../services/alertRules.js';
-import { estimateProxyCost } from '../../services/modelPricingService.js';
 import { shouldRetryProxyRequest } from '../../services/proxyRetryPolicy.js';
-import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy, recordDownstreamCostUsage } from './downstreamPolicy.js';
+import { ensureModelAllowedForDownstreamKey, getDownstreamRoutingPolicy } from '../../services/downstreamPolicyService.js';
 import { withSiteRecordProxyRequestInit } from '../../services/siteProxy.js';
 import { getProxyUrlFromExtraConfig } from '../../services/accountExtraConfig.js';
-import { composeProxyLogMessage } from '../../services/proxyLogMessage.js';
-import { formatUtcSqlDateTime } from '../../services/localTimeService.js';
-import { cloneFormDataWithOverrides, ensureMultipartBufferParser, parseMultipartFormData } from './multipart.js';
+import { cloneFormDataWithOverrides, ensureMultipartBufferParser, parseMultipartFormData } from '../../services/multipart.js';
 import { getProxyAuthContext } from '../../middleware/auth.js';
-import { buildUpstreamUrl } from './upstreamUrl.js';
-import { detectDownstreamClientContext, type DownstreamClientContext } from '../../proxy-core/downstreamClientContext.js';
-import { insertProxyLog } from '../../services/proxyLogStore.js';
+import { buildUpstreamUrl } from '../../proxy-core/orchestration/upstreamRequest.js';
+import { detectDownstreamClientContext } from '../../proxy-core/downstreamClientContext.js';
 import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../../proxy-core/firstByteTimeout.js';
+import { readRuntimeResponseText } from '../../proxy-core/executors/types.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
+import { recordProxyAttemptFailure, recordProxyAttemptSuccess } from '../../proxy-core/surfaces/sharedSurface.js';
 import {
   buildForcedChannelUnavailableMessage,
   canRetryChannelSelection,
   getTesterForcedChannelId,
   selectProxyChannelForAttempt,
 } from '../../proxy-core/channelSelection.js';
+import {
+  normalizeImageGenerationRequest,
+  parseUpstreamImageResponse,
+} from '../../proxy-core/images/imageGenerationProtocol.js';
 
 export async function imagesProxyRoute(app: FastifyInstance) {
   ensureMultipartBufferParser(app);
 
   app.post('/v1/images/generations', async (request: FastifyRequest, reply: FastifyReply) => {
-    const body = request.body as any;
-    const requestedModel = body?.model || 'gpt-image-1';
+    const input = normalizeImageGenerationRequest(request.body);
+    if (!input.ok) {
+      return reply.code(400).send({
+        error: { message: input.message, type: 'invalid_request_error' },
+      });
+    }
+
+    const { body, requestedModel } = input.value;
     if (!await ensureModelAllowedForDownstreamKey(request, reply, requestedModel)) return;
     const downstreamPolicy = getDownstreamRoutingPolicy(request);
     const forcedChannelId = getTesterForcedChannelId({
@@ -73,6 +80,15 @@ export async function imagesProxyRoute(app: FastifyInstance) {
       const upstreamModel = selected.actualModel || requestedModel;
       const forwardBody = { ...body, model: upstreamModel };
       const startTime = Date.now();
+      const attempt = {
+        surface: 'images' as const,
+        request,
+        selected,
+        requestedModel,
+        modelName: upstreamModel,
+        requestStartedAtMs: startTime, retryCount,
+        downstreamPath, clientContext, downstreamApiKeyId, isStream: false,
+      };
 
       try {
         const { upstream, text, firstByteLatencyMs } = await runWithSiteApiEndpointPool(selected.site, async (target) => {
@@ -94,12 +110,13 @@ export async function imagesProxyRoute(app: FastifyInstance) {
             },
           );
           const observedFirstByteLatencyMs = getObservedResponseMeta(response)?.firstByteLatencyMs ?? null;
-          const responseText = await response.text();
+          const responseText = await readRuntimeResponseText(response, { strict: true });
           if (!response.ok) {
             throw new SiteApiEndpointRequestError(responseText || 'unknown error', {
               status: response.status,
               rawErrText: responseText || null,
               firstByteLatencyMs: observedFirstByteLatencyMs,
+              attemptTimedOut: getObservedResponseMeta(response)?.timedOutBeforeFirstByte === true,
             });
           }
           return {
@@ -111,26 +128,9 @@ export async function imagesProxyRoute(app: FastifyInstance) {
 
         const data = parseUpstreamImageResponse(text);
         if (!data.ok) {
-          await recordTokenRouterEventBestEffort('record malformed upstream response', () => tokenRouter.recordFailure(selected.channel.id, {
-            status: 502,
-            errorText: data.message,
-            modelName: upstreamModel,
-          }));
-          logProxy(
-            selected,
-            requestedModel,
-            'failed',
-            502,
-            Date.now() - startTime,
-            data.message,
-            retryCount,
-            downstreamApiKeyId,
-            0,
-            downstreamPath,
-            clientContext,
-            false,
-            firstByteLatencyMs,
-          );
+          await recordProxyAttemptFailure({
+            ...attempt, httpStatus: 502, errorText: data.message, firstByteLatencyMs, malformedResponse: true,
+          });
           if (canRetryChannelSelection(retryCount, forcedChannelId)) {
             retryCount++;
             continue;
@@ -145,66 +145,20 @@ export async function imagesProxyRoute(app: FastifyInstance) {
         }
 
         const latency = Date.now() - startTime;
-        let estimatedCost = 0;
-        await recordTokenRouterEventBestEffort('estimate proxy cost', async () => {
-          estimatedCost = await estimateProxyCost({
-            site: selected.site,
-            account: selected.account,
-            modelName: upstreamModel,
-            promptTokens: 0,
-            completionTokens: 0,
-            totalTokens: 0,
-          });
-        });
-        await recordTokenRouterEventBestEffort('record channel success', () => (
-          tokenRouter.recordSuccess(selected.channel.id, latency, estimatedCost, upstreamModel)
-        ));
-        await recordTokenRouterEventBestEffort('record downstream cost usage', () => (
-          recordDownstreamCostUsage(request, estimatedCost)
-        ));
-        logProxy(
-          selected,
-          requestedModel,
-          'success',
-          upstream.status,
-          latency,
-          null,
-          retryCount,
-          downstreamApiKeyId,
-          estimatedCost,
-          downstreamPath,
-          clientContext,
-          false,
-          firstByteLatencyMs,
-        );
+        await recordProxyAttemptSuccess({ ...attempt, httpStatus: upstream.status, latencyMs: latency, firstByteLatencyMs });
         return reply.code(upstream.status).send(data.value);
       } catch (err: any) {
         const status = err instanceof SiteApiEndpointRequestError ? (err.status || 0) : 0;
         const errorText = err?.message || 'network failure';
         const firstByteLatencyMs = err instanceof SiteApiEndpointRequestError ? err.firstByteLatencyMs : null;
-        await recordTokenRouterEventBestEffort('record channel failure', () => tokenRouter.recordFailure(selected.channel.id, {
-          status,
-          errorText,
-          modelName: upstreamModel,
-        }));
-        logProxy(
-          selected,
-          requestedModel,
-          'failed',
-          status,
-          Date.now() - startTime,
-          errorText,
-          retryCount,
-          downstreamApiKeyId,
-          0,
-          downstreamPath,
-          clientContext,
-          false,
-          firstByteLatencyMs,
-        );
+        await recordProxyAttemptFailure({
+          ...attempt, httpStatus: status, errorText, firstByteLatencyMs,
+          attemptTimedOut: err instanceof SiteApiEndpointRequestError && err.attemptTimedOut,
+        });
         if (status > 0 && isTokenExpiredError({ status, message: errorText })) {
           await reportTokenExpired({
             accountId: selected.account.id,
+            expectedIdentityRevision: selected.account.identityRevision,
             username: selected.account.username,
             siteName: selected.site.name,
             detail: `HTTP ${status}`,
@@ -220,7 +174,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
         });
         return reply.code(status || 502).send({
           error: {
-            message: status > 0 ? errorText : `Upstream error: ${errorText}`,
+            message: status > 0 ? errorText : 'Upstream transport error',
             type: 'upstream_error',
           },
         });
@@ -277,6 +231,15 @@ export async function imagesProxyRoute(app: FastifyInstance) {
       excludeChannelIds.push(selected.channel.id);
       const upstreamModel = selected.actualModel || requestedModel;
       const startTime = Date.now();
+      const attempt = {
+        surface: 'images' as const,
+        request,
+        selected,
+        requestedModel,
+        modelName: upstreamModel,
+        requestStartedAtMs: startTime, retryCount,
+        downstreamPath, clientContext, downstreamApiKeyId, isStream: false,
+      };
 
       try {
         const { upstream, text, firstByteLatencyMs } = await runWithSiteApiEndpointPool(selected.site, async (target) => {
@@ -314,12 +277,13 @@ export async function imagesProxyRoute(app: FastifyInstance) {
             },
           );
           const observedFirstByteLatencyMs = getObservedResponseMeta(response)?.firstByteLatencyMs ?? null;
-          const responseText = await response.text();
+          const responseText = await readRuntimeResponseText(response, { strict: true });
           if (!response.ok) {
             throw new SiteApiEndpointRequestError(responseText || 'unknown error', {
               status: response.status,
               rawErrText: responseText || null,
               firstByteLatencyMs: observedFirstByteLatencyMs,
+              attemptTimedOut: getObservedResponseMeta(response)?.timedOutBeforeFirstByte === true,
             });
           }
           return {
@@ -331,26 +295,9 @@ export async function imagesProxyRoute(app: FastifyInstance) {
 
         const data = parseUpstreamImageResponse(text);
         if (!data.ok) {
-          await recordTokenRouterEventBestEffort('record malformed upstream response', () => tokenRouter.recordFailure(selected.channel.id, {
-            status: 502,
-            errorText: data.message,
-            modelName: upstreamModel,
-          }));
-          logProxy(
-            selected,
-            requestedModel,
-            'failed',
-            502,
-            Date.now() - startTime,
-            data.message,
-            retryCount,
-            downstreamApiKeyId,
-            0,
-            downstreamPath,
-            clientContext,
-            false,
-            firstByteLatencyMs,
-          );
+          await recordProxyAttemptFailure({
+            ...attempt, httpStatus: 502, errorText: data.message, firstByteLatencyMs, malformedResponse: true,
+          });
           if (canRetryChannelSelection(retryCount, forcedChannelId)) {
             retryCount++;
             continue;
@@ -365,66 +312,20 @@ export async function imagesProxyRoute(app: FastifyInstance) {
         }
 
         const latency = Date.now() - startTime;
-        let estimatedCost = 0;
-        await recordTokenRouterEventBestEffort('estimate proxy cost', async () => {
-          estimatedCost = await estimateProxyCost({
-            site: selected.site,
-            account: selected.account,
-            modelName: upstreamModel,
-            promptTokens: 0,
-            completionTokens: 0,
-            totalTokens: 0,
-          });
-        });
-        await recordTokenRouterEventBestEffort('record channel success', () => (
-          tokenRouter.recordSuccess(selected.channel.id, latency, estimatedCost, upstreamModel)
-        ));
-        await recordTokenRouterEventBestEffort('record downstream cost usage', () => (
-          recordDownstreamCostUsage(request, estimatedCost)
-        ));
-        logProxy(
-          selected,
-          requestedModel,
-          'success',
-          upstream.status,
-          latency,
-          null,
-          retryCount,
-          downstreamApiKeyId,
-          estimatedCost,
-          downstreamPath,
-          clientContext,
-          false,
-          firstByteLatencyMs,
-        );
+        await recordProxyAttemptSuccess({ ...attempt, httpStatus: upstream.status, latencyMs: latency, firstByteLatencyMs });
         return reply.code(upstream.status).send(data.value);
       } catch (err: any) {
         const status = err instanceof SiteApiEndpointRequestError ? (err.status || 0) : 0;
         const errorText = err?.message || 'network failure';
         const firstByteLatencyMs = err instanceof SiteApiEndpointRequestError ? err.firstByteLatencyMs : null;
-        await recordTokenRouterEventBestEffort('record channel failure', () => tokenRouter.recordFailure(selected.channel.id, {
-          status,
-          errorText,
-          modelName: upstreamModel,
-        }));
-        logProxy(
-          selected,
-          requestedModel,
-          'failed',
-          status,
-          Date.now() - startTime,
-          errorText,
-          retryCount,
-          downstreamApiKeyId,
-          0,
-          downstreamPath,
-          clientContext,
-          false,
-          firstByteLatencyMs,
-        );
+        await recordProxyAttemptFailure({
+          ...attempt, httpStatus: status, errorText, firstByteLatencyMs,
+          attemptTimedOut: err instanceof SiteApiEndpointRequestError && err.attemptTimedOut,
+        });
         if (status > 0 && isTokenExpiredError({ status, message: errorText })) {
           await reportTokenExpired({
             accountId: selected.account.id,
+            expectedIdentityRevision: selected.account.identityRevision,
             username: selected.account.username,
             siteName: selected.site.name,
             detail: `HTTP ${status}`,
@@ -440,7 +341,7 @@ export async function imagesProxyRoute(app: FastifyInstance) {
         });
         return reply.code(status || 502).send({
           error: {
-            message: status > 0 ? errorText : `Upstream error: ${errorText}`,
+            message: status > 0 ? errorText : 'Upstream transport error',
             type: 'upstream_error',
           },
         });
@@ -456,78 +357,4 @@ export async function imagesProxyRoute(app: FastifyInstance) {
       },
     });
   });
-}
-
-async function logProxy(
-  selected: any,
-  modelRequested: string,
-  status: string,
-  httpStatus: number,
-  latencyMs: number,
-  errorMessage: string | null,
-  retryCount: number,
-  downstreamApiKeyId: number | null = null,
-  estimatedCost = 0,
-  downstreamPath = '/v1/images/generations',
-  clientContext: DownstreamClientContext | null = null,
-  isStream = false,
-  firstByteLatencyMs: number | null = null,
-) {
-  try {
-    const createdAt = formatUtcSqlDateTime(new Date());
-    const normalizedErrorMessage = composeProxyLogMessage({
-      clientKind: clientContext?.clientKind && clientContext.clientKind !== 'generic'
-        ? clientContext.clientKind
-        : null,
-      sessionId: clientContext?.sessionId || null,
-      traceHint: clientContext?.traceHint || null,
-      downstreamPath,
-      errorMessage,
-    });
-    await insertProxyLog({
-      routeId: selected.channel.routeId,
-      channelId: selected.channel.id,
-      accountId: selected.account.id,
-      downstreamApiKeyId,
-      modelRequested,
-      modelActual: selected.actualModel || modelRequested,
-      status,
-      httpStatus,
-      isStream,
-      firstByteLatencyMs,
-      latencyMs,
-      promptTokens: 0,
-      completionTokens: 0,
-      totalTokens: 0,
-      estimatedCost,
-      clientFamily: clientContext?.clientKind || null,
-      clientAppId: clientContext?.clientAppId || null,
-      clientAppName: clientContext?.clientAppName || null,
-      clientConfidence: clientContext?.clientConfidence || null,
-      errorMessage: normalizedErrorMessage,
-      retryCount,
-      createdAt,
-    });
-  } catch (error) {
-    console.warn('[proxy/images] failed to write proxy log', error);
-  }
-}
-
-async function recordTokenRouterEventBestEffort(
-  label: string,
-  operation: () => Promise<unknown> | unknown,
-): Promise<void> {
-  try {
-    await operation();
-  } catch (error) {
-    console.warn(`[proxy/images] failed to ${label}`, error);
-  }
-}
-
-function parseUpstreamImageResponse(text: string): { ok: true; value: any } | { ok: false; message: string } {
-  try {
-    return { ok: true, value: JSON.parse(text) };
-  } catch {
-    return { ok: false, message: text || 'Upstream returned malformed JSON' };
-  }
 }

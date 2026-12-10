@@ -11,6 +11,7 @@ import { formatUtcSqlDateTime } from './localTimeService.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
 import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
 import { isTokenExpiredError } from './alertRules.js';
+import { asTrimmedString } from '../shared/values.js';
 
 const LOW_BALANCE_THRESHOLD = 1;
 const MAX_SYNC_PAGES = 200;
@@ -89,8 +90,8 @@ function isSupportedCustomerBalancePlatform(platform: string | null | undefined)
   return normalized === 'new-api' || normalized === 'sub2api';
 }
 
-function asTrimmedString(value: unknown): string {
-  if (typeof value === 'string') return value.trim();
+function asTrimmedScalarString(value: unknown): string {
+  if (typeof value === 'string') return asTrimmedString(value);
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   return '';
 }
@@ -114,7 +115,7 @@ function parseTimestamp(value: unknown): string | null {
     const date = new Date(ms);
     return Number.isNaN(date.getTime()) ? null : date.toISOString();
   }
-  const raw = asTrimmedString(value);
+  const raw = asTrimmedScalarString(value);
   if (!raw) return null;
   const numeric = Number(raw);
   if (Number.isFinite(numeric) && numeric > 0) {
@@ -177,8 +178,8 @@ async function fetchJsonForSite<T>(
   }
   if (!response.ok) {
     const message = typeof payload === 'object' && payload
-      ? asTrimmedString((payload as { message?: unknown }).message)
-        || asTrimmedString((payload as { error?: unknown }).error)
+      ? asTrimmedScalarString((payload as { message?: unknown }).message)
+        || asTrimmedScalarString((payload as { error?: unknown }).error)
       : '';
     throw new CustomerBalanceUpstreamError(message || `HTTP ${response.status}`, response.status);
   }
@@ -199,10 +200,10 @@ function unwrapEnvelope(payload: any): any {
 function extractEnvelopeError(payload: any): string | null {
   if (!payload || typeof payload !== 'object') return null;
   if (payload.success === false) {
-    return asTrimmedString(payload.message) || asTrimmedString(payload.error) || '上游返回失败';
+    return asTrimmedScalarString(payload.message) || asTrimmedScalarString(payload.error) || '上游返回失败';
   }
   if (typeof payload.code === 'number' && payload.code !== 0) {
-    return asTrimmedString(payload.message) || asTrimmedString(payload.error) || `上游返回错误码 ${payload.code}`;
+    return asTrimmedScalarString(payload.message) || asTrimmedScalarString(payload.error) || `上游返回错误码 ${payload.code}`;
   }
   return null;
 }
@@ -264,22 +265,22 @@ function isActiveStatus(status: string | null): boolean {
 function parseNewApiUser(raw: unknown): UpstreamCustomerUser | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const item = raw as Record<string, unknown>;
-  const id = asTrimmedString(item.id) || asTrimmedString(item.user_id);
+  const id = asTrimmedScalarString(item.id) || asTrimmedScalarString(item.user_id);
   if (!id) return null;
   const balance = convertQuotaUnit(item.quota ?? item.remain_quota ?? item.balance);
   const used = convertQuotaUnit(item.used_quota);
   const quota = roundMetric(balance + used);
   return {
     upstreamUserId: id,
-    username: asTrimmedString(item.username) || null,
-    email: asTrimmedString(item.email) || null,
-    displayName: asTrimmedString(item.display_name) || null,
+    username: asTrimmedScalarString(item.username) || null,
+    email: asTrimmedScalarString(item.email) || null,
+    displayName: asTrimmedScalarString(item.display_name) || null,
     role: extractRole(item.role),
     status: extractStatus(item.status),
     balance,
     used,
     quota,
-    groupName: asTrimmedString(item.group) || asTrimmedString(item.group_name) || null,
+    groupName: asTrimmedScalarString(item.group) || asTrimmedScalarString(item.group_name) || null,
     createdAt: parseTimestamp(item.created_at),
     lastActiveAt: parseTimestamp(item.last_login_at ?? item.last_active_at ?? item.last_used_at),
     rawPayload: item,
@@ -289,22 +290,22 @@ function parseNewApiUser(raw: unknown): UpstreamCustomerUser | null {
 function parseSub2ApiUser(raw: unknown): UpstreamCustomerUser | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const item = raw as Record<string, unknown>;
-  const id = asTrimmedString(item.id) || asTrimmedString(item.user_id);
+  const id = asTrimmedScalarString(item.id) || asTrimmedScalarString(item.user_id);
   if (!id) return null;
   const balance = roundMetric(Math.max(0, parseNumber(item.balance) ?? parseNumber(item.quota) ?? 0));
   const used = roundMetric(Math.max(0, parseNumber(item.used) ?? parseNumber(item.used_balance) ?? 0));
   const quota = roundMetric(Math.max(balance + used, parseNumber(item.total_balance) ?? 0));
   return {
     upstreamUserId: id,
-    username: asTrimmedString(item.username) || null,
-    email: asTrimmedString(item.email) || null,
-    displayName: asTrimmedString(item.display_name) || asTrimmedString(item.nickname) || null,
+    username: asTrimmedScalarString(item.username) || null,
+    email: asTrimmedScalarString(item.email) || null,
+    displayName: asTrimmedScalarString(item.display_name) || asTrimmedScalarString(item.nickname) || null,
     role: extractRole(item.role),
     status: extractStatus(item.status),
     balance,
     used,
     quota: quota || balance,
-    groupName: asTrimmedString(item.group_name) || asTrimmedString(item.group) || null,
+    groupName: asTrimmedScalarString(item.group_name) || asTrimmedScalarString(item.group) || null,
     createdAt: parseTimestamp(item.created_at),
     lastActiveAt: parseTimestamp(item.last_active_at ?? item.last_used_at),
     rawPayload: item,
@@ -574,7 +575,7 @@ async function resolveNewApiAdminUserId(
       continue;
     }
     const data = unwrapEnvelope(payload);
-    const id = asTrimmedString(data?.id);
+    const id = asTrimmedScalarString(data?.id);
     const role = parseNumber(data?.role);
     if (role != null && role < 10) {
       throw new Error('该 New API 账号不是管理员');

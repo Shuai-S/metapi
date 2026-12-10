@@ -1,7 +1,7 @@
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
 import { buildModelAnalysisFromDailyUsage } from "./modelAnalysisService.js";
-import { parseCheckinRewardAmount } from "./checkinRewardParser.js";
+import { readCheckinLogReward } from "./checkinRewardParser.js";
 import {
   formatUtcSqlDateTime,
   getLocalDayRangeUtc,
@@ -15,7 +15,6 @@ import {
 } from "./snapshotCacheService.js";
 import {
   buildSiteAvailabilitySummariesFromHourlyAggregates,
-  proxyCostSqlExpression,
   type SiteAvailabilitySiteRow,
   toRoundedMicroNumber,
 } from "./statsShared.js";
@@ -188,16 +187,13 @@ async function loadDashboardSummaryPayload(): Promise<DashboardSummaryPayload> {
     const checkin = row.checkin_logs;
     if (checkin.status !== "success") continue;
     const accountId = row.accounts.id;
-    successCountByAccount[accountId] =
-      (successCountByAccount[accountId] || 0) + 1;
-    const rewardValue =
-      parseCheckinRewardAmount(checkin.reward) ||
-      parseCheckinRewardAmount(checkin.message);
+    const { amount: rewardValue, legacy, kind } = readCheckinLogReward(checkin);
+    if (kind !== "balance") continue;
+    if (legacy) successCountByAccount[accountId] = (successCountByAccount[accountId] || 0) + 1;
     if (rewardValue <= 0) continue;
     rewardByAccount[accountId] =
       (rewardByAccount[accountId] || 0) + rewardValue;
-    parsedRewardCountByAccount[accountId] =
-      (parsedRewardCountByAccount[accountId] || 0) + 1;
+    if (legacy) parsedRewardCountByAccount[accountId] = (parsedRewardCountByAccount[accountId] || 0) + 1;
   }
 
   const proxySuccess = Number(proxy24hRow?.success || 0);
@@ -287,10 +283,10 @@ async function loadDashboardInsightsPayload(): Promise<DashboardInsightsPayload>
       const leftPinned = left.isPinned ? 1 : 0;
       const rightPinned = right.isPinned ? 1 : 0;
       if (leftPinned !== rightPinned) return rightPinned - leftPinned;
-      const leftOrder = Number(left.sortOrder || 0);
-      const rightOrder = Number(right.sortOrder || 0);
+      const leftOrder = left.sortOrder ?? 0;
+      const rightOrder = right.sortOrder ?? 0;
       if (leftOrder !== rightOrder) return leftOrder - rightOrder;
-      return String(left.name || "").localeCompare(String(right.name || ""));
+      return left.name.localeCompare(right.name);
     },
   );
   const activeSiteIdSet = new Set(sortedSites.map((site) => site.id));

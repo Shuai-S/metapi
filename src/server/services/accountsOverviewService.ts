@@ -1,3 +1,4 @@
+import { isNonEmptyString } from "../shared/values.js";
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import { db, schema } from "../db/index.js";
 import {
@@ -9,7 +10,7 @@ import {
   buildRuntimeHealthForAccount,
   type RuntimeHealthInfo,
 } from "./accountHealthService.js";
-import { parseCheckinRewardAmount } from "./checkinRewardParser.js";
+import { readCheckinLogReward } from "./checkinRewardParser.js";
 import { getLocalDayRangeUtc } from "./localTimeService.js";
 import {
   readSnapshotCache,
@@ -28,6 +29,7 @@ export type AccountOverviewRow = typeof schema.accounts.$inferSelect & {
   site: typeof schema.sites.$inferSelect;
   credentialMode: AccountCredentialMode;
   capabilities: AccountCapabilities;
+  modelCount: number;
   todaySpend: number;
   todayReward: number;
   runtimeHealth: RuntimeHealthInfo;
@@ -45,19 +47,15 @@ const accountsSnapshotPersistence =
     key: "all",
   });
 
-function hasSessionTokenValue(value: string | null | undefined): boolean {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function resolveStoredCredentialMode(
+export function resolveStoredCredentialMode(
   account: typeof schema.accounts.$inferSelect,
 ): AccountCredentialMode {
   const fromConfig = getCredentialModeFromExtraConfig(account.extraConfig);
   if (fromConfig && fromConfig !== "auto") return fromConfig;
-  return hasSessionTokenValue(account.accessToken) ? "session" : "apikey";
+  return isNonEmptyString(account.accessToken) ? "session" : "apikey";
 }
 
-function buildCapabilitiesFromCredentialMode(
+export function buildCapabilitiesFromCredentialMode(
   credentialMode: AccountCredentialMode,
   hasSessionToken: boolean,
   oauthIdentity?:
@@ -88,13 +86,13 @@ function buildCapabilitiesFromCredentialMode(
   };
 }
 
-function buildCapabilitiesForAccount(
+export function buildCapabilitiesForAccount(
   account: typeof schema.accounts.$inferSelect,
 ): AccountCapabilities {
   const credentialMode = resolveStoredCredentialMode(account);
   return buildCapabilitiesFromCredentialMode(
     credentialMode,
-    hasSessionTokenValue(account.accessToken),
+    isNonEmptyString(account.accessToken),
     account,
   );
 }
@@ -140,6 +138,9 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
         accountId: schema.checkinLogs.accountId,
         reward: schema.checkinLogs.reward,
         message: schema.checkinLogs.message,
+        presetId: schema.checkinLogs.presetId,
+        rewardKind: schema.checkinLogs.rewardKind,
+        verificationState: schema.checkinLogs.verificationState,
       })
       .from(schema.checkinLogs)
       .where(
@@ -165,19 +166,18 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
   }
 
   const rewardByAccount: Record<number, number> = {};
+  const presetRewardByAccount: Record<number, number> = {};
   const successCountByAccount: Record<number, number> = {};
   const parsedRewardCountByAccount: Record<number, number> = {};
   for (const log of todayCheckins) {
-    successCountByAccount[log.accountId] =
-      (successCountByAccount[log.accountId] || 0) + 1;
-    const rewardNum =
-      parseCheckinRewardAmount(log.reward) ||
-      parseCheckinRewardAmount(log.message);
+    const { amount: rewardNum, legacy, kind } = readCheckinLogReward(log);
+    if (kind !== "balance") continue;
+    if (legacy) successCountByAccount[log.accountId] = (successCountByAccount[log.accountId] || 0) + 1;
     if (rewardNum <= 0) continue;
+    if (!legacy) { presetRewardByAccount[log.accountId] = (presetRewardByAccount[log.accountId] || 0) + rewardNum; continue; }
     rewardByAccount[log.accountId] =
       (rewardByAccount[log.accountId] || 0) + rewardNum;
-    parsedRewardCountByAccount[log.accountId] =
-      (parsedRewardCountByAccount[log.accountId] || 0) + 1;
+    if (legacy) parsedRewardCountByAccount[log.accountId] = (parsedRewardCountByAccount[log.accountId] || 0) + 1;
   }
 
   return {
@@ -189,19 +189,20 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
         site: row.sites,
         credentialMode,
         capabilities,
+        modelCount: modelCountByAccount[row.accounts.id] || 0,
         todaySpend:
           Math.round((spendByAccount[row.accounts.id] || 0) * 1_000_000) /
           1_000_000,
         todayReward:
           Math.round(
-            estimateRewardWithTodayIncomeFallback({
+            (estimateRewardWithTodayIncomeFallback({
               day: localDay,
               successCount: successCountByAccount[row.accounts.id] || 0,
               parsedRewardCount:
                 parsedRewardCountByAccount[row.accounts.id] || 0,
               rewardSum: rewardByAccount[row.accounts.id] || 0,
               extraConfig: row.accounts.extraConfig,
-            }) * 1_000_000,
+            }) + (presetRewardByAccount[row.accounts.id] || 0)) * 1_000_000,
           ) / 1_000_000,
         runtimeHealth: buildRuntimeHealthForAccount({
           accountStatus: row.accounts.status,

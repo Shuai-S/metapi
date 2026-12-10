@@ -1,3 +1,4 @@
+import { errorMessage } from './shared/errors.js';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
@@ -6,6 +7,13 @@ import {
   config,
 } from './config.js';
 import { authMiddleware } from './middleware/auth.js';
+import { responseCompressionHook } from './middleware/responseCompression.js';
+import {
+  createAdminAuthHook,
+  isApiPath,
+  isProxyApiPath,
+  normalizeRequestPath,
+} from './middleware/apiPath.js';
 import { sitesRoutes } from './routes/api/sites.js';
 import { accountsRoutes } from './routes/api/accounts.js';
 import { checkinRoutes } from './routes/api/checkin.js';
@@ -146,7 +154,7 @@ try {
   const initialRows = await db.select().from(schema.settings).all();
   const initialMap = toSettingsMap(initialRows);
   const savedDbConfig = extractSavedRuntimeDatabaseConfig(initialMap);
-  const activeDbUrl = (config.dbUrl || '').trim();
+  const activeDbUrl = config.dbUrl.trim();
   const originalRuntimeConfig = {
     dialect: runtimeDbDialect,
     dbUrl: activeDbUrl,
@@ -157,7 +165,7 @@ try {
       await switchRuntimeDatabase(savedDbConfig.dialect, savedDbConfig.dbUrl, savedDbConfig.ssl);
       console.log(`Loaded runtime DB config from settings: ${savedDbConfig.dialect}`);
     } catch (error) {
-      const currentDbUrl = (config.dbUrl || '').trim();
+      const currentDbUrl = config.dbUrl.trim();
       const switchedAway = runtimeDbDialect !== originalRuntimeConfig.dialect
         || currentDbUrl !== originalRuntimeConfig.dbUrl
         || config.dbSsl !== originalRuntimeConfig.ssl;
@@ -168,7 +176,7 @@ try {
           originalRuntimeConfig.ssl,
         );
       }
-      console.warn(`Failed to switch runtime DB from settings: ${(error as Error)?.message || 'unknown error'}`);
+      console.warn(`Failed to switch runtime DB from settings: ${errorMessage(error, 'unknown error')}`);
     }
   }
 
@@ -196,21 +204,20 @@ try {
 
   console.log('Loaded runtime settings overrides');
 } catch (error) {
-  console.warn(`Failed to load runtime settings overrides: ${(error as Error)?.message || 'unknown error'}`);
+  console.warn(`Failed to load runtime settings overrides: ${errorMessage(error, 'unknown error')}`);
 }
 
 await ensureOauthProviderSitesExist();
 
 const app = Fastify(buildFastifyOptions(config));
 
+app.addHook('onSend', responseCompressionHook);
+
 await app.register(cors);
 
-// Auth middleware for /api routes
-app.addHook('onRequest', async (request, reply) => {
-  if (request.url.startsWith('/api/') && !isPublicApiRoute(request.url)) {
-    await authMiddleware(request, reply);
-  }
-});
+// Auth middleware for /api routes. The decision uses the matched route and the
+// router-equivalent normalized path, never the raw request-target prefix.
+app.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
 
 // Register API routes
 await app.register(registerDesktopRoutes);
@@ -247,17 +254,18 @@ if (existsSync(webDir)) {
     setHeaders: (res, filePath) => {
       const normalizedPath = normalize(filePath);
       if (normalizedPath.includes(`${sep}assets${sep}`)) {
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.header('Cache-Control', 'public, max-age=31536000, immutable');
         return;
       }
       if (normalizedPath.endsWith(`${sep}index.html`)) {
-        res.setHeader('Cache-Control', 'no-cache');
+        res.header('Cache-Control', 'no-cache');
       }
     },
   });
   // SPA fallback
   app.setNotFoundHandler(async (request, reply) => {
-    if (!request.url.startsWith('/api/') && !request.url.startsWith('/v1/')) {
+    const normalizedPath = normalizeRequestPath(request.url);
+    if (!isApiPath(normalizedPath) && !isProxyApiPath(normalizedPath)) {
       return reply.sendFile('index.html');
     }
     reply.code(404).send({ error: 'Not found' });
@@ -277,7 +285,7 @@ startAdminSnapshotWarmScheduler();
 try {
   await startOAuthLoopbackCallbackServers();
 } catch (error) {
-  console.warn(`Failed to start OAuth callback listeners: ${(error as Error)?.message || 'unknown error'}`);
+  console.warn(`Failed to start OAuth callback listeners: ${errorMessage(error, 'unknown error')}`);
 }
 setLegacyProxyLogRetentionFallbackEnabled(!config.logCleanupConfigured);
 startProxyFileRetentionService();

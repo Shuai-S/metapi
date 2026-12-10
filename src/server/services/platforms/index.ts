@@ -7,6 +7,8 @@ import { OneHubAdapter } from './oneHub.js';
 import { DoneHubAdapter } from './doneHub.js';
 import { Sub2ApiAdapter } from './sub2api.js';
 import { OpenAiAdapter } from './openai.js';
+import { OrcaRouterAdapter } from './orcarouter.js';
+import { CheaperInferenceAdapter } from './cheaperinference.js';
 import { CodexAdapter } from './codex.js';
 import { ClaudeAdapter } from './claude.js';
 import { GeminiAdapter } from './gemini.js';
@@ -25,6 +27,8 @@ const adapters: PlatformAdapter[] = [
   new GeminiCliAdapter(),
   new AntigravityAdapter(),
   new CliProxyApiAdapter(),
+  new OrcaRouterAdapter(),
+  new CheaperInferenceAdapter(),
   new AnyRouterAdapter(),
   new DoneHubAdapter(),
   new OneHubAdapter(),
@@ -51,27 +55,33 @@ const titleFirstPlatforms = new Set<string>([
   'sub2api',
 ]);
 
+type PlatformDetection = { adapter: PlatformAdapter; primaryUrl?: string };
+
 export async function detectPlatform(
   url: string,
   context?: PlatformDetectionContext,
-): Promise<PlatformAdapter | undefined> {
-  const urlHint = detectPlatformByUrlHint(url);
-  if (urlHint) {
-    return getAdapter(urlHint);
+): Promise<PlatformDetection | undefined> {
+  async function fromHint(platform: string): Promise<PlatformDetection | undefined> {
+    const adapter = getAdapter(platform);
+    if (!adapter) return undefined;
+    return { adapter, primaryUrl: await adapter.resolvePrimaryUrl?.(url) };
   }
+
+  const urlHint = detectPlatformByUrlHint(url);
+  if (urlHint) return fromHint(urlHint);
 
   const titleHint = await detectPlatformByTitle(url, context);
-  if (titleHint && titleFirstPlatforms.has(titleHint)) {
-    return getAdapter(titleHint);
-  }
+  if (titleHint && titleFirstPlatforms.has(titleHint)) return fromHint(titleHint);
 
   for (const adapter of adapters) {
-    if (await adapter.detect(url, context)) return adapter;
+    if (adapter.detectPrimaryUrl) {
+      const primaryUrl = await adapter.detectPrimaryUrl(url, context);
+      if (primaryUrl) return { adapter, primaryUrl };
+    } else if (await adapter.detect(url, context)) {
+      return { adapter };
+    }
+
   }
 
-  if (titleHint) {
-    return getAdapter(titleHint);
-  }
-
-  return undefined;
+  return titleHint ? fromHint(titleHint) : undefined;
 }

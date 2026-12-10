@@ -1,8 +1,8 @@
+import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const { fetchMock, withSiteProxyRequestInitMock } = vi.hoisted(() => ({
-  fetchMock: vi.fn(),
+const { withSiteProxyRequestInitMock } = vi.hoisted(() => ({
   withSiteProxyRequestInitMock: vi.fn(),
 }));
 
@@ -11,10 +11,6 @@ const ANYROUTER_CHALLENGE_HTML = readFileSync(
   'utf8',
 );
 const ANYROUTER_CHALLENGE_ACW = '699dbedad126579b6bc0ebb91eaae8d7af3548b5';
-
-vi.mock('undici', () => ({
-  fetch: (...args: unknown[]) => fetchMock(...args),
-}));
 
 vi.mock('./siteProxy.js', () => ({
   withSiteProxyRequestInit: (...args: unknown[]) => withSiteProxyRequestInitMock(...args),
@@ -79,4 +75,18 @@ describe('modelPricingService anyrouter pricing', () => {
     expect(fetchMock.mock.calls[1][1]?.headers?.Cookie || '').toContain('cdn_sec_tc=challenge-seed');
     expect(fetchMock.mock.calls[1][1]?.headers?.Cookie || '').toContain(`acw_sc__v2=${ANYROUTER_CHALLENGE_ACW}`);
   });
+  it('continues pricing lookup after a cookie candidate hits an ESA challenge', async () => {
+    fetchMock.mockImplementation(async (_url: string, init: { headers?: Record<string, string> }) => {
+      const headers = init?.headers || {};
+      if (headers.Cookie === 'token=session=fixture' && !headers.Authorization) {
+        return new Response(JSON.stringify({ data: [{ model_name: 'fixture-model', quota_type: 0, model_ratio: 1, completion_ratio: 1, enable_groups: ['default'] }], group_ratio: { default: 1 } }), { headers: { 'content-type': 'application/json' } });
+      }
+      return new Response('<html><meta name="aliyun_waf_aa" content="fixture"></html>', { status: 403, headers: { 'content-type': 'text/html' } });
+    });
+    const result = await fetchModelPricingCatalog({ site: { id: 99002, url: 'https://pricing-esa.example.test', platform: 'anyrouter' }, account: { id: 1, accessToken: 'session=fixture' }, modelName: 'fixture-model' });
+    expect(result).not.toBeNull();
+    expect(fetchMock.mock.calls.some(([, init]) => init?.headers?.Cookie === 'token=session=fixture')).toBe(true);
+    expect(fetchMock.mock.calls.every(([, init]) => !!init?.headers?.Cookie && !init?.headers?.Authorization)).toBe(true);
+  });
+
 });

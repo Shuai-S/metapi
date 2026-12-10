@@ -1,11 +1,62 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { zhToEnSupplemental } from './i18n.supplement.js';
+import { enumTranslationContexts, type EnumTranslationContext } from './domain/enumTranslations';
 
 export type Language = 'zh' | 'en';
 
 const LANGUAGE_STORAGE_KEY = 'app_language';
 
 const zhToEn: Record<string, string> = {
+  '设置已保存，部分运行应用失败；请重试应用或重启服务': 'Settings were saved, but some changes are pending. Retry applying them or restart the service.',
+  '配置已导入，部分运行设置待生效；请重试应用或重启服务': 'Configuration was imported, but some settings are pending. Retry applying them or restart the service.',
+  '通知测试：成功': 'Notification test: delivered',
+  "状态暂时无法确认": "Status is temporarily unavailable",
+  "读取仪表盘失败，请刷新后查看最新统计。": "Could not read the dashboard. Refresh to see the latest statistics.",
+  "尚无统计快照": "No statistics snapshot yet",
+  "正在等待仪表盘数据。": "Waiting for dashboard data.",
+  "统计快照已过期": "Statistics snapshot has expired",
+  "最近一分钟没有获得新快照，请刷新后查看。": "No fresh snapshot in the last minute. Refresh to see current statistics.",
+  "尚无调用记录": "No request records yet",
+  "过去 24 小时没有可用于判断的调用记录。": "No request records are available for the past 24 hours.",
+  "近期有失败记录": "Recent failures recorded",
+  "过去 24 小时出现过失败请求，可在使用日志中查看原因。": "Some requests failed in the past 24 hours. See usage logs for details.",
+  "统计已更新": "Statistics updated",
+  "过去 24 小时的调用记录未出现失败。": "No failures were recorded in the past 24 hours.",
+  "更新状态未知": "Update status unknown",
+  "暂时无法读取更新状态，请重新检查。": "Update status could not be read. Check again.",
+  "正在读取更新状态": "Reading update status",
+  "等待本地运行时返回状态。": "Waiting for the local runtime status.",
+  "更新任务失败": "Update task failed",
+  "请查看下方任务日志，确认失败原因。": "See the task logs below for the failure reason.",
+  "已回滚版本": "Version rolled back",
+  "请核对当前版本，并查看下方任务日志。": "Check the current version and task logs below.",
+  "正在等待重启": "Waiting for restart",
+  "更新中心正在等待运行时确认。": "The update center is waiting for runtime confirmation.",
+  "正在检查更新": "Checking for updates",
+  "正在读取可用版本信息。": "Reading available release information.",
+  "正在下载更新": "Downloading update",
+  "正在准备新版本": "Preparing new version",
+  "正在切换版本": "Switching versions",
+  "正在执行更新任务": "Running update task",
+  "进度与具体步骤见下方任务日志。": "See the task logs below for progress and details.",
+  "使用外部更新方式": "Use an external update method",
+  "当前运行方式不支持应用内升级。": "This runtime does not support in-app updates.",
+  "更新中心待命": "Update center ready",
+  "当前没有执行中的更新任务。": "No update task is currently running.",
+  "等待请求": "Ready for a request",
+  "准备好，等你的下一次请求。": "Ready for your next request.",
+  "正在处理请求": "Processing request",
+  "当前请求仍在执行，请稍候。": "The current request is still running.",
+  "本次请求已完成": "Request completed",
+  "已收到本次请求的完成结果。": "The completion result for this request was received.",
+  "已停止": "Stopped",
+  "你已停止本次生成，可以修改内容后再试。": "You stopped this generation. Edit your input and try again.",
+  "回复已结束，需留意": "Response ended without confirmation",
+  "已收到内容，但未收到上游的完成信号。": "Content was received, but the upstream did not confirm completion.",
+  "请求失败": "Request failed",
+  "任务状态暂时未知": "Task status temporarily unknown",
+  "暂时无法读取任务进度，正在重新连接。": "Task progress is unavailable. Reconnecting.",
+  "快照时间": "Snapshot time",
   '管理员': 'Admin',
   '登录令牌无效': 'Invalid admin token',
   '当前 IP 不在管理白名单中': 'Current IP is not in admin allowlist',
@@ -174,6 +225,18 @@ const zhToEn: Record<string, string> = {
   '其他': 'Other',
   '供应商': 'Providers',
   '排序方式': 'Sort By',
+  '使用次数': 'Request Count',
+  '隐藏已禁用': 'Hide Disabled',
+  '暂无启用的站点': 'No Enabled Sites',
+  '暂无启用的连接': 'No Enabled Connections',
+  '关闭“隐藏已禁用”可查看已禁用项。': 'Turn off "Hide Disabled" to view disabled items.',
+  '连接代理（可选）': 'Connection Proxy (Optional)',
+  '留空时使用站点或系统代理；填写后用于此连接的验证和后续请求。': 'Leave blank to use the site or system proxy. A custom proxy applies to verification and subsequent requests for this connection.',
+  '统计范围': 'Reporting Period',
+  '全部模型按调用次数排序，每页 10 项': 'All Models by Request Count, 10 per Page',
+  '模型用量分页': 'Model Usage Pagination',
+  '上一页': 'Previous Page',
+  '下一页': 'Next Page',
   '账号数': 'Accounts',
   '令牌数': 'Tokens',
   '延迟': 'Latency',
@@ -397,8 +460,7 @@ const HAS_HAN_RE = /[\u3400-\u9fff]/;
 const HAN_BLOCK_RE = /[\u3400-\u9fff]+/g;
 const LATIN_OR_DIGIT_RE = /[A-Za-z0-9]/;
 const TRANSLATABLE_ATTRS = ['placeholder', 'title', 'aria-label'] as const;
-const SKIP_PARENT_SELECTOR = 'script, style, code, pre, kbd, samp';
-const zhToEnPhrases = Object.entries(zhToEn).sort((a, b) => b[0].length - a[0].length);
+const SKIP_PARENT_SELECTOR = 'script, style, code, pre, kbd, samp, [translate="no"]';
 const textNodeOriginalMap = new WeakMap<Text, string>();
 const elementAttrOriginalMap = new WeakMap<Element, Map<string, string>>();
 
@@ -420,8 +482,13 @@ const CJK_PUNCT_TO_ASCII: Record<string, string> = {
   '、': ', ',
 };
 
+const HAS_CJK_PUNCT_RE = /[，。：；！？（）【】“”‘’、]/;
+function normalizeEnglishPunctuation(text: string): string {
+  return text.replace(/[，。：；！？（）【】“”‘’、]/g, (ch) => CJK_PUNCT_TO_ASCII[ch] ?? ch);
+}
+
 function enforceStrictEnglish(text: string): string {
-  const normalizedPunctuation = text.replace(/[，。：；！？（）【】“”‘’、]/g, (ch) => CJK_PUNCT_TO_ASCII[ch] ?? ch);
+  const normalizedPunctuation = normalizeEnglishPunctuation(text);
   const strippedHan = normalizedPunctuation.replace(HAN_BLOCK_RE, ' ');
   const compacted = strippedHan.replace(/\s+/g, ' ').trim();
   if (!compacted) return 'Untranslated';
@@ -432,42 +499,58 @@ function enforceStrictEnglish(text: string): string {
 function resolveStoredLanguage(): Language {
   const stored = localStorage.getItem(LANGUAGE_STORAGE_KEY);
   if (stored === 'zh' || stored === 'en') return stored;
-  return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  return 'en';
 }
 
 let runtimeLanguage: Language = 'zh';
 
-export function translateText(text: string, language: Language): string {
-  if (language === 'zh') return text;
-  if (!text) return text;
-  if (!HAS_HAN_RE.test(text)) return zhToEn[text] ?? text;
-  const exact = zhToEn[text];
-  if (exact) return exact;
+export function createTranslator(supplemental?: Record<string, string>) {
+  const messages = supplemental ? { ...supplemental, ...zhToEn } : zhToEn;
+  const phrases = Object.entries(messages).sort((a, b) => b[0].length - a[0].length);
 
-  let translated = text;
-  for (const [source, target] of zhToEnPhrases) {
-    if (!source || source === target) continue;
-    if (!translated.includes(source)) continue;
-    translated = translated.split(source).join(target);
-  }
-  if (HAS_HAN_RE.test(translated)) return enforceStrictEnglish(translated);
-  return translated;
+  return (text: string, language: Language = runtimeLanguage, context?: EnumTranslationContext): string => {
+    if (language === 'zh') return text;
+    if (!text) return text;
+    const contextual: Readonly<Record<string, string>> | undefined = context ? enumTranslationContexts[context] : undefined;
+    if (contextual && Object.hasOwn(contextual, text)) return contextual[text];
+    if (!HAS_HAN_RE.test(text)) return normalizeEnglishPunctuation(messages[text] ?? text);
+    const exact = messages[text];
+    if (exact) return normalizeEnglishPunctuation(exact);
+
+    let translated = text;
+    for (const [source, target] of phrases) {
+      if (!source || source === target) continue;
+      if (!translated.includes(source)) continue;
+      translated = translated.split(source).join(target);
+    }
+    if (HAS_HAN_RE.test(translated)) return enforceStrictEnglish(translated);
+    return normalizeEnglishPunctuation(translated);
+  };
 }
 
-export function tr(text: string): string {
-  return translateText(text, runtimeLanguage);
+export const translateText = createTranslator();
+
+export function formatMessage(source: string, values: Record<string, string | number>, translate: (text: string) => string = tr): string {
+  return translate(source).replace(/\{(\w+)\}/g, (placeholder, key: string) => String(values[key] ?? placeholder));
+}
+
+export function tr(text: string, context?: EnumTranslationContext): string {
+  return translateText(text, runtimeLanguage, context);
 }
 
 type I18nContextValue = {
   language: Language;
   setLanguage: (next: Language) => void;
   toggleLanguage: () => void;
-  t: (text: string) => string;
+  t: (text: string, context?: EnumTranslationContext) => string;
 };
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
-export function I18nProvider({ children }: { children: React.ReactNode }) {
+export function I18nProvider({
+  children,
+  translate = translateText,
+}: { children: React.ReactNode; translate?: typeof translateText }) {
   const [language, setLanguageState] = useState<Language>(() => {
     const resolved = resolveStoredLanguage();
     runtimeLanguage = resolved;
@@ -490,7 +573,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
       if (parent.isContentEditable) return false;
       const value = node.nodeValue || '';
       if (!value.trim()) return false;
-      if (!HAS_HAN_RE.test(value) && language !== 'zh') return false;
+      if (!HAS_HAN_RE.test(value) && !HAS_CJK_PUNCT_RE.test(value) && language !== 'zh') return false;
       return true;
     };
 
@@ -501,20 +584,21 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
       if (!stored) {
         textNodeOriginalMap.set(node, current);
       } else {
-        const expected = translateText(stored, language);
+        // 已翻译的 DOM 仍属于原中文源文案，语言切换不能把译文记成新源。
+        const expected = translate(stored, 'en');
         if (current !== expected && current !== stored) {
           textNodeOriginalMap.set(node, current);
         }
       }
       const source = textNodeOriginalMap.get(node) || current;
-      const next = translateText(source, language);
+      const next = translate(source, language);
       if (next !== current) {
         node.nodeValue = next;
       }
     };
 
     const processElementAttrs = (el: Element) => {
-      if (el.matches(SKIP_PARENT_SELECTOR)) return;
+      if (el.closest(SKIP_PARENT_SELECTOR)) return;
       let attrMap = elementAttrOriginalMap.get(el);
       if (!attrMap) {
         attrMap = new Map<string, string>();
@@ -528,14 +612,14 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
         if (!stored) {
           attrMap.set(attr, current);
         } else {
-          const expected = translateText(stored, language);
+          const expected = translate(stored, 'en');
           if (current !== expected && current !== stored) {
             attrMap.set(attr, current);
           }
         }
 
         const source = attrMap.get(attr) || current;
-        const next = translateText(source, language);
+        const next = translate(source, language);
         if (next !== current) {
           el.setAttribute(attr, next);
         }
@@ -592,7 +676,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     return () => {
       observer.disconnect();
     };
-  }, [language]);
+  }, [language, translate]);
 
   const setLanguage = useCallback((next: Language) => {
     runtimeLanguage = next;
@@ -605,7 +689,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     setLanguage(language === 'zh' ? 'en' : 'zh');
   }, [language, setLanguage]);
 
-  const t = useCallback((text: string) => translateText(text, language), [language]);
+  const t = useCallback((text: string, context?: EnumTranslationContext) => translate(text, language, context), [language, translate]);
 
   const value = useMemo<I18nContextValue>(() => ({
     language,

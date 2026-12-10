@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import TokenRoutes from './TokenRoutes.js';
+import ModernSelect from '../components/ModernSelect.js';
+import RouteCard from './token-routes/RouteCard.js';
 
 const { apiMock, getBrandMock } = vi.hoisted(() => ({
   apiMock: {
@@ -28,20 +31,6 @@ vi.mock('../components/BrandIcon.js', () => ({
   hashColor: () => 'linear-gradient(135deg,#4f46e5,#818cf8)',
   normalizeBrandIconKey: (icon: string) => icon,
 }));
-
-function collectText(node: ReactTestInstance): string {
-  return (node.children || []).map((child) => {
-    if (typeof child === 'string') return child;
-    return collectText(child);
-  }).join('');
-}
-
-async function flushMicrotasks() {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
-}
 
 describe('TokenRoutes cached snapshot load', () => {
   beforeEach(() => {
@@ -110,6 +99,25 @@ describe('TokenRoutes cached snapshot load', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('sorts by total requests in either direction with stable names for equal counts', async () => {
+    apiMock.getRoutesSummary.mockResolvedValue([
+      { id: 1, modelPattern: 'alpha', requestCount: 12 },
+      { id: 2, modelPattern: 'beta', requestCount: 99 },
+      { id: 3, modelPattern: 'gamma', requestCount: 12 },
+      { id: 4, modelPattern: 'legacy' },
+    ].map((row) => ({ ...row, displayName: row.modelPattern, enabled: true, channelCount: 1, enabledChannelCount: 1, siteNames: [], decisionSnapshot: null, decisionRefreshedAt: null })));
+    let root!: ReactTestRenderer;
+    try {
+      await act(async () => { root = create(<MemoryRouter><ToastProvider><TokenRoutes /></ToastProvider></MemoryRouter>); });
+      const sort = root.root.findAllByType(ModernSelect).find((node) => node.props.placeholder === '排序字段');
+      expect(sort?.props.options).toContainEqual({ value: 'requestCount', label: '使用次数' });
+      act(() => sort!.props.onChange('requestCount'));
+      expect(root.root.findAllByType(RouteCard).map((node) => node.props.route.id)).toEqual([2, 3, 1, 4]);
+      act(() => root.root.findByProps({ 'aria-label': '切换排序方向' }).props.onClick());
+      expect(root.root.findAllByType(RouteCard).map((node) => node.props.route.id)).toEqual([4, 1, 3, 2]);
+    } finally { act(() => root?.unmount()); }
   });
 
   it('shows cached probabilities immediately from getRoutes snapshot data', async () => {

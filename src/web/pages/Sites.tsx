@@ -1,3 +1,4 @@
+import { formInputStyle } from '../components/formStyles.js';
 /**
  * @Author: 橘子
  * @Project_description: Metapi 站点管理页
@@ -5,11 +6,16 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { api } from '../api.js';
+import CheckinDetectionPanel from './sites/CheckinDetectionPanel.js';
+import type { CheckinDetection } from '../../shared/checkinDetection.js';
+import { api, type SiteCheckinPreset } from '../api.js';
 import { getAuthToken } from '../authSession.js';
 import { getBrand } from '../components/BrandIcon.js';
 import CenteredModal from '../components/CenteredModal.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
+import EnabledOnlyToggle from '../components/EnabledOnlyToggle.js';
+import { useStoredBoolean } from '../components/useStoredBoolean.js';
+import { SITES_ENABLED_ONLY_STORAGE_KEY } from '../appLocalState.js';
 import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
 import { useToast } from '../components/Toast.js';
 import ModernSelect from '../components/ModernSelect.js';
@@ -22,7 +28,7 @@ import { formatDateTimeLocal } from './helpers/checkinLogTime.js';
 import { clearFocusParams, readFocusSiteId } from './helpers/navigationFocus.js';
 import { tr } from '../i18n.js';
 import { buildCustomReorderUpdates, sortItemsForDisplay, type SortMode } from './helpers/listSorting.js';
-import { shouldIgnoreRowSelectionClick } from './helpers/rowSelection.js';
+import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from './helpers/rowSelection.js';
 import { resolveInitialConnectionSegment } from './helpers/defaultConnectionSegment.js';
 import {
   buildSiteSaveAction,
@@ -59,12 +65,16 @@ type SiteRow = {
   url: string;
   externalCheckinUrl?: string | null;
   remark?: string | null;
+  checkinPreset?: string | null;
+  checkinDetection?: CheckinDetection | null;
   platform?: string;
   status?: string;
   proxyUrl?: string | null;
   useSystemProxy?: boolean;
   customHeaders?: string | null;
+  customHeadersOverrideRequestHeaders?: boolean | null;
   globalWeight?: number;
+  maxConcurrency?: number;
   isPinned?: boolean;
   sortOrder?: number;
   totalBalance?: number;
@@ -83,6 +93,11 @@ type SiteRow = {
     lastFailureReason?: string | null;
   }>;
 };
+
+function removeFormRow<T>(rows: T[], index: number, emptyRow: () => T): T[] {
+  const remaining = rows.filter((_, itemIndex) => itemIndex !== index);
+  return remaining.length > 0 ? remaining : [emptyRow()];
+}
 
 function hasConfiguredCustomHeaders(customHeaders?: string | null): boolean {
   return typeof customHeaders === 'string' && customHeaders.trim().length > 0;
@@ -106,7 +121,7 @@ function formatUsd(value?: number | null): string {
 }
 
 function resolveSiteCreatedSessionLabel(platform?: string | null): string {
-  const normalized = String(platform || '').trim().toLowerCase();
+  const normalized = (platform || '').trim().toLowerCase();
   if (normalized === 'codex') return '添加 OAuth 连接';
   return '添加账号（用户名密码登录）';
 }
@@ -231,6 +246,8 @@ const platformColors: Record<string, string> = {
   'one-hub': 'badge-muted',
   'done-hub': 'badge-muted',
   sub2api: 'badge-muted',
+  orcarouter: 'badge-warning',
+  cheaperinference: 'badge-warning',
   openai: 'badge-success',
   codex: 'badge-success',
   claude: 'badge-warning',
@@ -247,6 +264,8 @@ const SITE_PLATFORM_OPTIONS = [
   { value: 'one-hub', label: 'one-hub', description: '聚合面板，偏向多账号统一管理' },
   { value: 'done-hub', label: 'done-hub', description: '聚合面板，适合统一转发与管理' },
   { value: 'sub2api', label: 'sub2api', description: '订阅式中转面板，可同步套餐与余额信息' },
+  { value: 'orcarouter', label: 'orcarouter', description: 'OrcaRouter 官方 OpenAI 兼容网关，sk-orca- API Key 直连' },
+  { value: 'cheaperinference', label: 'cheaperinference', description: 'Cheaper Inference 官方 OpenAI 兼容网关，ci_live_ API Key 直连' },
   { value: 'openai', label: 'openai', description: '通用 OpenAI 兼容接口，手填 Base URL 即可' },
   { value: 'codex', label: 'codex', description: 'Codex OAuth / Session 优先入口' },
   { value: 'claude', label: 'claude', description: '通用 Claude / Anthropic 兼容接口' },
@@ -254,12 +273,35 @@ const SITE_PLATFORM_OPTIONS = [
   { value: 'cliproxyapi', label: 'cliproxyapi', description: 'CPA接入口' },
 ];
 
+const CHECKIN_AUTOMATION_MODE_LABELS = new Map([
+  ['automatic', '自动签到'],
+  ['recognize_only', '仅识别'],
+  ['conditional', '条件自动签到'],
+]);
+
+const CHECKIN_REWARD_KIND_LABELS = new Map([
+  ['balance', '余额'],
+  ['points', '积分'],
+  ['welfare', '福利金'],
+  ['expiring', '限时额度'],
+]);
+
+/** Return whether the site is configured to use a concrete check-in preset. */
+function isNamedCheckinPreset(preset: string | null | undefined): boolean {
+  return !!preset && preset !== 'auto' && preset !== 'none';
+}
+
+type SiteCheckinCatalogue =
+  | { status: 'loading' | 'error' }
+  | { status: 'ready'; presets: SiteCheckinPreset[] };
+
 export default function Sites() {
   const location = useLocation();
   const navigate = useNavigate();
   const [sites, setSites] = useState<SiteRow[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>('custom');
+  const [enabledOnly, setEnabledOnly] = useStoredBoolean(SITES_ENABLED_ONLY_STORAGE_KEY);
   const [highlightSiteId, setHighlightSiteId] = useState<number | null>(null);
   const [editor, setEditor] = useState<SiteEditorState | null>(null);
   const apiEndpointDraftIdRef = useRef(0);
@@ -283,6 +325,7 @@ export default function Sites() {
   };
   const createEmptySiteForm = (): SiteForm => hydrateSiteForm(emptySiteForm());
   const [form, setForm] = useState<SiteForm>(() => createEmptySiteForm());
+  const [checkinCatalogue, setCheckinCatalogue] = useState<SiteCheckinCatalogue>({ status: 'loading' });
   const [detecting, setDetecting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState<number | null>(null);
@@ -335,8 +378,10 @@ export default function Sites() {
     [selectedInitializationPresetId],
   );
   const primarySiteUrlAnalysis = useMemo(() => analyzePrimarySiteUrl(form.url), [form.url]);
+  const hasVersionPath = /^\/v1(?:beta)?$/.test(primarySiteUrlAnalysis.matchedPath);
   const latestPrimarySiteUrlRef = useRef(form.url);
   const latestPlatformRef = useRef(form.platform);
+  const latestCheckinPresetRef = useRef(form.checkinPreset);
   const latestInitializationPresetIdRef = useRef(selectedInitializationPresetId);
 
   useEffect(() => {
@@ -346,6 +391,10 @@ export default function Sites() {
   useEffect(() => {
     latestPlatformRef.current = form.platform;
   }, [form.platform]);
+
+  useEffect(() => {
+    latestCheckinPresetRef.current = form.checkinPreset;
+  }, [form.checkinPreset]);
 
   useEffect(() => {
     latestInitializationPresetIdRef.current = selectedInitializationPresetId;
@@ -393,16 +442,18 @@ export default function Sites() {
   const activeEditor = editor || lastEditorRef.current;
   const isEditing = activeEditor?.mode === 'edit';
   const isAdding = editor?.mode === 'add';
-  const formInputStyle = {
-    width: '100%',
-    padding: '10px 14px',
-    border: '1px solid var(--color-border)',
-    borderRadius: 'var(--radius-sm)',
-    fontSize: 13,
-    outline: 'none',
-    background: 'var(--color-bg)',
-    color: 'var(--color-text-primary)',
-  } as const;
+  const editedSite = editor?.mode === 'edit' ? sites.find((site) => site.id === editor.editingSiteId) : undefined;
+  const sitePlatform = form.platform.trim().toLowerCase();
+  const checkinPresets = checkinCatalogue.status === 'ready'
+    ? checkinCatalogue.presets.filter((preset) => preset.platform === sitePlatform)
+    : [];
+  const hasNamedCheckinPreset = isNamedCheckinPreset(form.checkinPreset);
+  const samePlatform = sitePlatform === editedSite?.platform?.trim().toLowerCase();
+  const siteIdentityUnchanged = samePlatform && form.url.trim() === editedSite.url;
+  const supportsCheckinPresets = sitePlatform === 'sub2api' || checkinPresets.length > 0 || (samePlatform && hasNamedCheckinPreset);
+  const clearsCheckinPreset = !samePlatform && !supportsCheckinPresets
+    && (hasNamedCheckinPreset || isNamedCheckinPreset(editedSite?.checkinPreset));
+
 
   const load = async () => {
     try {
@@ -420,10 +471,31 @@ export default function Sites() {
     load();
   }, []);
 
+  useEffect(() => {
+    if (!editor) return;
+    const controller = new AbortController();
+    const loadCheckinPresets = async () => {
+      setCheckinCatalogue({ status: 'loading' });
+      try {
+        const presets = await api.getSiteCheckinPresets(controller.signal);
+        if (!controller.signal.aborted) {
+          setCheckinCatalogue(Array.isArray(presets) ? { status: 'ready', presets } : { status: 'error' });
+        }
+      } catch {
+        if (!controller.signal.aborted) setCheckinCatalogue({ status: 'error' });
+      }
+    };
+    void loadCheckinPresets();
+    return () => controller.abort();
+  }, [editor]);
+
   const sortedSites = useMemo(
-    () => sortItemsForDisplay(sites, sortMode, (site) => site.totalBalance || 0),
-    [sites, sortMode],
+    () => sortItemsForDisplay(sites.filter((site) => !enabledOnly || site.status !== 'disabled'), sortMode, (site) => site.totalBalance || 0),
+    [sites, sortMode, enabledOnly],
   );
+  useEffect(() => {
+    setSelectedSiteIds((current) => current.filter((id) => sortedSites.some((site) => site.id === id)));
+  }, [sortedSites]);
   const allVisibleSitesSelected = sortedSites.length > 0 && sortedSites.every((site) => selectedSiteIds.includes(site.id));
 
   const platformOptions = useMemo(() => {
@@ -708,7 +780,9 @@ export default function Sites() {
               }),
             ]).catch(() => {}).finally(() => setProbeCompleted(true));
           }
-        } catch { /* ignore parse errors */ }
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) console.error('处理站点探测事件失败', error);
+        }
       };
 
       while (true) {
@@ -747,6 +821,11 @@ export default function Sites() {
       toast.error('全局权重必须是大于 0 的数字');
       return;
     }
+    const parsedMaxConcurrency = Number(form.maxConcurrency);
+    if (!Number.isSafeInteger(parsedMaxConcurrency) || parsedMaxConcurrency < 0 || parsedMaxConcurrency > 100_000) {
+      toast.error('站点最大并发必须是 0 到 100000 的整数，0 表示不限制');
+      return;
+    }
     const serializedCustomHeaders = serializeSiteCustomHeaders(form.customHeaders);
     if (!serializedCustomHeaders.valid) {
       toast.error(serializedCustomHeaders.error || '自定义请求头格式不正确');
@@ -758,18 +837,32 @@ export default function Sites() {
       return;
     }
 
+    // Leave unchanged settings on the server, even if the catalogue is unavailable.
+    let checkinPreset: string | undefined;
+    if (form.checkinPreset === 'none' && form.checkinPreset !== editedSite?.checkinPreset) {
+      checkinPreset = 'none';
+    } else if (clearsCheckinPreset) {
+      checkinPreset = 'auto';
+    } else if (supportsCheckinPresets && (editor.mode === 'add' || form.checkinPreset !== (editedSite?.checkinPreset ?? 'auto'))) {
+      checkinPreset = form.checkinPreset;
+    }
+
     const payload = {
       name: form.name.trim(),
-      url: primarySiteUrlAnalysis.persistedUrl || form.url.trim(),
+      // The server resolves API suffixes against the platform's deployment base.
+      url: form.url.trim(),
       externalCheckinUrl: form.externalCheckinUrl.trim(),
       remark: form.remark.trim() || null,
       platform: form.platform.trim(),
+      ...(checkinPreset !== undefined ? { checkinPreset } : {}),
       initializationPresetId: selectedInitializationPresetId,
       proxyUrl: form.proxyUrl.trim(),
       useSystemProxy: !!form.useSystemProxy,
       apiEndpoints: serializedApiEndpoints.apiEndpoints,
       customHeaders: serializedCustomHeaders.customHeaders,
+      customHeadersOverrideRequestHeaders: !!form.customHeadersOverrideRequestHeaders,
       globalWeight: Number(parsedGlobalWeight.toFixed(3)),
+      maxConcurrency: parsedMaxConcurrency,
       postRefreshProbeEnabled: probeEnabled,
       postRefreshProbeModel: probeModel.trim(),
       postRefreshProbeScope: probeScope,
@@ -785,12 +878,11 @@ export default function Sites() {
       const action = buildSiteSaveAction(editor, payload);
       if (action.kind === 'add') {
         const created = await api.addSite(action.payload);
+        if (created?.error || !Number.isSafeInteger(created?.id) || created.id <= 0) {
+          throw new Error(typeof created?.error === 'string' ? created.error : '创建站点失败，服务端未返回有效站点');
+        }
         toast.success(`站点 "${payload.name}" 已添加`);
-        if (
-          primarySiteUrlAnalysis.action === 'auto_strip_known_api_suffix'
-          && typeof created?.url === 'string'
-          && created.url.trim()
-        ) {
+        if (typeof created?.url === 'string' && created.url.trim() && created.url !== payload.url) {
           toast.info(`已自动规范化主站点 URL 为 ${created.url.trim()}`);
         }
         const createdSiteId = Number(created?.id) || 0;
@@ -810,13 +902,10 @@ export default function Sites() {
           });
         }
       } else {
-        const updated = await api.updateSite(action.id, action.payload);
+        const { url, ...updates } = action.payload;
+        const updated = await api.updateSite(action.id, siteIdentityUnchanged ? updates : { ...updates, url });
         toast.success(`站点 "${payload.name}" 已更新`);
-        if (
-          primarySiteUrlAnalysis.action === 'auto_strip_known_api_suffix'
-          && typeof updated?.url === 'string'
-          && updated.url.trim()
-        ) {
+        if (!siteIdentityUnchanged && typeof updated?.url === 'string' && updated.url.trim() && updated.url !== payload.url) {
           toast.info(`已自动规范化主站点 URL 为 ${updated.url.trim()}`);
         }
       }
@@ -848,13 +937,10 @@ export default function Sites() {
   };
 
   const removeCustomHeaderRow = (index: number) => {
-    setForm((prev) => {
-      const nextHeaders = prev.customHeaders.filter((_, itemIndex) => itemIndex !== index);
-      return {
-        ...prev,
-        customHeaders: nextHeaders.length > 0 ? nextHeaders : [emptySiteCustomHeader()],
-      };
-    });
+    setForm((prev) => ({
+      ...prev,
+      customHeaders: removeFormRow(prev.customHeaders, index, emptySiteCustomHeader),
+    }));
   };
 
   const updateApiEndpointRow = (index: number, patch: Partial<SiteApiEndpointField>) => {
@@ -876,13 +962,10 @@ export default function Sites() {
   };
 
   const removeApiEndpointRow = (index: number) => {
-    setForm((prev) => {
-      const nextEndpoints = prev.apiEndpoints.filter((_, itemIndex) => itemIndex !== index);
-      return {
-        ...prev,
-        apiEndpoints: nextEndpoints.length > 0 ? nextEndpoints : [createEmptyApiEndpointRow()],
-      };
-    });
+    setForm((prev) => ({
+      ...prev,
+      apiEndpoints: removeFormRow(prev.apiEndpoints, index, createEmptyApiEndpointRow),
+    }));
   };
 
   const moveApiEndpointRow = (index: number, direction: 'up' | 'down') => {
@@ -949,37 +1032,37 @@ export default function Sites() {
   const handleDetect = async () => {
     const requestedUrl = form.url.trim();
     const requestedPlatform = form.platform.trim();
+    const requestedCheckinPreset = form.checkinPreset;
     const requestedInitializationPresetId = selectedInitializationPresetId;
     const requestedProxyUrl = form.proxyUrl.trim();
     const requestedUseSystemProxy = !!form.useSystemProxy;
+    const isCurrentDetection = () => latestPrimarySiteUrlRef.current.trim() === requestedUrl
+      && latestPlatformRef.current.trim() === requestedPlatform
+      && latestInitializationPresetIdRef.current === requestedInitializationPresetId;
     if (!requestedUrl) {
       toast.error('请先输入 URL');
       return;
     }
-    const requestedPrimarySiteUrl = analyzePrimarySiteUrl(requestedUrl);
+    const requestedPrimarySiteUrl = analyzePrimarySiteUrl(requestedUrl, {
+      preservePath: isNamedCheckinPreset(requestedCheckinPreset),
+    });
     setDetecting(true);
     try {
       const result = await api.detectSite(requestedUrl, {
         proxyUrl: requestedProxyUrl || null,
         useSystemProxy: requestedUseSystemProxy,
       });
-      if (
-        latestPrimarySiteUrlRef.current.trim() !== requestedUrl
-        || latestPlatformRef.current.trim() !== requestedPlatform
-        || latestInitializationPresetIdRef.current !== requestedInitializationPresetId
-      ) {
-        return;
-      }
+      if (!isCurrentDetection()) return;
       if (result?.platform) {
         const detectedPreset = getSiteInitializationPreset(result?.initializationPresetId);
+        const normalizeDetectedUrl = latestCheckinPresetRef.current === requestedCheckinPreset
+          && !isNamedCheckinPreset(requestedCheckinPreset)
+          && (requestedPrimarySiteUrl.action === 'auto_strip_known_api_suffix' || result.supportsCheckinPresets === true)
+          && typeof result.url === 'string' && result.url.trim() && result.url.trim() !== requestedUrl;
         setForm((prev) => ({
           ...prev,
           platform: result.platform,
-          url: requestedPrimarySiteUrl.action === 'auto_strip_known_api_suffix'
-            && typeof result?.url === 'string'
-            && result.url.trim()
-            ? result.url.trim()
-            : prev.url,
+          url: normalizeDetectedUrl && prev.checkinPreset === requestedCheckinPreset ? result.url.trim() : prev.url,
         }));
         setSelectedInitializationPresetId((current) => {
           if (detectedPreset) return detectedPreset.id;
@@ -987,11 +1070,7 @@ export default function Sites() {
           if (activePreset && activePreset.platform !== result.platform) return null;
           return current;
         });
-        if (
-          requestedPrimarySiteUrl.action === 'auto_strip_known_api_suffix'
-          && typeof result?.url === 'string'
-          && result.url.trim()
-        ) {
+        if (normalizeDetectedUrl) {
           toast.info(`已自动规范化主站点 URL 为 ${result.url.trim()}`);
         }
         toast.success(
@@ -1003,6 +1082,7 @@ export default function Sites() {
         toast.error(result?.error || '无法识别平台类型');
       }
     } catch (e: any) {
+      if (!isCurrentDetection()) return;
       toast.error(e.message || '自动检测失败');
     } finally {
       setDetecting(false);
@@ -1054,7 +1134,7 @@ export default function Sites() {
   };
 
   const handleMoveCustomOrder = async (site: SiteRow, direction: 'up' | 'down') => {
-    const updates = buildCustomReorderUpdates(sites, site.id, direction);
+    const updates = buildCustomReorderUpdates(sites, site.id, direction, sortedSites.map((item) => item.id));
     if (updates.length === 0) return;
 
     setOrderingSiteId(site.id);
@@ -1076,12 +1156,9 @@ export default function Sites() {
     ));
   };
 
-  const toggleSelectAllVisible = (checked: boolean) => {
-    if (!checked) {
-      setSelectedSiteIds((current) => current.filter((id) => !sortedSites.some((site) => site.id === id)));
-      return;
-    }
-    setSelectedSiteIds((current) => Array.from(new Set([...current, ...sortedSites.map((site) => site.id)])));
+  const selectVisibleSites = (checked: boolean) => {
+    const visibleIds = sortedSites.map((site) => site.id);
+    setSelectedSiteIds((current) => toggleSelectAllVisible(current, visibleIds, checked));
   };
 
   const toggleSiteDetails = (siteId: number) => {
@@ -1154,6 +1231,7 @@ export default function Sites() {
       <div className="page-header">
         <h2 className="page-title">{tr('站点管理')}</h2>
         <div className="page-actions sites-page-actions">
+          {!isMobile && <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />}
           {isMobile ? (
             <>
               <button
@@ -1167,7 +1245,7 @@ export default function Sites() {
               <button
                 type="button"
                 data-testid="sites-mobile-select-all"
-                onClick={() => toggleSelectAllVisible(!allVisibleSitesSelected)}
+                onClick={() => selectVisibleSites(!allVisibleSitesSelected)}
                 className="btn btn-ghost"
                 style={{ border: '1px solid var(--color-border)' }}
               >
@@ -1202,6 +1280,7 @@ export default function Sites() {
         mobileTitle="站点排序与操作"
         mobileContent={(
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>排序方式</div>
               <ModernSelect
@@ -1218,7 +1297,7 @@ export default function Sites() {
             <button
               type="button"
               onClick={() => {
-                toggleSelectAllVisible(!allVisibleSitesSelected);
+                selectVisibleSites(!allVisibleSitesSelected);
                 setShowMobileTools(false);
               }}
               className="btn btn-ghost"
@@ -1275,7 +1354,7 @@ export default function Sites() {
         onConfirm={confirmDelete}
         title="确认删除站点"
         confirmText="确认删除"
-        loading={batchActionLoading || (deleteConfirm?.mode === 'single' && deleting === deleteConfirm?.siteId)}
+        loading={batchActionLoading || (deleteConfirm?.mode === 'single' && deleting === deleteConfirm.siteId)}
         description={deleteConfirm?.mode === 'single'
           ? <>确定要删除站点 <strong>{deleteConfirm.siteName || `#${deleteConfirm.siteId}`}</strong> 吗？</>
           : <>确定要删除选中的 <strong>{deleteConfirm?.count || 0}</strong> 个站点吗？</>}
@@ -1409,6 +1488,54 @@ export default function Sites() {
               style={{ ...formInputStyle, minHeight: 72, resize: 'vertical', gridColumn: isMobile ? undefined : '1 / -1' }}
             />
           </ResponsiveFormGrid>
+          {supportsCheckinPresets ? (
+            <div style={{ display: 'grid', gap: 6 }}>
+              <label htmlFor="site-checkin-preset" style={{ fontSize: 13, fontWeight: 600 }}>
+                签到预设
+              </label>
+              <ModernSelect
+                id="site-checkin-preset"
+                aria-label="签到预设"
+                aria-describedby="site-checkin-preset-help"
+                value={form.checkinPreset}
+                onChange={(checkinPreset) => setForm((prev) => ({ ...prev, checkinPreset }))}
+                options={[
+                  { value: 'auto', label: '自动检测' },
+                  { value: 'none', label: '不签到' },
+                  ...checkinPresets.map(({ id, label, automationMode, rewardKind }) => ({
+                    value: id,
+                    label,
+                    description: `${CHECKIN_AUTOMATION_MODE_LABELS.get(automationMode) ?? '未知模式'} · ${CHECKIN_REWARD_KIND_LABELS.get(rewardKind) ?? rewardKind}`,
+                  })),
+                  ...(hasNamedCheckinPreset && !checkinPresets.some(({ id }) => id === form.checkinPreset)
+                    ? [{ value: form.checkinPreset, label: `${form.checkinPreset}（当前值）`, disabled: true }] : []),
+                ]}
+              />
+              <div id="site-checkin-preset-help" style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
+                自动检测仅查询已验证的签到状态接口；手动选择的预设优先于检测结果。
+                {checkinCatalogue.status !== 'ready' && (
+                  <div role="status">
+                    {checkinCatalogue.status === 'loading' ? '正在加载签到预设…' : '签到预设加载失败。重新打开表单可重试。'}
+                  </div>
+                )}
+              </div>
+              {editedSite && (
+                <CheckinDetectionPanel
+                  key={`${editedSite.id}:${editedSite.url}:${editedSite.platform}`}
+                  siteId={editedSite.id}
+                  detection={editedSite.checkinDetection}
+                  presets={checkinPresets}
+                  disabled={!siteIdentityUnchanged || editedSite.status === 'disabled'}
+                  onDetected={(checkinDetection) => setSites((rows) => rows.map((row) => row.id === editedSite.id && row.url === editedSite.url && row.platform === editedSite.platform && row.status === editedSite.status
+                    ? { ...row, checkinDetection } : row))}
+                />
+              )}
+            </div>
+          ) : clearsCheckinPreset ? (
+            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
+              保存为其他平台后，将清除所选的签到预设。
+            </div>
+          ) : null}
           {activeInitializationPreset && (
             <div className="alert alert-info animate-scale-in">
               <div className="alert-title">已应用官方预设 · {activeInitializationPreset.label}</div>
@@ -1424,11 +1551,15 @@ export default function Sites() {
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
             请填写准确的主站点 URL。这里填写主站点/面板/登录地址，用于登录、签到、面板接口和系统访问令牌管理；不要把 OpenAI/Gemini 请求路径直接填到主站点 URL；如果 API 请求地址和主站点不同，请在下面的 API 请求地址池里填写。
           </div>
-          {primarySiteUrlAnalysis.action === 'auto_strip_known_api_suffix' && primarySiteUrlAnalysis.persistedUrl ? (
+          {!siteIdentityUnchanged && !(hasVersionPath && supportsCheckinPresets && hasNamedCheckinPreset)
+            && primarySiteUrlAnalysis.action === 'auto_strip_known_api_suffix' ? (
             <div className="alert alert-info animate-scale-in">
               <div className="alert-title">检测到常见 API 路径后缀</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7 }}>
-                保存或自动检测时会将主站点 URL 规范化为 {primarySiteUrlAnalysis.persistedUrl}。
+                {supportsCheckinPresets && hasVersionPath ? (
+                  <> 保存时会移除未验证的 API 版本后缀。如果这是实际的部署路径，平台检测或选择具体的签到预设可保留此前缀。</>
+                ) : '保存时会移除 API 路径后缀。'}
+                请将 API 请求地址填到下方的 API 请求地址池。
               </div>
             </div>
           ) : null}
@@ -1436,7 +1567,7 @@ export default function Sites() {
             <div className="alert alert-warning animate-scale-in">
               <div className="alert-title">请确认主站点 URL</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7 }}>
-                当前 URL 含 /api 路径，将原样保留。请确认这就是准确的主站点 URL；如果这是 API 请求地址，请填到下方的 API 请求地址池。
+                当前 URL 含 /api 路径。请确认这就是准确的主站点 URL；如果这是 API 请求地址，请填到下方的 API 请求地址池。
               </div>
             </div>
           ) : null}
@@ -1444,7 +1575,7 @@ export default function Sites() {
             <div className="alert alert-warning animate-scale-in">
               <div className="alert-title">请确认主站点 URL</div>
               <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.7 }}>
-                当前 URL 含额外路径，将原样保留。请确认这就是准确的主站点 URL；如果这是 API 请求地址，请填到下方的 API 请求地址池。
+                当前 URL 含额外路径。请确认这就是准确的主站点 URL；如果这是 API 请求地址，请填到下方的 API 请求地址池。
               </div>
             </div>
           ) : null}
@@ -1456,7 +1587,7 @@ export default function Sites() {
               padding: 12,
               border: '1px solid var(--color-border)',
               borderRadius: 'var(--radius-sm)',
-              background: 'color-mix(in srgb, var(--color-surface) 82%, transparent)',
+              background: 'color-mix(in srgb, var(--color-bg-card) 82%, transparent)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1515,7 +1646,7 @@ export default function Sites() {
                       type="button"
                       onClick={() => moveApiEndpointRow(index, 'up')}
                       disabled={index === 0}
-                      className="btn btn-link btn-link-muted"
+                      className="btn btn-link"
                     >
                       上移
                     </button>
@@ -1523,7 +1654,7 @@ export default function Sites() {
                       type="button"
                       onClick={() => moveApiEndpointRow(index, 'down')}
                       disabled={index >= form.apiEndpoints.length - 1}
-                      className="btn btn-link btn-link-muted"
+                      className="btn btn-link"
                     >
                       下移
                     </button>
@@ -1547,7 +1678,7 @@ export default function Sites() {
               padding: 12,
               border: '1px solid var(--color-border)',
               borderRadius: 'var(--radius-sm)',
-              background: 'color-mix(in srgb, var(--color-surface) 82%, transparent)',
+              background: 'color-mix(in srgb, var(--color-bg-card) 82%, transparent)',
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1595,8 +1726,37 @@ export default function Sites() {
                 </button>
               </div>
             ))}
+            <label style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 10,
+              padding: '10px 12px',
+              border: '1px solid var(--color-border)',
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--color-bg)',
+              color: 'var(--color-text-primary)',
+              fontSize: 13,
+            }}>
+              <input
+                type="checkbox"
+                checked={form.customHeadersOverrideRequestHeaders}
+                onChange={(e) => setForm((prev) => ({
+                  ...prev,
+                  customHeadersOverrideRequestHeaders: e.target.checked,
+                }))}
+                style={{ marginTop: 2 }}
+              />
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span>允许站点自定义请求头覆盖同名出站请求头</span>
+                <span style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.5 }}>
+                  {form.customHeadersOverrideRequestHeaders
+                    ? '站点自定义请求头将覆盖同名出站请求头，适合强制覆盖 User-Agent、Version 等客户端特征。'
+                    : '关闭时请求本身显式传入的请求头优先级更高。'}
+                </span>
+              </span>
+            </label>
             <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
-              按 key/value 逐条填写。整行留空会自动忽略；同名请求头不允许重复；请求本身显式传入的请求头优先级更高。
+              按 key/value 逐条填写。整行留空会自动忽略；同名请求头不允许重复。
             </div>
             {isEditing && (
               <div style={{ marginTop: 16, padding: '14px', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', background: 'var(--color-bg)' }}>
@@ -1619,7 +1779,7 @@ export default function Sites() {
                           onChange={(e) => setDisabledModelSearch(e.target.value)}
                           style={{
                             width: '100%', padding: '6px 10px', border: '1px solid var(--color-border)',
-                            borderRadius: 'var(--radius-sm)', fontSize: 12, outline: 'none',
+                            borderRadius: 'var(--radius-sm)', fontSize: 12,
                             background: 'var(--color-bg)', color: 'var(--color-text-primary)', marginBottom: 8,
                           }}
                         />
@@ -1709,7 +1869,7 @@ export default function Sites() {
                         }}
                         style={{
                           flex: 1, padding: '8px 12px', border: '1px solid var(--color-border)',
-                          borderRadius: 'var(--radius-sm)', fontSize: 12, outline: 'none',
+                          borderRadius: 'var(--radius-sm)', fontSize: 12,
                           background: 'var(--color-bg)', color: 'var(--color-text-primary)',
                         }}
                       />
@@ -1791,7 +1951,7 @@ export default function Sites() {
                   disabled={!probeEnabled}
                   style={{
                     width: '100%', padding: '6px 10px', border: '1px solid var(--color-border)',
-                    borderRadius: 'var(--radius-sm)', fontSize: 12, outline: 'none',
+                    borderRadius: 'var(--radius-sm)', fontSize: 12,
                     background: 'var(--color-bg)', color: 'var(--color-text-primary)',
                     marginBottom: 10, opacity: probeEnabled ? 1 : 0.5,
                     fontFamily: 'var(--font-mono)',
@@ -1809,7 +1969,7 @@ export default function Sites() {
                   onChange={(e) => setProbeLatencyThreshold(e.target.value)}
                   style={{
                     width: 90, padding: '5px 8px', border: '1px solid var(--color-border)',
-                    borderRadius: 'var(--radius-sm)', fontSize: 12, outline: 'none',
+                    borderRadius: 'var(--radius-sm)', fontSize: 12,
                     background: 'var(--color-bg)', color: 'var(--color-text-primary)',
                   }}
                 />
@@ -1946,12 +2106,27 @@ export default function Sites() {
                 越大越容易被路由选中。建议 0.5-3，默认 1。
               </div>
             </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <input
+                type="number"
+                min={0}
+                max={100000}
+                step={1}
+                placeholder="站点最大并发（0-100000，0 表示不限制）"
+                value={form.maxConcurrency}
+                onChange={(e) => setForm((prev) => ({ ...prev, maxConcurrency: e.target.value }))}
+                style={formInputStyle}
+              />
+              <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
+                同一站点的请求会共享该上限，超过后按并发等待时间排队。
+              </div>
+            </div>
           </ResponsiveFormGrid>
         </CenteredModal>
       )}
 
       <div className="card" style={{ overflowX: 'auto' }}>
-        {sites.length > 0 ? (
+        {sortedSites.length > 0 ? (
           isMobile ? (
             <div className="mobile-card-list">
               {sortedSites.map((site) => {
@@ -2047,6 +2222,10 @@ export default function Sites() {
                       )}
                     />
                     <MobileField label="权重" value={(site.globalWeight || 1).toFixed(2)} />
+                    <MobileField
+                      label="最大并发"
+                      value={site.maxConcurrency && site.maxConcurrency > 0 ? String(site.maxConcurrency) : '不限制'}
+                    />
                     {isExpanded ? (
                       <div className="mobile-card-extra">
                         <MobileField
@@ -2147,14 +2326,14 @@ export default function Sites() {
                               <button
                                 onClick={() => handleMoveCustomOrder(site, 'up')}
                                 disabled={orderingSiteId === site.id}
-                                className="btn btn-link btn-link-muted"
+                                className="btn btn-link"
                               >
                                 ↑ 上移
                               </button>
                               <button
                                 onClick={() => handleMoveCustomOrder(site, 'down')}
                                 disabled={orderingSiteId === site.id}
-                                className="btn btn-link btn-link-muted"
+                                className="btn btn-link"
                               >
                                 ↓ 下移
                               </button>
@@ -2183,7 +2362,7 @@ export default function Sites() {
                     <input
                       type="checkbox"
                       checked={allVisibleSitesSelected}
-                      onChange={(e) => toggleSelectAllVisible(e.target.checked)}
+                      onChange={(e) => selectVisibleSites(e.target.checked)}
                     />
                   </th>
                   <th>名称</th>
@@ -2193,6 +2372,7 @@ export default function Sites() {
                   <th>状态</th>
                   <th>系统代理</th>
                   <th>权重</th>
+                  <th>最大并发</th>
                   <th>平台</th>
                   <th>创建时间</th>
                   <th className="sites-actions-col" style={{ textAlign: 'right' }}>操作</th>
@@ -2282,6 +2462,9 @@ export default function Sites() {
                     <td style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
                       {(site.globalWeight || 1).toFixed(2)}
                     </td>
+                    <td style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {site.maxConcurrency && site.maxConcurrency > 0 ? site.maxConcurrency : '不限制'}
+                    </td>
                     <td>
                       <a
                         href={site.url}
@@ -2318,14 +2501,14 @@ export default function Sites() {
                             <button
                               onClick={() => handleMoveCustomOrder(site, 'up')}
                               disabled={orderingSiteId === site.id}
-                              className="btn btn-link btn-link-muted"
+                              className="btn btn-link"
                             >
                               ↑
                             </button>
                             <button
                               onClick={() => handleMoveCustomOrder(site, 'down')}
                               disabled={orderingSiteId === site.id}
-                              className="btn btn-link btn-link-muted"
+                              className="btn btn-link"
                             >
                               ↓
                             </button>
@@ -2375,8 +2558,8 @@ export default function Sites() {
                 d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9"
               />
             </svg>
-            <div className="empty-state-title">暂无站点</div>
-            <div className="empty-state-desc">点击“+ 添加站点”开始使用。</div>
+            <div className="empty-state-title">{enabledOnly ? tr('暂无启用的站点') : '暂无站点'}</div>
+            <div className="empty-state-desc">{enabledOnly ? tr('关闭“隐藏已禁用”可查看已禁用项。') : '点击“+ 添加站点”开始使用。'}</div>
           </div>
         )}
       </div>

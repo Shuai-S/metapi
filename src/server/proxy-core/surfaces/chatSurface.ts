@@ -1,4 +1,7 @@
+import { runProxyBestEffort } from '../proxyAccounting.js';
+import { asTrimmedString, isRecord } from '../../shared/values.js';
 import { TextDecoder } from 'node:util';
+import { errorMessage } from '../../shared/errors.js';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { config } from '../../config.js';
 import { tokenRouter } from '../../services/tokenRouter.js';
@@ -7,11 +10,8 @@ import { hasProxyUsagePayload, mergeProxyUsage, parseProxyUsage } from '../../se
 import { type DownstreamFormat } from '../../transformers/shared/normalized.js';
 import { promoteRequiredEndpointCandidateAfterProtocolError } from '../../transformers/shared/endpointCompatibility.js';
 import { shouldForceResponsesUpstreamStream } from '../capabilities/responsesCompact.js';
-import {
-  buildClaudeCountTokensUpstreamRequest,
-  buildUpstreamEndpointRequest,
-  resolveUpstreamEndpointCandidates,
-} from '../../services/upstreamEndpointRuntime.js';
+import { buildClaudeCountTokensUpstreamRequest, buildUpstreamEndpointRequest } from '../../services/upstreamRequestBuilder.js';
+import { resolveUpstreamEndpointCandidates } from '../../services/upstreamEndpointDerivation.js';
 import {
   getUpstreamEndpointRuntimeStateSnapshot,
   recordUpstreamEndpointFailure,
@@ -21,7 +21,7 @@ import {
   ensureModelAllowedForDownstreamKey,
   getDownstreamRoutingPolicy,
   recordDownstreamCostUsage,
-} from '../../routes/proxy/downstreamPolicy.js';
+} from '../../services/downstreamPolicyService.js';
 import { executeEndpointFlow, type BuiltEndpointRequest } from '../orchestration/endpointFlow.js';
 import { detectProxyFailure } from '../../services/proxyFailureJudge.js';
 import { openAiChatTransformer } from '../../transformers/openai/chat/index.js';
@@ -32,9 +32,6 @@ import {
   ProxyInputFileResolutionError,
   resolveOpenAiBodyInputFiles,
 } from '../../services/proxyInputFileResolver.js';
-import {
-  buildOauthProviderHeaders,
-} from '../../services/oauth/service.js';
 import { getOauthInfoFromAccount } from '../../services/oauth/oauthAccount.js';
 import {
   collectResponsesFinalPayloadFromSse,
@@ -46,8 +43,9 @@ import {
   createGeminiCliStreamReader,
   unwrapGeminiCliPayload,
 } from '../../transformers/gemini/generate-content/cliBridge.js';
+import { geminiGenerateContentTransformer } from '../../transformers/gemini/generate-content/index.js';
 import { summarizeConversationFileInputsInOpenAiBody } from '../capabilities/conversationFileCapabilities.js';
-import { getObservedResponseMeta } from '../firstByteTimeout.js';
+import { fetchWithObservedFirstByte, getObservedResponseMeta } from '../firstByteTimeout.js';
 import { getRuntimeResponseReader, readRuntimeResponseText } from '../executors/types.js';
 import { detectDownstreamClientContext } from '../downstreamClientContext.js';
 import { getProxyMaxChannelRetries } from '../../services/proxyChannelRetry.js';
@@ -57,7 +55,11 @@ import { maybeHandleWebSearchOnlySimulation } from '../webSearchSimulation.js';
 import {
   acquireSurfaceChannelLease,
   bindSurfaceStickyChannel,
-  buildSurfaceChannelBusyMessage,
+  buildSurfaceConcurrencyBusyMessage,
+  finalizeRetryAsExecutionFailure,
+  finalizeRetryAsUpstreamFailure,
+  getSurfaceRequestFailure,
+  handleSurfaceStreamReadError,
   buildSurfaceStickySessionKey,
   clearSurfaceStickyChannel,
   createSurfaceFailureToolkit,
@@ -68,13 +70,16 @@ import {
   trySurfaceOauthRefreshRecovery,
   trySurfacePasswordReloginRecovery,
 } from './sharedSurface.js';
+import {
+  buildSurfaceProviderHeaders,
+  createSurfaceDebugFinalizers,
+} from './surfaceRequestContext.js';
 import { runWithSiteApiEndpointPool, SiteApiEndpointRequestError } from '../../services/siteApiEndpointService.js';
 import {
   buildSurfaceProxyDebugResponseHeaders,
   captureSurfaceProxyDebugSuccessResponseBody,
   parseSurfaceProxyDebugTextPayload,
   reserveSurfaceProxyDebugAttemptBase,
-  safeFinalizeSurfaceProxyDebugTrace,
   safeInsertSurfaceProxyDebugAttempt,
   safeUpdateSurfaceProxyDebugAttempt,
   safeUpdateSurfaceProxyDebugCandidates,
@@ -87,36 +92,163 @@ import {
   getTesterForcedChannelId,
 } from '../channelSelection.js';
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
+function isGeminiNativeRuntimePath(path: string): boolean {
+  return /\/v1beta\/models\/[^/]+:(?:streamGenerateContent|generateContent)(?:\?|$)/.test(path);
 }
 
-function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
+function buildOpenAiFinalFromGeminiNativePayload(
+  payload: unknown,
+  modelName: string,
+  fallbackText = '',
+) {
+  const aggregate = geminiGenerateContentTransformer.aggregator.createState();
+  for (const item of geminiGenerateContentTransformer.stream.parseJsonArrayPayload(payload)) {
+    geminiGenerateContentTransformer.aggregator.apply(aggregate, item);
+  }
+  const geminiFinal = geminiGenerateContentTransformer.outbound.serializeAggregateResponse(aggregate);
+  return openAiChatTransformer.transformFinalResponse(geminiFinal, modelName, fallbackText);
 }
 
-function finalizeRetryAsUpstreamFailure(status: number, message: string) {
-  return {
-    action: 'respond' as const,
-    status,
-    payload: {
-      error: {
-        message,
-        type: 'upstream_error' as const,
-      },
-    },
+type GeminiNativeStreamReader = {
+  read(): Promise<{ done: boolean; value?: Uint8Array }>;
+  cancel(reason?: unknown): Promise<unknown>;
+  releaseLock(): void;
+};
+
+/**
+ * Adapt Gemini native SSE events to OpenAI chat SSE incrementally. Native
+ * Gemini chunks carry provider-specific candidate parts, so they cannot be
+ * passed through the generic stream bridge directly; this reader translates
+ * each complete event while retaining only the small tool-argument prefix
+ * needed to avoid repeating cumulative function-call arguments.
+ */
+function createGeminiNativeOpenAiStreamReader(
+  upstreamReader: ReadableStreamDefaultReader<Uint8Array> | undefined,
+  modelName: string,
+  onPayload: (payload: unknown) => void,
+  onRawText: (chunk: string) => void,
+): GeminiNativeStreamReader | null {
+  if (!upstreamReader) return null;
+
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const queued: Uint8Array[] = [];
+  const toolArgumentsByIndex = new Map<number, string>();
+  let buffer = '';
+  let finished = false;
+  let doneEventQueued = false;
+  let stableId = '';
+  let roleSent = false;
+
+  const finishReasonFor = (payload: unknown): string | null => {
+    if (!isRecord(payload)) return null;
+    const candidate = Array.isArray(payload.candidates) && isRecord(payload.candidates[0])
+      ? payload.candidates[0]
+      : null;
+    const rawReason = asTrimmedString(candidate?.finishReason || payload.finishReason).toUpperCase();
+    if (!rawReason) return null;
+    if (rawReason === 'FUNCTION_CALL' || rawReason === 'TOOL_CALLS') return 'tool_calls';
+    if (rawReason === 'MAX_TOKENS' || rawReason === 'LENGTH') return 'length';
+    if (rawReason === 'SAFETY' || rawReason === 'RECITATION') return 'content_filter';
+    return 'stop';
   };
-}
 
-function finalizeRetryAsExecutionFailure(message: string) {
+  const serializePayload = (payload: unknown): string => {
+    onPayload(payload);
+    const normalized = buildOpenAiFinalFromGeminiNativePayload(payload, modelName);
+    if (!stableId) stableId = normalized.id;
+
+    const delta: Record<string, unknown> = {};
+    if (!roleSent) {
+      delta.role = 'assistant';
+      roleSent = true;
+    }
+    if (normalized.content) delta.content = normalized.content;
+    if (normalized.reasoningContent) delta.reasoning_content = normalized.reasoningContent;
+    if (normalized.toolCalls.length > 0) {
+      delta.tool_calls = normalized.toolCalls.map((toolCall, index) => {
+        const previousArguments = toolArgumentsByIndex.get(index) || '';
+        const currentArguments = toolCall.arguments;
+        const argumentsDelta = currentArguments.startsWith(previousArguments)
+          ? currentArguments.slice(previousArguments.length)
+          : currentArguments;
+        toolArgumentsByIndex.set(index, currentArguments);
+        return {
+          index,
+          id: toolCall.id,
+          type: 'function',
+          function: {
+            name: toolCall.name,
+            ...(argumentsDelta ? { arguments: argumentsDelta } : {}),
+          },
+        };
+      });
+    }
+    const finishReason = finishReasonFor(payload);
+    if (finishReason) {
+      return `data: ${JSON.stringify({
+        id: stableId,
+        object: 'chat.completion.chunk',
+        created: normalized.created,
+        model: normalized.model,
+        choices: [{ index: 0, delta, finish_reason: finishReason }],
+      })}\n\n`;
+    }
+    if (Object.keys(delta).length <= 0) return '';
+    return `data: ${JSON.stringify({
+      id: stableId,
+      object: 'chat.completion.chunk',
+      created: normalized.created,
+      model: normalized.model,
+      choices: [{ index: 0, delta, finish_reason: null }],
+    })}\n\n`;
+  };
+
+  const queueParsedEvents = (input: string, flush = false) => {
+    buffer += input;
+    const parsed = geminiGenerateContentTransformer.stream.parseSsePayloads(
+      flush ? `${buffer}\n\n` : buffer,
+    );
+    buffer = parsed.rest;
+    for (const payload of parsed.events) {
+      const line = serializePayload(payload);
+      if (line) queued.push(encoder.encode(line));
+    }
+  };
+
   return {
-    action: 'respond' as const,
-    status: 502,
-    payload: {
-      error: {
-        message: `Upstream error: ${message}`,
-        type: 'upstream_error' as const,
-      },
+    async read() {
+      while (queued.length <= 0 && !finished) {
+        const result = await upstreamReader.read();
+        if (result.done) {
+          const tail = decoder.decode();
+          if (tail) {
+            onRawText(tail);
+            queueParsedEvents(tail, false);
+          }
+          queueParsedEvents('', true);
+          finished = true;
+          break;
+        }
+        const chunk = decoder.decode(result.value, { stream: true });
+        if (!chunk) continue;
+        onRawText(chunk);
+        queueParsedEvents(chunk, false);
+      }
+      const value = queued.shift();
+      if (value) return { done: false, value };
+      if (!doneEventQueued) {
+        doneEventQueued = true;
+        return { done: false, value: encoder.encode('data: [DONE]\n\n') };
+      }
+      return { done: true };
+    },
+    cancel(reason?: unknown) {
+      finished = true;
+      return upstreamReader.cancel(reason);
+    },
+    releaseLock() {
+      upstreamReader.releaseLock();
     },
   };
 }
@@ -213,26 +345,7 @@ export async function handleChatSurfaceRequest(
     requestHeaders: request.headers as Record<string, unknown>,
     requestBody: request.body,
   });
-  const finalizeDebugFailure = async (status: number, payload: unknown, upstreamPath: string | null = null) => {
-    await safeFinalizeSurfaceProxyDebugTrace(debugTrace, {
-      finalStatus: 'failed',
-      finalHttpStatus: status,
-      finalUpstreamPath: upstreamPath,
-      finalResponseHeaders: {
-        'content-type': 'application/json',
-      },
-      finalResponseBody: payload,
-    });
-  };
-  const finalizeDebugSuccess = async (status: number, upstreamPath: string | null, responseHeaders: unknown, responseBody: unknown) => {
-    await safeFinalizeSurfaceProxyDebugTrace(debugTrace, {
-      finalStatus: 'success',
-      finalHttpStatus: status,
-      finalUpstreamPath: upstreamPath,
-      finalResponseHeaders: responseHeaders as Record<string, unknown> | null,
-      finalResponseBody: responseBody,
-    });
-  };
+  const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
 
   const excludeChannelIds: number[] = [];
   let retryCount = 0;
@@ -274,7 +387,7 @@ export async function handleChatSurfaceRequest(
           : null
       ),
       selectedChannelId: selected.channel.id,
-      selectedRouteId: selected.channel.routeId ?? null,
+      selectedRouteId: selected.channel.routeId,
       selectedAccountId: selected.account.id,
       selectedSiteId: selected.site.id,
       selectedSitePlatform: selected.site.platform,
@@ -282,7 +395,7 @@ export async function handleChatSurfaceRequest(
 
     const modelName = selected.actualModel || requestedModel;
     const oauth = getOauthInfoFromAccount(selected.account);
-    const isCodexSite = String(selected.site.platform || '').trim().toLowerCase() === 'codex';
+    const isCodexSite = selected.site.platform.trim().toLowerCase() === 'codex';
     let endpointCandidates = [
       ...await resolveUpstreamEndpointCandidates(
         {
@@ -326,12 +439,6 @@ export async function handleChatSurfaceRequest(
         wantsContinuationAwareResponses,
       },
     });
-    const buildProviderHeaders = () => (
-      buildOauthProviderHeaders({
-        account: selected.account,
-        downstreamHeaders: request.headers as Record<string, unknown>,
-      })
-    );
     const executeEndpointResultForSiteApiBaseUrl = async (siteApiBaseUrl: string) => {
       const forceResponsesUpstreamStream = shouldForceResponsesUpstreamStream({
         sitePlatform: selected.site.platform,
@@ -352,7 +459,7 @@ export async function handleChatSurfaceRequest(
                 sitePlatform: selected.site.platform,
                 accountType: oauth?.planType,
               },
-              rules: (config as any).openAiServiceTierRules,
+              rules: config.openAiServiceTierRules,
             });
             if (!policyResult.ok) {
               const error = new SiteApiEndpointRequestError(policyResult.payload.error.message, {
@@ -379,7 +486,7 @@ export async function handleChatSurfaceRequest(
           claudeOriginalBody,
           forceNormalizeClaudeBody: options.forceNormalizeClaudeBody,
           downstreamHeaders: request.headers as Record<string, unknown>,
-          providerHeaders: buildProviderHeaders(),
+          providerHeaders: buildSurfaceProviderHeaders(selected.account, request.headers),
           codexSessionCacheKey,
         });
         return {
@@ -439,7 +546,7 @@ export async function handleChatSurfaceRequest(
       return executeEndpointFlow({
         siteUrl: siteApiBaseUrl,
         disableCrossProtocolFallback: config.disableCrossProtocolFallback,
-        firstByteTimeoutMs: Math.max(0, Math.trunc((config.proxyFirstByteTimeoutSec || 0) * 1000)),
+        firstByteTimeoutMs: Math.max(0, Math.trunc(config.proxyFirstByteTimeoutSec * 1000)),
         endpointCandidates,
         buildRequest: (endpoint) => buildEndpointRequest(endpoint),
         dispatchRequest,
@@ -530,7 +637,7 @@ export async function handleChatSurfaceRequest(
         stickySessionKey,
         selected,
       });
-      const busyMessage = buildSurfaceChannelBusyMessage(leaseResult.waitMs);
+      const busyMessage = buildSurfaceConcurrencyBusyMessage(leaseResult.scope || 'channel', leaseResult.waitMs);
       await failureToolkit.log({
         selected,
         modelRequested: requestedModel,
@@ -566,6 +673,7 @@ export async function handleChatSurfaceRequest(
           const upstreamFailure = new SiteApiEndpointRequestError(result.errText || 'unknown error', {
             status: result.status || 502,
             rawErrText: result.rawErrText || result.errText || 'unknown error',
+            attemptTimedOut: result.attemptTimedOut,
           }) as SiteApiEndpointRequestError & { siteApiEndpointUpstreamFailure?: boolean };
           upstreamFailure.siteApiEndpointUpstreamFailure = true;
           throw upstreamFailure;
@@ -600,6 +708,13 @@ export async function handleChatSurfaceRequest(
           promptTokensIncludeCache: null,
         };
         let upstreamUsagePresent = false;
+        const recordStreamFailure = (message: string | null, latencyMs: number, runtimeFailureStatus?: number) =>
+          failureToolkit.recordStreamFailure({
+            selected, requestedModel, modelName, errorMessage: message, latencyMs, retryCount, runtimeFailureStatus,
+            requestStartedAtMs: startTime, upstreamPath: successfulUpstreamPath, firstByteLatencyMs,
+            parsedUsage, upstreamUsagePresent, upstreamHeaders: upstream.headers,
+            recordDownstreamCost: (cost) => recordDownstreamCostUsage(request, cost),
+          });
         const recordStreamSuccess = async (latencyMs: number) => {
           await recordSurfaceSuccess({
             selected,
@@ -654,6 +769,61 @@ export async function handleChatSurfaceRequest(
           },
         });
         let rawText = '';
+        if (isGeminiNativeRuntimePath(successfulUpstreamPath)) {
+          const nativeReader = createGeminiNativeOpenAiStreamReader(
+            getRuntimeResponseReader(upstream),
+            modelName,
+            (payload) => {
+              upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(payload);
+              parsedUsage = mergeProxyUsage(parsedUsage, parseProxyUsage(payload));
+            },
+            (chunk) => {
+              if (debugTrace?.options.captureStreamChunks) rawText += chunk;
+            },
+          );
+          const streamResult = await streamSession.run(nativeReader, streamResponse).catch((error) =>
+            handleSurfaceStreamReadError(error, reply.raw.headersSent));
+          const latency = Date.now() - startTime;
+          if (streamResult.status === 'failed') {
+            clearSurfaceStickyChannel({
+              stickySessionKey,
+              selected,
+            });
+            await recordStreamFailure(streamResult.errorMessage, latency, 502);
+            await finalizeDebugFailure(502, {
+              error: {
+                message: streamResult.errorMessage,
+                type: 'stream_error',
+              },
+            }, successfulUpstreamPath);
+            if (!streamStarted) {
+              return reply.code(502).send({
+                error: {
+                  message: streamResult.errorMessage,
+                  type: 'upstream_error',
+                },
+              });
+            }
+            return;
+          }
+          await recordStreamSuccess(latency);
+          await finalizeDebugSuccess(
+            200,
+            successfulUpstreamPath,
+            buildSurfaceProxyDebugResponseHeaders(upstream),
+            debugTrace?.options.captureStreamChunks
+              ? rawText
+              : {
+                stream: true,
+                usage: parsedUsage,
+              },
+          );
+          bindSurfaceStickyChannel({
+            stickySessionKey,
+            selected,
+          });
+          return;
+        }
         if (!upstreamContentType.includes('text/event-stream')) {
           const fallbackText = await readRuntimeResponseText(upstream);
           rawText = fallbackText;
@@ -661,25 +831,15 @@ export async function handleChatSurfaceRequest(
             const streamResult = await streamSession.run(
               createSingleChunkStreamReader(fallbackText),
               streamResponse,
-            );
+            ).catch((error) =>
+              handleSurfaceStreamReadError(error, reply.raw.headersSent));
             const latency = Date.now() - startTime;
             if (streamResult.status === 'failed') {
               clearSurfaceStickyChannel({
                 stickySessionKey,
                 selected,
               });
-              await failureToolkit.recordStreamFailure({
-                selected,
-                requestedModel,
-                modelName,
-                errorMessage: streamResult.errorMessage,
-                latencyMs: latency,
-                retryCount,
-                promptTokens: parsedUsage.promptTokens,
-                completionTokens: parsedUsage.completionTokens,
-                totalTokens: parsedUsage.totalTokens,
-                upstreamPath: successfulUpstreamPath,
-              });
+              await recordStreamFailure(streamResult.errorMessage, latency);
               await finalizeDebugFailure(502, {
                 error: {
                   message: streamResult.errorMessage,
@@ -720,7 +880,7 @@ export async function handleChatSurfaceRequest(
           } catch {
             fallbackData = fallbackText;
           }
-          if (String(selected.site.platform || '').trim().toLowerCase() === 'gemini-cli') {
+          if (selected.site.platform.trim().toLowerCase() === 'gemini-cli') {
             fallbackData = unwrapGeminiCliPayload(fallbackData);
           }
           upstreamUsagePresent = upstreamUsagePresent || hasProxyUsagePayload(fallbackData);
@@ -767,19 +927,7 @@ export async function handleChatSurfaceRequest(
               stickySessionKey,
               selected,
             });
-            await failureToolkit.recordStreamFailure({
-              selected,
-              requestedModel,
-              modelName,
-              errorMessage: streamResult.errorMessage,
-              latencyMs: latency,
-              retryCount,
-              promptTokens: parsedUsage.promptTokens,
-              completionTokens: parsedUsage.completionTokens,
-              totalTokens: parsedUsage.totalTokens,
-              upstreamPath: successfulUpstreamPath,
-              runtimeFailureStatus: 502,
-            });
+            await recordStreamFailure(streamResult.errorMessage, latency, 502);
             await finalizeDebugFailure(502, {
               error: {
                 message: streamResult.errorMessage,
@@ -815,7 +963,7 @@ export async function handleChatSurfaceRequest(
           return;
         } else {
           const upstreamReader = getRuntimeResponseReader(upstream);
-          const baseReader = String(selected.site.platform || '').trim().toLowerCase() === 'gemini-cli' && upstreamReader
+          const baseReader = selected.site.platform.trim().toLowerCase() === 'gemini-cli' && upstreamReader
             ? createGeminiCliStreamReader(upstreamReader)
             : upstreamReader;
           const decoder = new TextDecoder();
@@ -823,7 +971,7 @@ export async function handleChatSurfaceRequest(
             ? {
               async read() {
                 const result = await baseReader.read();
-                if (result.value) {
+                if (debugTrace?.options.captureStreamChunks && result.value) {
                   rawText += decoder.decode(result.value, { stream: true });
                 }
                 return result;
@@ -836,7 +984,8 @@ export async function handleChatSurfaceRequest(
               },
             }
             : baseReader;
-          const streamResult = await streamSession.run(reader, streamResponse);
+          const streamResult = await streamSession.run(reader, streamResponse).catch((error) =>
+            handleSurfaceStreamReadError(error, reply.raw.headersSent));
           rawText += decoder.decode();
 
           const latency = Date.now() - startTime;
@@ -845,19 +994,7 @@ export async function handleChatSurfaceRequest(
               stickySessionKey,
               selected,
             });
-            await failureToolkit.recordStreamFailure({
-              selected,
-              requestedModel,
-              modelName,
-              errorMessage: streamResult.errorMessage,
-              latencyMs: latency,
-              retryCount,
-              promptTokens: parsedUsage.promptTokens,
-              completionTokens: parsedUsage.completionTokens,
-              totalTokens: parsedUsage.totalTokens,
-              upstreamPath: successfulUpstreamPath,
-              runtimeFailureStatus: 502,
-            });
+            await recordStreamFailure(streamResult.errorMessage, latency, 502);
             await finalizeDebugFailure(502, {
               error: {
                 message: streamResult.errorMessage,
@@ -921,7 +1058,7 @@ export async function handleChatSurfaceRequest(
           }
         }
       }
-      if (String(selected.site.platform || '').trim().toLowerCase() === 'gemini-cli') {
+      if (selected.site.platform.trim().toLowerCase() === 'gemini-cli') {
         upstreamData = unwrapGeminiCliPayload(upstreamData);
       }
 
@@ -962,7 +1099,9 @@ export async function handleChatSurfaceRequest(
         );
         return reply.code(terminalFailureOutcome.status).send(terminalFailureOutcome.payload);
       }
-      const normalizedFinal = downstreamTransformer.transformFinalResponse(upstreamData, modelName, rawText);
+      const normalizedFinal = isGeminiNativeRuntimePath(successfulUpstreamPath)
+        ? buildOpenAiFinalFromGeminiNativePayload(upstreamData, modelName, rawText)
+        : downstreamTransformer.transformFinalResponse(upstreamData, modelName, rawText);
       const downstreamResponse = downstreamTransformer.serializeFinalResponse(normalizedFinal, parsedUsage);
 
       await recordSurfaceSuccess({
@@ -1004,6 +1143,26 @@ export async function handleChatSurfaceRequest(
         selected,
       });
       const endpointFailureStatus = typeof err?.status === 'number' ? err.status : null;
+      if (err?.siteConcurrencyTimeout === true) {
+        const failure = getSurfaceRequestFailure(err);
+        await failureToolkit.log({
+          selected,
+          modelRequested: requestedModel,
+          status: 'failed',
+          httpStatus: failure.status,
+          isStream,
+          latencyMs: Date.now() - startTime,
+          errorMessage: failure.message,
+          retryCount,
+        });
+        if (canRetryChannelSelection(retryCount, forcedChannelId)) {
+          retryCount += 1;
+          continue;
+        }
+        const payload = { error: { message: failure.message, type: 'server_error' as const } };
+        await finalizeDebugFailure(failure.status, payload, null);
+        return reply.code(failure.status).send(payload);
+      }
       const isSiteApiEndpointFailure = (
         err instanceof SiteApiEndpointRequestError
         || err?.name === 'SiteApiEndpointRequestError'
@@ -1018,7 +1177,7 @@ export async function handleChatSurfaceRequest(
         } catch {
           payload = {
             error: {
-              message: err.message || 'service_tier is blocked by policy',
+              message: errorMessage(err, 'service_tier is blocked by policy'),
               type: 'invalid_request_error',
             },
           };
@@ -1027,13 +1186,15 @@ export async function handleChatSurfaceRequest(
         return reply.code(endpointFailureStatus || 400).send(payload);
       }
       if (isSiteApiEndpointFailure) {
+        const message = errorMessage(err, 'unknown error');
         const failureOutcome = await failureToolkit.handleUpstreamFailure({
           selected,
           requestedModel,
           modelName,
           status: endpointFailureStatus || 502,
-          errText: err.message || 'unknown error',
-          rawErrText: err.rawErrText || err.message || 'unknown error',
+          errText: message,
+          rawErrText: err.rawErrText || message,
+          attemptTimedOut: getSurfaceRequestFailure(err).attemptTimedOut,
           isStream,
           latencyMs: Date.now() - startTime,
           retryCount,
@@ -1041,7 +1202,7 @@ export async function handleChatSurfaceRequest(
         const terminalFailureOutcome = failureOutcome.action === 'retry'
           ? (canRetryChannelSelection(retryCount, forcedChannelId)
             ? null
-            : finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, err.message || 'unknown error'))
+            : finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, message))
           : failureOutcome;
         if (!terminalFailureOutcome) {
           retryCount += 1;
@@ -1054,11 +1215,12 @@ export async function handleChatSurfaceRequest(
         );
         return reply.code(terminalFailureOutcome.status).send(terminalFailureOutcome.payload);
       }
+      const message = errorMessage(err, 'network failure');
       const failureOutcome = await failureToolkit.handleExecutionError({
         selected,
         requestedModel,
         modelName,
-        errorMessage: err?.message || 'network failure',
+        errorMessage: message,
         isStream,
         latencyMs: Date.now() - startTime,
         retryCount,
@@ -1066,7 +1228,7 @@ export async function handleChatSurfaceRequest(
       const terminalFailureOutcome = failureOutcome.action === 'retry'
         ? (canRetryChannelSelection(retryCount, forcedChannelId)
           ? null
-          : finalizeRetryAsExecutionFailure(err?.message || 'network failure'))
+          : finalizeRetryAsExecutionFailure(message))
         : failureOutcome;
       if (!terminalFailureOutcome) {
         retryCount += 1;
@@ -1099,7 +1261,7 @@ function deriveCodexSessionCacheKey(input: {
     if (promptCacheKey) return `${input.requestedModel}:responses:${promptCacheKey}`;
   }
 
-  const proxyToken = asTrimmedString(input.proxyToken);
+  const proxyToken = input.proxyToken?.trim();
   if (proxyToken) {
     return `${input.requestedModel}:proxy:${proxyToken}`;
   }
@@ -1168,26 +1330,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
     requestHeaders: request.headers as Record<string, unknown>,
     requestBody: rawBody,
   });
-  const finalizeDebugFailure = async (status: number, payload: unknown, upstreamPath: string | null = null) => {
-    await safeFinalizeSurfaceProxyDebugTrace(debugTrace, {
-      finalStatus: 'failed',
-      finalHttpStatus: status,
-      finalUpstreamPath: upstreamPath,
-      finalResponseHeaders: {
-        'content-type': 'application/json',
-      },
-      finalResponseBody: payload,
-    });
-  };
-  const finalizeDebugSuccess = async (status: number, upstreamPath: string | null, responseHeaders: unknown, responseBody: unknown) => {
-    await safeFinalizeSurfaceProxyDebugTrace(debugTrace, {
-      finalStatus: 'success',
-      finalHttpStatus: status,
-      finalUpstreamPath: upstreamPath,
-      finalResponseHeaders: responseHeaders as Record<string, unknown> | null,
-      finalResponseBody: responseBody,
-    });
-  };
+  const { finalizeDebugFailure, finalizeDebugSuccess } = createSurfaceDebugFinalizers(debugTrace);
   const excludeChannelIds: number[] = [];
   let retryCount = 0;
 
@@ -1227,7 +1370,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
           : null
       ),
       selectedChannelId: selected.channel.id,
-      selectedRouteId: selected.channel.routeId ?? null,
+      selectedRouteId: selected.channel.routeId,
       selectedAccountId: selected.account.id,
       selectedSiteId: selected.site.id,
       selectedSitePlatform: selected.site.platform,
@@ -1291,7 +1434,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
         stickySessionKey,
         selected,
       });
-      const busyMessage = buildSurfaceChannelBusyMessage(leaseResult.waitMs);
+      const busyMessage = buildSurfaceConcurrencyBusyMessage(leaseResult.scope || 'channel', leaseResult.waitMs);
       await failureToolkit.log({
         selected,
         modelRequested: requestedModel,
@@ -1341,11 +1484,15 @@ export async function handleClaudeCountTokensSurfaceRequest(
     try {
       const countTokensResult = await runWithSiteApiEndpointPool(selected.site, async (target) => {
         let upstreamRequest = buildRequest();
-        const dispatchRequest = createSurfaceDispatchRequest({
+        const dispatch = createSurfaceDispatchRequest({
           site: selected.site,
           siteUrl: target.baseUrl,
           accountExtraConfig: selected.account.extraConfig,
         });
+        const dispatchRequest = (built: BuiltEndpointRequest, targetUrl?: string) => fetchWithObservedFirstByte(
+          (signal) => dispatch(built, targetUrl, signal),
+          { firstByteTimeoutMs: config.proxyFirstByteTimeoutSec * 1000 },
+        );
         let upstream = await dispatchRequest(upstreamRequest);
         let recoverApplied = false;
 
@@ -1396,7 +1543,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
           endpoint: upstreamRequest.endpoint,
           requestPath: upstreamRequest.path,
           targetUrl: `${target.baseUrl}${upstreamRequest.path}`,
-          runtimeExecutor: upstreamRequest.runtime?.executor || 'default',
+          runtimeExecutor: upstreamRequest.runtime.executor,
           requestHeaders: upstreamRequest.headers,
           requestBody: upstreamRequest.body,
           responseStatus: upstream.status,
@@ -1413,6 +1560,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
           throw new SiteApiEndpointRequestError(errText || 'unknown error', {
             status: upstream.status,
             rawErrText: typeof payload === 'string' ? payload : text,
+            attemptTimedOut: getObservedResponseMeta(upstream)?.timedOutBeforeFirstByte,
           });
         }
         return {
@@ -1432,7 +1580,8 @@ export async function handleClaudeCountTokensSurfaceRequest(
         latency,
       } = countTokensResult;
 
-      tokenRouter.recordSuccess(selected.channel.id, latency, 0, modelName);
+      await runProxyBestEffort('chat', 'record channel success', () =>
+        tokenRouter.recordSuccess(selected.channel.id, latency, 0, modelName, selected.account.id, selected.sourceSnapshot));
       recordDownstreamCostUsage(request, 0);
       await failureToolkit.log({
         selected,
@@ -1461,6 +1610,26 @@ export async function handleClaudeCountTokensSurfaceRequest(
         selected,
       });
       const endpointFailureStatus = typeof error?.status === 'number' ? error.status : null;
+      if (error?.siteConcurrencyTimeout === true) {
+        const failure = getSurfaceRequestFailure(error);
+        await failureToolkit.log({
+          selected,
+          modelRequested: requestedModel,
+          status: 'failed',
+          httpStatus: failure.status,
+          isStream: false,
+          latencyMs: Date.now() - startTime,
+          errorMessage: failure.message,
+          retryCount,
+        });
+        if (canRetryChannelSelection(retryCount, forcedChannelId)) {
+          retryCount += 1;
+          continue;
+        }
+        const payload = { error: { message: failure.message, type: 'server_error' as const } };
+        await finalizeDebugFailure(failure.status, payload, null);
+        return reply.code(failure.status).send(payload);
+      }
       const isSiteApiEndpointFailure = (
         error instanceof SiteApiEndpointRequestError
         || error?.name === 'SiteApiEndpointRequestError'
@@ -1475,7 +1644,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
         } catch {
           payload = {
             error: {
-              message: error.message || 'service_tier is blocked by policy',
+              message: errorMessage(error, 'service_tier is blocked by policy'),
               type: 'invalid_request_error',
             },
           };
@@ -1484,13 +1653,15 @@ export async function handleClaudeCountTokensSurfaceRequest(
         return reply.code(endpointFailureStatus || 400).send(payload);
       }
       if (isSiteApiEndpointFailure) {
+        const message = errorMessage(error, 'unknown error');
         const failureOutcome = await failureToolkit.handleUpstreamFailure({
           selected,
           requestedModel,
           modelName,
           status: endpointFailureStatus || 502,
-          errText: error.message || 'unknown error',
-          rawErrText: error.rawErrText || error.message || 'unknown error',
+          errText: message,
+          rawErrText: error.rawErrText || message,
+          attemptTimedOut: getSurfaceRequestFailure(error).attemptTimedOut,
           isStream: false,
           latencyMs: Date.now() - startTime,
           retryCount,
@@ -1498,7 +1669,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
         const terminalFailureOutcome = failureOutcome.action === 'retry'
           ? (canRetryChannelSelection(retryCount, forcedChannelId)
             ? null
-            : finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, error.message || 'unknown error'))
+            : finalizeRetryAsUpstreamFailure(endpointFailureStatus || 502, message))
           : failureOutcome;
         if (!terminalFailureOutcome) {
           retryCount += 1;
@@ -1507,11 +1678,12 @@ export async function handleClaudeCountTokensSurfaceRequest(
         await finalizeDebugFailure(terminalFailureOutcome.status, terminalFailureOutcome.payload, null);
         return reply.code(terminalFailureOutcome.status).send(terminalFailureOutcome.payload);
       }
+      const message = errorMessage(error, 'network failure');
       const failureOutcome = await failureToolkit.handleExecutionError({
         selected,
         requestedModel,
         modelName,
-        errorMessage: error?.message || 'network failure',
+        errorMessage: message,
         isStream: false,
         latencyMs: Date.now() - startTime,
         retryCount,
@@ -1519,7 +1691,7 @@ export async function handleClaudeCountTokensSurfaceRequest(
       const terminalFailureOutcome = failureOutcome.action === 'retry'
         ? (canRetryChannelSelection(retryCount, forcedChannelId)
           ? null
-          : finalizeRetryAsExecutionFailure(error?.message || 'network failure'))
+          : finalizeRetryAsExecutionFailure(message))
         : failureOutcome;
       if (!terminalFailureOutcome) {
         retryCount += 1;

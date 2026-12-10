@@ -10,6 +10,7 @@ import {
 } from 'node:zlib';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import { combineRequestSignal, throwIfRequestTerminated } from '../logicalRequestLifecycle.js';
 import {
   Response,
   fetch,
@@ -23,7 +24,7 @@ export type ProxyRuntimeRequest = {
   headers: Record<string, string>;
   body: Record<string, unknown>;
   runtime?: {
-    executor: 'default' | 'codex' | 'gemini-cli' | 'antigravity' | 'claude';
+    executor: 'default' | 'codex' | 'gemini-native' | 'gemini-cli' | 'antigravity' | 'claude';
     modelName?: string;
     stream?: boolean;
     oauthProjectId?: string | null;
@@ -44,10 +45,6 @@ export type RuntimeResponse = UndiciResponse;
 export type RuntimeExecutor = {
   dispatch(input: RuntimeDispatchInput): Promise<RuntimeResponse>;
 };
-
-export function asTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
 
 export function withRequestBody(
   request: ProxyRuntimeRequest,
@@ -78,7 +75,7 @@ export async function performFetch(
     : (input.signal ?? init.signal);
   return fetch(requestUrl, {
     ...init,
-    signal: combinedSignal,
+    signal: combineRequestSignal(combinedSignal),
   });
 }
 
@@ -168,20 +165,23 @@ function decodeRuntimeResponseStream(
 
 export async function readRuntimeResponseText(
   response: RuntimeResponse,
+  options: { strict?: boolean } = {},
 ): Promise<string> {
-  const contentEncoding = typeof response.headers?.get === 'function'
-    ? response.headers.get('content-encoding')
-    : null;
+  throwIfRequestTerminated();
+  const contentEncoding = response.headers.get('content-encoding');
   if (!hasZstdContentEncoding(contentEncoding)) {
-    return typeof response.text === 'function'
-      ? response.text().catch(() => '')
-      : '';
+    return response.text().catch((error) => {
+      throwIfRequestTerminated();
+      if (options.strict) throw error;
+      return '';
+    });
   }
 
   const rawBuffer = Buffer.from(await response.arrayBuffer());
   try {
     return decodeRuntimeResponseBuffer(rawBuffer, contentEncoding).toString('utf8');
-  } catch {
+  } catch (error) {
+    if (options.strict && looksLikeZstdFrame(rawBuffer)) throw error;
     return looksLikeZstdFrame(rawBuffer) ? '' : rawBuffer.toString('utf8');
   }
 }
@@ -237,7 +237,7 @@ async function resolveRuntimeResponseReader(
     if (nextChunk.done) {
       break;
     }
-    if (!nextChunk.value || nextChunk.value.byteLength === 0) {
+    if (nextChunk.value.byteLength === 0) {
       continue;
     }
 
@@ -268,9 +268,7 @@ export function getRuntimeResponseReader(
   const body = response.body as globalThis.ReadableStream<Uint8Array> | null | undefined;
   if (!body) return undefined;
 
-  const contentEncoding = typeof response.headers?.get === 'function'
-    ? response.headers.get('content-encoding')
-    : null;
+  const contentEncoding = response.headers.get('content-encoding');
   if (!hasZstdContentEncoding(contentEncoding)) {
     return body.getReader();
   }

@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { VChart } from '@visactor/react-vchart';
 import { InlineBrandIcon } from './BrandIcon.js';
-import { formatCompactTokenMetric } from '../numberFormat.js';
+import { formatCompactTokenMetric, toFiniteNumber } from '../numberFormat.js';
 import { useThemeLabelColor } from './useThemeLabelColor.js';
+import { tr } from '../i18n.js';
 
 type TabKey = 'spend' | 'trend' | 'calls' | 'rank';
+const RANKING_PAGE_SIZE = 10;
 
 interface SpendDistributionItem { model: string; spend: number; calls: number; }
 interface SpendTrendItem { day: string; spend: number; }
@@ -12,6 +14,7 @@ interface CallsDistributionItem { model: string; calls: number; share: number; }
 interface CallRankingItem { model: string; calls: number; successRate: number; avgLatencyMs: number; spend: number; tokens: number; }
 
 interface ModelAnalysisData {
+  window?: { start: string; end: string; days: number };
   totals?: { spend?: number; calls?: number; tokens?: number };
   spendDistribution?: SpendDistributionItem[];
   spendTrend?: SpendTrendItem[];
@@ -30,20 +33,15 @@ const tabs: Array<{ key: TabKey; label: string; icon: string }> = [
   { key: 'rank', label: '排行榜', icon: '🏆' },
 ];
 
-function toSafeNumber(value: unknown): number {
-  if (typeof value !== 'number' || Number.isNaN(value) || !Number.isFinite(value)) return 0;
-  return value;
-}
-
 function formatCurrency(value: number): string {
-  const n = toSafeNumber(value);
+  const n = toFiniteNumber(value);
   if (n >= 1000) return `$${n.toFixed(2)}`;
   if (n >= 1) return `$${n.toFixed(3)}`;
   return `$${n.toFixed(6)}`;
 }
 
 function formatPercent(value: number): string {
-  return `${toSafeNumber(value).toFixed(1)}%`;
+  return `${toFiniteNumber(value).toFixed(1)}%`;
 }
 
 function EmptyBlock() {
@@ -57,26 +55,32 @@ function EmptyBlock() {
 
 export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
   const [activeTab, setActiveTab] = useState<TabKey>('spend');
+  const [rankingPage, setRankingPage] = useState(1);
   const labelColor = useThemeLabelColor();
 
   const totals = {
-    spend: toSafeNumber(data?.totals?.spend),
-    calls: toSafeNumber(data?.totals?.calls),
-    tokens: toSafeNumber(data?.totals?.tokens),
+    spend: toFiniteNumber(data?.totals?.spend),
+    calls: toFiniteNumber(data?.totals?.calls),
+    tokens: toFiniteNumber(data?.totals?.tokens),
   };
 
   const spendDistribution = (data?.spendDistribution || []).slice(0, 10);
   const spendTrend = data?.spendTrend || [];
   const callsDistribution = (data?.callsDistribution || []).slice(0, 10);
-  const callRanking = (data?.callRanking || []).slice(0, 10);
+  const callRanking = data?.callRanking || [];
+  const totalRankingPages = Math.max(1, Math.ceil(callRanking.length / RANKING_PAGE_SIZE));
+  const currentRankingPage = Math.min(rankingPage, totalRankingPages);
+  const rankingOffset = (currentRankingPage - 1) * RANKING_PAGE_SIZE;
+  const pagedRanking = callRanking.slice(rankingOffset, rankingOffset + RANKING_PAGE_SIZE);
+  useEffect(() => { setRankingPage(1); }, [data?.window?.start, data?.window?.end]);
 
   const hasData = totals.calls > 0
     || spendDistribution.length > 0
-    || spendTrend.some((item) => toSafeNumber(item.spend) > 0);
+    || spendTrend.some((item) => toFiniteNumber(item.spend) > 0);
 
   const spendBarSpec = useMemo(() => ({
     type: 'bar' as const,
-    data: [{ id: 'data', values: spendDistribution.map(d => ({ model: d.model.length > 25 ? d.model.slice(0, 25) + '...' : d.model, value: toSafeNumber(d.spend) })).reverse() }],
+    data: [{ id: 'data', values: spendDistribution.map(d => ({ model: d.model.length > 25 ? d.model.slice(0, 25) + '...' : d.model, value: toFiniteNumber(d.spend) })).reverse() }],
     xField: 'value', yField: 'model', direction: 'horizontal' as const,
     bar: { style: { cornerRadius: [0, 6, 6, 0], fill: { gradient: 'linear' as const, x0: 0, y0: 0, x1: 1, y1: 0, stops: [{ offset: 0, color: '#4f46e5' }, { offset: 1, color: '#818cf8' }] } } },
     label: { visible: true, position: 'right', formatter: '{value}', style: { fontSize: 11, fill: labelColor, stroke: 'transparent' } },
@@ -86,7 +90,7 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
 
   const trendSpec = useMemo(() => ({
     type: 'area' as const,
-    data: [{ id: 'data', values: spendTrend.map(d => ({ day: d.day, spend: toSafeNumber(d.spend) })) }],
+    data: [{ id: 'data', values: spendTrend.map(d => ({ day: d.day, spend: toFiniteNumber(d.spend) })) }],
     xField: 'day', yField: 'spend',
     line: { style: { lineWidth: 2.5, curveType: 'monotone' as const, stroke: '#4f46e5' } },
     area: { style: { fill: { gradient: 'linear' as const, x0: 0, y0: 0, x1: 0, y1: 1, stops: [{ offset: 0, color: 'rgba(79,70,229,0.25)' }, { offset: 1, color: 'rgba(79,70,229,0.02)' }] }, curveType: 'monotone' as const } },
@@ -98,7 +102,7 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
 
   const callsPieSpec = useMemo(() => ({
     type: 'pie' as const,
-    data: [{ id: 'data', values: callsDistribution.map(d => ({ model: d.model, calls: toSafeNumber(d.calls) })) }],
+    data: [{ id: 'data', values: callsDistribution.map(d => ({ model: d.model, calls: toFiniteNumber(d.calls) })) }],
     valueField: 'calls', categoryField: 'model',
     outerRadius: 0.8, innerRadius: 0.55,
     pie: { style: { cornerRadius: 4, padAngle: 0.02 } },
@@ -112,9 +116,14 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
   if (!hasData) return <EmptyBlock />;
 
   return (
-    <div>
+    <div className="model-analysis-panel">
+      {data?.window && (
+        <div style={{ marginBottom: 12, fontSize: 12, color: 'var(--color-text-muted)' }}>
+          {tr('统计范围')}：{data.window.start} — {data.window.end}
+        </div>
+      )}
       {/* Summary Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12, marginBottom: 20 }}>
+      <div className="model-analysis-summary">
         <div className="stat-summary-card stat-summary-purple">
           <div className="stat-summary-card-label">总消耗</div>
           <div className="stat-summary-card-value">{formatCurrency(totals.spend)}</div>
@@ -190,20 +199,26 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
       )}
 
       {activeTab === 'rank' && (
-        <div style={{ overflow: 'hidden', border: '1px solid var(--color-border-light)', borderRadius: 'var(--radius-md)' }}>
+        <div>
+        <div className="model-analysis-ranking" style={{ overflowX: 'auto', border: '1px solid var(--color-border-light)', borderRadius: 'var(--radius-md)' }}>
           <table className="data-table" style={{ width: '100%' }}>
+            <caption style={{ padding: 8, textAlign: 'left', fontSize: 12, color: 'var(--color-text-muted)' }}>
+              {tr('全部模型按调用次数排序，每页 10 项')}
+            </caption>
             <thead>
               <tr>
                 <th style={{ width: 36, textAlign: 'center' }}>#</th>
                 <th>模型</th>
                 <th style={{ textAlign: 'center' }}>调用</th>
+                <th style={{ textAlign: 'right' }}>Tokens</th>
                 <th style={{ textAlign: 'center' }}>成功率</th>
                 <th style={{ textAlign: 'center' }}>平均延迟</th>
                 <th style={{ textAlign: 'right' }}>消耗</th>
               </tr>
             </thead>
             <tbody>
-              {callRanking.map((item, index) => {
+              {pagedRanking.map((item, pageIndex) => {
+                const index = rankingOffset + pageIndex;
                 const latMs = item.avgLatencyMs;
                 const latSec = latMs / 1000;
                 // ≤15s green, 15-60s gradient green→yellow→red, >60s or failed → red
@@ -256,6 +271,9 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
                     <td style={{ textAlign: 'center', fontWeight: 600, fontVariantNumeric: 'tabular-nums', fontSize: 13 }}>
                       {Math.round(item.calls).toLocaleString()}
                     </td>
+                    <td style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontSize: 13 }} title={Math.round(toFiniteNumber(item.tokens)).toLocaleString()}>
+                      {formatCompactTokenMetric(toFiniteNumber(item.tokens))}
+                    </td>
                     <td style={{ textAlign: 'center' }}>
                       <span style={{
                         padding: '2px 8px', borderRadius: 4, fontSize: 11, fontWeight: 600,
@@ -281,6 +299,30 @@ export default function ModelAnalysisPanel({ data }: ModelAnalysisPanelProps) {
               })}
             </tbody>
           </table>
+        </div>
+        {totalRankingPages > 1 && (
+          <nav className="pagination" aria-label={tr('模型用量分页')}>
+            <button
+              type="button"
+              className="pagination-btn"
+              aria-label={tr('上一页')}
+              disabled={currentRankingPage <= 1}
+              onClick={() => setRankingPage(currentRankingPage - 1)}
+            >
+              ‹
+            </button>
+            <span aria-live="polite">{currentRankingPage} / {totalRankingPages}</span>
+            <button
+              type="button"
+              className="pagination-btn"
+              aria-label={tr('下一页')}
+              disabled={currentRankingPage >= totalRankingPages}
+              onClick={() => setRankingPage(currentRankingPage + 1)}
+            >
+              ›
+            </button>
+          </nav>
+        )}
         </div>
       )}
     </div>

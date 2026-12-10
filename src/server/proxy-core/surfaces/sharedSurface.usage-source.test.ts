@@ -1,3 +1,4 @@
+import '../../test-fixtures/isolatedDb.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const formatUtcSqlDateTimeMock = vi.fn();
@@ -34,6 +35,7 @@ vi.mock('../../services/alertRules.js', () => ({
 }));
 
 vi.mock('../../services/proxyRetryPolicy.js', () => ({
+  RETRYABLE_TIMEOUT_PATTERNS: [],
   shouldRetryProxyRequest: vi.fn(() => false),
 }));
 
@@ -49,7 +51,7 @@ vi.mock('../../services/proxyLogStore.js', () => ({
   insertProxyLog: (...args: unknown[]) => insertProxyLogMock(...args),
 }));
 
-vi.mock('../../services/runtimeDispatch.js', () => ({
+vi.mock('../executors/runtimeExecutor.js', () => ({
   dispatchRuntimeRequest: vi.fn(),
 }));
 
@@ -73,6 +75,7 @@ vi.mock('../../services/proxyChannelCoordinator.js', () => ({
     bindStickyChannel: vi.fn(),
     clearStickyChannel: vi.fn(),
     acquireChannelLease: vi.fn(),
+    acquireSiteLease: vi.fn(),
   },
 }));
 

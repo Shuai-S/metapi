@@ -1,3 +1,4 @@
+import { executeAddColumn, normalizeSchemaErrorMessage } from './schemaSql.js';
 export type SiteSchemaDialect = 'sqlite' | 'mysql' | 'postgres';
 
 export interface SiteSchemaInspector {
@@ -47,6 +48,19 @@ export const SITE_COLUMN_COMPATIBILITY_SPECS: SiteColumnCompatibilitySpec[] = [
       sqlite: 'ALTER TABLE sites ADD COLUMN custom_headers text;',
       mysql: 'ALTER TABLE `sites` ADD COLUMN `custom_headers` TEXT NULL',
       postgres: 'ALTER TABLE "sites" ADD COLUMN "custom_headers" TEXT',
+    },
+  },
+  {
+    column: 'custom_headers_override_request_headers',
+    addSql: {
+      sqlite: 'ALTER TABLE sites ADD COLUMN custom_headers_override_request_headers integer DEFAULT 0;',
+      mysql: 'ALTER TABLE `sites` ADD COLUMN `custom_headers_override_request_headers` BOOLEAN DEFAULT FALSE',
+      postgres: 'ALTER TABLE "sites" ADD COLUMN "custom_headers_override_request_headers" BOOLEAN DEFAULT FALSE',
+    },
+    normalizeSql: {
+      sqlite: 'UPDATE sites SET custom_headers_override_request_headers = 0 WHERE custom_headers_override_request_headers IS NULL;',
+      mysql: 'UPDATE `sites` SET `custom_headers_override_request_headers` = FALSE WHERE `custom_headers_override_request_headers` IS NULL',
+      postgres: 'UPDATE "sites" SET "custom_headers_override_request_headers" = FALSE WHERE "custom_headers_override_request_headers" IS NULL',
     },
   },
   {
@@ -122,20 +136,6 @@ export const SITE_TABLE_COMPATIBILITY_SPECS: SiteTableCompatibilitySpec[] = [
   },
 ];
 
-function normalizeSchemaErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error && 'message' in error) {
-    return String((error as { message?: unknown }).message || '');
-  }
-  return String(error || '');
-}
-
-function isDuplicateColumnError(error: unknown): boolean {
-  const lowered = normalizeSchemaErrorMessage(error).toLowerCase();
-  return lowered.includes('duplicate column')
-    || lowered.includes('already exists')
-    || lowered.includes('duplicate column name');
-}
-
 function isExistingSchemaObjectError(error: unknown): boolean {
   const lowered = normalizeSchemaErrorMessage(error).toLowerCase();
   return lowered.includes('duplicate column')
@@ -143,16 +143,6 @@ function isExistingSchemaObjectError(error: unknown): boolean {
     || lowered.includes('duplicate column name')
     || lowered.includes('duplicate key name')
     || (lowered.includes('relation') && lowered.includes('already exists'));
-}
-
-async function executeAddColumn(inspector: SiteSchemaInspector, sqlText: string): Promise<void> {
-  try {
-    await inspector.execute(sqlText);
-  } catch (error) {
-    if (!isDuplicateColumnError(error)) {
-      throw error;
-    }
-  }
 }
 
 async function executeCreateSchemaObject(inspector: SiteSchemaInspector, sqlText: string): Promise<void> {

@@ -1,9 +1,9 @@
+import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { StandardApiProviderAdapterBase } from './standardApiProvider.js';
-
-const CLAUDE_DEFAULT_ANTHROPIC_VERSION = '2023-06-01';
+import { CLAUDE_DEFAULT_ANTHROPIC_VERSION } from '../oauth/claudeProvider.js';
 
 function resolveOpenAiCompatibleBaseUrl(baseUrl: string): string | null {
-  const normalized = (baseUrl || '').trim().replace(/\/+$/, '');
+  const normalized = stripTrailingSlashes(baseUrl.trim());
   const match = normalized.match(/^(.*)\/anthropic$/i);
   return match?.[1] || null;
 }
@@ -12,11 +12,11 @@ export class ClaudeAdapter extends StandardApiProviderAdapterBase {
   readonly platformName = 'claude';
 
   async detect(url: string): Promise<boolean> {
-    const normalized = (url || '').toLowerCase();
+    const normalized = url.toLowerCase();
     return normalized.includes('api.anthropic.com') || normalized.includes('anthropic.com/v1');
   }
 
-  async getModels(baseUrl: string, apiToken: string): Promise<string[]> {
+  async getModels(baseUrl: string, apiToken: string, _platformUserId?: number, contextSourceScope?: string): Promise<string[]> {
     const openAiCompatibleBaseUrl = resolveOpenAiCompatibleBaseUrl(baseUrl);
     try {
       const claudeModels = await this.fetchModelsFromStandardEndpoint({
@@ -25,6 +25,7 @@ export class ClaudeAdapter extends StandardApiProviderAdapterBase {
           'x-api-key': apiToken,
           'anthropic-version': CLAUDE_DEFAULT_ANTHROPIC_VERSION,
         },
+        contextSourceScope,
       });
       if (claudeModels.length > 0) return claudeModels;
     } catch (error) {
@@ -34,6 +35,7 @@ export class ClaudeAdapter extends StandardApiProviderAdapterBase {
     if (!openAiCompatibleBaseUrl) return [];
 
     return this.fetchModelsFromStandardEndpoint({
+      contextSourceScope,
       baseUrl: openAiCompatibleBaseUrl,
       headers: { Authorization: `Bearer ${apiToken}` },
     });

@@ -1,8 +1,14 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { withConfig } from '../test-fixtures/withConfig.js';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
+import {
+  buildAccountModelContextLengthScope,
+  clearModelContextLengthCache,
+  setModelContextLengths,
+  getModelContextLength,
+  getAllModelContextLengths,
+} from './modelContextLengthCache.js';
 
 const getApiTokenMock = vi.fn();
 const getModelsMock = vi.fn();
@@ -47,18 +53,11 @@ describe('refreshModelsForAccount credential discovery', () => {
   let refreshModelsForAccount: ModelServiceModule['refreshModelsForAccount'];
   let refreshModelsAndRebuildRoutes: ModelServiceModule['refreshModelsAndRebuildRoutes'];
   let rebuildTokenRoutesFromAvailability: ModelServiceModule['rebuildTokenRoutesFromAvailability'];
-  let dataDir = '';
 
   beforeAll(async () => {
-    dataDir = mkdtempSync(join(tmpdir(), 'metapi-model-discovery-'));
-    process.env.DATA_DIR = dataDir;
-
-    await import('../db/migrate.js');
-    const dbModule = await import('../db/index.js');
+    ({ db, schema } = await migrateTestDb());
     const modelService = await import('./modelService.js');
 
-    db = dbModule.db;
-    schema = dbModule.schema;
     refreshModelsForAccount = modelService.refreshModelsForAccount;
     refreshModelsAndRebuildRoutes = modelService.refreshModelsAndRebuildRoutes;
     rebuildTokenRoutesFromAvailability = modelService.rebuildTokenRoutesFromAvailability;
@@ -70,6 +69,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     undiciFetchMock.mockReset();
     proxyAgentCtorMock.mockReset();
     refreshOauthAccessTokenSingleflightMock.mockReset();
+    clearModelContextLengthCache();
 
     await db.delete(schema.routeChannels).run();
     await db.delete(schema.tokenRoutes).run();
@@ -80,14 +80,32 @@ describe('refreshModelsForAccount credential discovery', () => {
     await db.delete(schema.siteApiEndpoints).run();
     await db.delete(schema.settings).run();
     await db.delete(schema.sites).run();
-    const { config } = await import('../config.js');
-    config.systemProxyUrl = '';
+    withConfig({ systemProxyUrl: '' });
     const { invalidateSiteProxyCache } = await import('./siteProxy.js');
     invalidateSiteProxyCache();
   });
 
-  afterAll(() => {
-    delete process.env.DATA_DIR;
+  it('discards late discovery after identity replacement and leaves replacement observations and metadata untouched', async () => {
+    const site = await db.insert(schema.sites).values({ name: 'race', url: 'https://race.invalid', platform: 'new-api' }).returning().get();
+    const account = await db.insert(schema.accounts).values({ siteId: site.id, accessToken: 'old-session' }).returning().get();
+    const entered = Promise.withResolvers<void>(); const oldResult = Promise.withResolvers<string[]>();
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockImplementation(async (_url: string, token: string, _user: unknown, scope: string) => {
+      if (token !== 'old-session') return [];
+      entered.resolve(); await oldResult.promise;
+      setModelContextLengths(new Map([['old-model', 999]]), scope);
+      return ['old-model'];
+    });
+    const pending = refreshModelsForAccount(account.id);
+    await entered.promise;
+    await db.update(schema.accounts).set({ identityRevision: 2, accessToken: 'replacement' }).where(eq(schema.accounts.id, account.id)).run();
+    await db.insert(schema.modelAvailability).values({ accountId: account.id, modelName: 'new-model', available: true }).run();
+    setModelContextLengths(new Map([['new-model', 4096]]), buildAccountModelContextLengthScope(account.id));
+    oldResult.resolve(['old-model']);
+    expect(await pending).toMatchObject({ status: 'failed' });
+    expect((await db.select().from(schema.modelAvailability).all()).map((row) => row.modelName)).toEqual(['new-model']);
+    expect(getAllModelContextLengths(buildAccountModelContextLengthScope(account.id)).has('old-model')).toBe(false);
+    expect(getModelContextLength('new-model', buildAccountModelContextLengthScope(account.id))).toBe(4096);
   });
 
   it('discovers models from account session credential without account_tokens', async () => {
@@ -137,6 +155,191 @@ describe('refreshModelsForAccount credential discovery', () => {
     expect(tokenRows).toHaveLength(0);
   });
 
+  it.each(['upstream', 'legacy'] as const)('跳过 %s 返回的已停用令牌，同时继续发现 Session 模型', async (source) => {
+    const disabledKey = 'sk-disabled';
+    const site = await db.insert(schema.sites).values({
+      name: 'token-state', url: 'https://token-state.example.test', platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'session', apiToken: source === 'legacy' ? disabledKey : null,
+    }).returning().get();
+    await db.insert(schema.accountTokens).values({
+      accountId: account.id, name: 'disabled', token: disabledKey, enabled: false,
+    }).run();
+    getApiTokenMock.mockImplementation(async () => {
+      // 上游返回前，同一账号已选定另一个默认令牌。
+      const { ensureDefaultTokenForAccount } = await import('./accountTokenService.js');
+      await ensureDefaultTokenForAccount(account.id, 'sk-active');
+      return disabledKey;
+    });
+    getModelsMock.mockImplementation(async (_url: string, credential: string) => [`model-${credential}`]);
+
+    const result = await refreshModelsForAccount(account.id);
+
+    expect(result.status).toBe('success');
+    const credentials = getModelsMock.mock.calls.map(([, credential]) => credential);
+    expect(credentials).toContain('session');
+    expect(credentials).not.toContain(disabledKey);
+    expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
+      .toMatchObject({ apiToken: source === 'upstream' ? 'sk-active' : null });
+  });
+
+  it('preserves earlier context-length entries when later credential scans return only a subset', async () => {
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockImplementation(async (_baseUrl: string, token: string, _platformUserId: unknown, contextScope?: string) => {
+      if (!contextScope) return [];
+
+      if (token === 'session-token') {
+        setModelContextLengths(new Map([
+          ['model-a', 256000],
+          ['model-b', 256000],
+        ]), contextScope);
+        return ['model-a', 'model-b'];
+      }
+
+      if (token === 'managed-token-subset') {
+        setModelContextLengths(new Map([
+          ['model-a', 128000],
+        ]), contextScope);
+        return ['model-a'];
+      }
+
+      return [];
+    });
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-context-merge',
+      url: 'https://site-context-merge.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'context-merge-user',
+      accessToken: 'session-token',
+      apiToken: null,
+      status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+
+    await db.insert(schema.accountTokens).values({
+      accountId: account.id,
+      name: 'subset-token',
+      token: 'managed-token-subset',
+      source: 'manual',
+      enabled: true,
+      isDefault: true,
+      valueStatus: 'ready',
+    }).run();
+
+    const result = await refreshModelsForAccount(account.id);
+    const contextScope = buildAccountModelContextLengthScope(account.id);
+
+    expect(result).toMatchObject({
+      accountId: account.id,
+      refreshed: true,
+      status: 'success',
+      modelCount: 2,
+      modelsPreview: ['model-a', 'model-b'],
+      tokenScanned: 1,
+      discoveredByCredential: true,
+    });
+    expect(getModelContextLength('model-a', contextScope)).toBe(128000);
+    expect(getModelContextLength('model-b', contextScope)).toBe(256000);
+  });
+
+  it('clears stale account context-length metadata when a successful refresh finds no lengths', async () => {
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockResolvedValue(['model-a']);
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-context-clear',
+      url: 'https://site-context-clear.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'context-clear-user',
+      accessToken: 'session-token',
+      apiToken: null,
+      status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+
+    const contextScope = buildAccountModelContextLengthScope(account.id);
+    setModelContextLengths(new Map([
+      ['model-a', 256000],
+    ]), contextScope);
+
+    const result = await refreshModelsForAccount(account.id);
+
+    expect(result).toMatchObject({
+      accountId: account.id,
+      refreshed: true,
+      status: 'success',
+      modelCount: 1,
+      modelsPreview: ['model-a'],
+    });
+    expect(getModelContextLength('model-a', contextScope)).toBe(1_000_000);
+  });
+
+  it('uses unique temporary context scopes across concurrent refreshes for the same account', async () => {
+    getApiTokenMock.mockResolvedValue(null);
+
+    const seenScopes: string[] = [];
+    let releaseGate: (() => void) | null = null;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+
+    getModelsMock.mockImplementation(async (_baseUrl: string, token: string, _platformUserId: unknown, contextScope?: string) => {
+      if (token === 'shared-session-token' && contextScope) {
+        seenScopes.push(contextScope);
+        if (seenScopes.length <= 2) {
+          await gate;
+        }
+      }
+      return ['mock-concurrent-model'];
+    });
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-concurrent-context-scope',
+      url: 'https://site-concurrent-context-scope.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'concurrent-context-user',
+      accessToken: 'shared-session-token',
+      apiToken: null,
+      status: 'active',
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+
+    const firstRefresh = refreshModelsForAccount(account.id);
+    const secondRefresh = refreshModelsForAccount(account.id);
+    await vi.waitFor(() => expect(seenScopes).toHaveLength(1));
+    expect(getModelsMock).toHaveBeenCalledTimes(1);
+    releaseGate?.();
+
+    const [firstResult, secondResult] = await Promise.all([firstRefresh, secondRefresh]);
+
+    expect(firstResult.status).toBe('success');
+    expect(secondResult.status).toBe('success');
+    const persisted = await db.select().from(schema.modelAvailability)
+      .where(eq(schema.modelAvailability.accountId, account.id)).all();
+    expect(persisted.map((row) => row.modelName)).toEqual(['mock-concurrent-model']);
+    expect(seenScopes).toHaveLength(2);
+    expect(seenScopes[0]).not.toBe(seenScopes[1]);
+    expect(seenScopes[0]).toMatch(/^account:\d+:refresh:[^:]+:scan:1$/);
+    expect(seenScopes[1]).toMatch(/^account:\d+:refresh:[^:]+:scan:1$/);
+  });
+
   it('uses the configured ai endpoint for direct model discovery credentials', async () => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockImplementation(async (baseUrl: string, token: string) => (
@@ -177,7 +380,12 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelCount: 1,
       modelsPreview: ['gpt-4.1'],
     });
-    expect(getModelsMock).toHaveBeenCalledWith('https://api.example.com', 'session-token', undefined);
+    expect(getModelsMock).toHaveBeenCalledWith(
+      'https://api.example.com',
+      'session-token',
+      undefined,
+      expect.stringMatching(/^account:\d+:refresh:[^:]+:scan:\d+$/),
+    );
   });
 
   it('deduplicates discovered model names before writing availability rows', async () => {
@@ -318,6 +526,33 @@ describe('refreshModelsForAccount credential discovery', () => {
     expect(parsed.runtimeHealth?.source).toBe('model-discovery');
     expect(parsed.runtimeHealth?.reason).toBe('模型获取失败，API Key 已无效');
     expect(parsed.runtimeHealth?.checkedAt).toMatch(/\d{4}-\d{2}-\d{2}T/);
+  });
+
+  it('clears stale context lengths when a refresh discovers no models', async () => {
+    getApiTokenMock.mockResolvedValue(null);
+    getModelsMock.mockResolvedValue([]);
+
+    const site = await db.insert(schema.sites).values({
+      name: 'site-context-fail',
+      url: 'https://site-context-fail.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'context-fail-user',
+      accessToken: 'expired-token',
+      apiToken: null,
+      status: 'active',
+    }).returning().get();
+    const contextScope = buildAccountModelContextLengthScope(account.id);
+    setModelContextLengths(new Map([['stale-model', 256000]]), contextScope);
+
+    const result = await refreshModelsForAccount(account.id);
+
+    expect(result.status).toBe('failed');
+    expect(getModelContextLength('stale-model', contextScope)).toBe(1_000_000);
   });
 
   it('normalizes anyrouter html challenge parse errors during model discovery', async () => {
@@ -550,6 +785,8 @@ describe('refreshModelsForAccount credential discovery', () => {
       latencyMs: 120,
       checkedAt: '2026-03-21T11:30:00.000Z',
     }).run();
+    const contextScope = buildAccountModelContextLengthScope(account.id);
+    setModelContextLengths(new Map([['gpt-4.1', 128000]]), contextScope);
 
     await db.insert(schema.tokenModelAvailability).values({
       tokenId: token.id,
@@ -588,6 +825,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelName: 'gpt-4.1',
       available: true,
     });
+    expect(getModelContextLength('gpt-4.1', contextScope)).toBe(128000);
   });
 
   it('does not scan masked_pending placeholders as token credentials', async () => {
@@ -738,6 +976,37 @@ describe('refreshModelsForAccount credential discovery', () => {
       'gpt-5.3-codex',
       'gpt-5.4',
     ]);
+  });
+
+  it('云端发现写回时保留同代次新增的额度和手动模型', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'codex-quota', url: 'https://chatgpt.com/backend-api/codex', platform: 'codex',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id, accessToken: 'session', extraConfig: JSON.stringify({
+        oauth: { provider: 'codex', accountId: 'legacy-id', refreshToken: 'refresh' },
+      }),
+    }).returning().get();
+    const { recordOauthQuotaHeadersSnapshot } = await import('./oauth/quota.js');
+    undiciFetchMock.mockImplementationOnce(async () => {
+      await recordOauthQuotaHeadersSnapshot({
+        accountId: account.id, expectedIdentityRevision: account.identityRevision,
+        headers: { 'x-codex-primary-used-percent': '45', 'x-codex-primary-window-minutes': '300' },
+      });
+      await db.insert(schema.modelAvailability).values({
+        accountId: account.id, modelName: 'gpt-live', isManual: true, available: false,
+      }).run();
+      return Response.json({ models: [{ id: 'gpt-live' }] });
+    });
+
+    await expect(refreshModelsForAccount(account.id)).resolves.toMatchObject({ status: 'success', modelCount: 1 });
+    const saved = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(saved).toMatchObject({ oauthProvider: 'codex', oauthAccountKey: 'legacy-id' });
+    expect(JSON.parse(saved.extraConfig).oauth).toMatchObject({
+      refreshToken: 'refresh', modelDiscoveryStatus: 'healthy', quota: { windows: { fiveHour: { used: 45 } } },
+    });
+    const rows = await db.select().from(schema.modelAvailability).where(eq(schema.modelAvailability.accountId, account.id)).all();
+    expect(rows).toEqual([expect.objectContaining({ modelName: 'gpt-live', isManual: true, available: true })]);
   });
 
   it('uses the configured ai endpoint for codex cloud model discovery', async () => {
@@ -1035,7 +1304,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelsPreview: ['claude-sonnet-4-5-20250929'],
       discoveredByCredential: true,
     });
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
     expect(undiciFetchMock).toHaveBeenCalledTimes(2);
     expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe('https://api.anthropic.com/v1/models');
     expect(undiciFetchMock.mock.calls[0]?.[1]).toMatchObject({
@@ -1155,7 +1424,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelsPreview: ['gpt-5.4'],
       discoveredByCredential: true,
     });
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
     expect(undiciFetchMock).toHaveBeenCalledTimes(2);
     expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe('https://chatgpt.com/backend-api/codex/models?client_version=1.0.0');
     expect(undiciFetchMock.mock.calls[0]?.[1]).toMatchObject({
@@ -1272,7 +1541,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       errorCode: 'unknown',
       discoveredByCredential: false,
     });
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
 
     const latest = await db.select().from(schema.accounts)
       .where(eq(schema.accounts.id, account.id))
@@ -1614,7 +1883,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelCount: expect.any(Number),
       discoveredByCredential: true,
     });
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
     expect(undiciFetchMock).toHaveBeenCalledTimes(2);
     expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toContain('/projects/project-refresh-demo/services/');
     expect(undiciFetchMock.mock.calls[0]?.[1]).toMatchObject({
@@ -1755,7 +2024,7 @@ describe('refreshModelsForAccount credential discovery', () => {
       modelsPreview: ['gemini-3-pro-preview'],
       discoveredByCredential: true,
     });
-    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(refreshOauthAccessTokenSingleflightMock).toHaveBeenCalledWith(account.id, account.identityRevision);
     expect(undiciFetchMock).toHaveBeenCalledTimes(4);
     expect(String(undiciFetchMock.mock.calls[0]?.[0] || '')).toBe('https://cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels');
     expect(undiciFetchMock.mock.calls[0]?.[1]).toMatchObject({

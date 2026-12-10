@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { SESSION_CONVERTER_SUB2API_IMPORT_GROUP_STORAGE_KEY } from '../appLocalState.js';
 import Features from './Features.js';
+import ModernSelect from '../components/ModernSelect.js';
 import { SUB2API_OPENAI_MODEL_OPTIONS } from './features/Sub2ApiModelSelector.js';
 
 vi.mock('../i18n.js', () => ({
@@ -166,14 +167,11 @@ describe('Features Sub2API account settings', () => {
         root = create(<Features />);
       });
 
-      const fingerprintSelect = root.root.find((node) => (
-        node.type === 'select' && node.props['aria-label'] === 'Codex 指纹收敛'
-      ));
+      const fingerprintSelect = root.root.findAllByType(ModernSelect).find((node) => (
+        node.props['aria-label'] === 'Codex 指纹收敛'
+      ))!;
       expect(fingerprintSelect.props.value).toBe('session');
-      expect(fingerprintSelect.findAllByType('option').map((option) => ({
-        value: option.props.value,
-        label: option.children.join(''),
-      }))).toEqual([
+      expect(fingerprintSelect.props.options).toEqual([
         { value: 'off', label: '关闭（透传，默认）' },
         { value: 'device', label: '仅设备' },
         { value: 'session', label: '设备+会话' },
@@ -198,12 +196,12 @@ describe('Features Sub2API account settings', () => {
       storage.setItem.mockClear();
       storage.removeItem.mockClear();
       await act(async () => {
-        fingerprintSelect.props.onChange({ target: { value: 'off' } });
+        fingerprintSelect.props.onChange('off');
       });
       expect(outputAccount().extra).not.toHaveProperty('codex_fingerprint_mode');
 
       await act(async () => {
-        fingerprintSelect.props.onChange({ target: { value: 'full' } });
+        fingerprintSelect.props.onChange('full');
       });
       expect(outputAccount().extra.codex_fingerprint_mode).toBe('full');
       expect(storage.setItem).not.toHaveBeenCalled();
@@ -213,9 +211,9 @@ describe('Features Sub2API account settings', () => {
         root.unmount();
         root = create(<Features />);
       });
-      const remountedSelect = root.root.find((node) => (
-        node.type === 'select' && node.props['aria-label'] === 'Codex 指纹收敛'
-      ));
+      const remountedSelect = root.root.findAllByType(ModernSelect).find((node) => (
+        node.props['aria-label'] === 'Codex 指纹收敛'
+      ))!;
       expect(remountedSelect.props.value).toBe('session');
     } finally {
       root?.unmount();
