@@ -13,6 +13,8 @@ const { apiMock } = vi.hoisted(() => ({
     getSites: vi.fn(),
     getAccountTokens: vi.fn(),
     getAccountTokenGroups: vi.fn(),
+    getAccountTokenGroupSnapshots: vi.fn(),
+    refreshAccountTokenGroupSnapshots: vi.fn(),
   },
 }));
 
@@ -258,7 +260,7 @@ describe('Accounts segmented connections view', () => {
     }
   });
 
-  it('queries upstream group options for every session connection in the groups segment', async () => {
+  it('renders group rows from the persisted snapshot cache in the groups segment', async () => {
     apiMock.getAccounts.mockResolvedValue([
       {
         id: 1,
@@ -292,13 +294,25 @@ describe('Accounts segmented connections view', () => {
         tokenGroupDisplayName: 'Local Only',
       },
     ]);
-    apiMock.getAccountTokenGroups.mockResolvedValue({
+    apiMock.getAccountTokenGroupSnapshots.mockResolvedValue({
       success: true,
-      groups: ['default', 'pro'],
-      groupOptions: [
-        { value: 'default', name: 'Default' },
-        { value: 'pro', name: 'Pro', rateMultiplier: 1.25 },
+      generatedAt: '2026-12-10T12:00:00.000Z',
+      ttlMs: 900_000,
+      refreshing: false,
+      lastRefreshAt: Date.parse('2026-12-10T12:00:00.000Z'),
+      snapshots: [
+        {
+          accountId: 1,
+          updatedAt: Date.parse('2026-12-10T12:00:00.000Z'),
+          groups: [
+            { value: 'default', name: 'Default' },
+            { value: 'pro', name: 'Pro', description: 'Pro 专用通道', rateMultiplier: 1.25 },
+          ],
+        },
       ],
+      failures: [],
+      staleAccountIds: [],
+      eligibleAccountIds: [1],
     });
 
     let root!: WebTestRenderer;
@@ -315,8 +329,9 @@ describe('Accounts segmented connections view', () => {
       await flushMicrotasks();
       await flushMicrotasks();
 
-      expect(apiMock.getAccountTokenGroups).toHaveBeenCalledTimes(1);
-      expect(apiMock.getAccountTokenGroups).toHaveBeenCalledWith(1);
+      expect(apiMock.getAccountTokenGroupSnapshots).toHaveBeenCalledTimes(1);
+      expect(apiMock.getAccountTokenGroupSnapshots).toHaveBeenCalledWith();
+      expect(apiMock.getAccountTokenGroups).not.toHaveBeenCalled();
       expect(apiMock.getAccountTokens).not.toHaveBeenCalled();
 
       const rendered = JSON.stringify(root.toJSON());
@@ -326,8 +341,79 @@ describe('Accounts segmented connections view', () => {
       expect(rendered).toContain('Default');
       expect(rendered).toContain('Pro');
       expect(rendered).toContain('1.25x');
+      expect(rendered).toContain('分组描述');
+      expect(rendered).toContain('Pro 专用通道');
+      expect(rendered).toContain('服务端定时刷新');
+      expect(rendered).toContain('上次刷新');
       expect(rendered).not.toContain('Local Only');
       expect(rendered).not.toContain('apikey-user');
+    } finally {
+      root?.unmount();
+    }
+  });
+
+  it('triggers a queued upstream refresh when the refresh button is pressed', async () => {
+    apiMock.getAccounts.mockResolvedValue([
+      {
+        id: 1,
+        username: 'session-user',
+        accessToken: 'session-token',
+        status: 'active',
+        credentialMode: 'session',
+        capabilities: { canCheckin: true, canRefreshBalance: true, proxyOnly: false },
+        site: { id: 10, name: 'Session Site', platform: 'new-api', status: 'active', url: 'https://session.example.com' },
+      },
+    ]);
+    apiMock.getSites.mockResolvedValue([
+      { id: 10, name: 'Session Site', platform: 'new-api', status: 'active' },
+    ]);
+    apiMock.getAccountTokenGroupSnapshots.mockResolvedValue({
+      success: true,
+      generatedAt: '2026-12-10T12:00:00.000Z',
+      ttlMs: 900_000,
+      refreshing: false,
+      lastRefreshAt: Date.parse('2026-12-10T12:00:00.000Z'),
+      snapshots: [],
+      failures: [],
+      staleAccountIds: [1],
+      eligibleAccountIds: [1],
+    });
+    apiMock.refreshAccountTokenGroupSnapshots.mockResolvedValue({
+      success: true,
+      queued: true,
+      refreshing: true,
+    });
+
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(
+          <MemoryRouter initialEntries={['/accounts?segment=groups']}>
+            <ToastProvider>
+              <Accounts />
+            </ToastProvider>
+          </MemoryRouter>,
+        );
+      });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      expect(apiMock.getAccountTokenGroupSnapshots).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(root.toJSON())).toContain('待查询');
+
+      const refreshButton = root.root
+        .findAllByType('button')
+        .find((node) => collectText(node).includes('刷新上游分组'));
+      expect(refreshButton).toBeTruthy();
+
+      await act(async () => {
+        refreshButton?.props.onClick();
+      });
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      expect(apiMock.refreshAccountTokenGroupSnapshots).toHaveBeenCalledTimes(1);
+      expect(apiMock.refreshAccountTokenGroupSnapshots).toHaveBeenCalledWith({ wait: true });
+      expect(apiMock.getAccountTokenGroupSnapshots).toHaveBeenCalledTimes(2);
     } finally {
       root?.unmount();
     }

@@ -159,6 +159,7 @@ export interface ApiTokenInfo {
 export interface ApiTokenGroupInfo {
   value: string;
   name: string;
+  description?: string | null;
   id?: string | null;
   rateMultiplier?: number | null;
 }

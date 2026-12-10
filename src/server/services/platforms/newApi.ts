@@ -303,16 +303,24 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return undefined;
   }
 
+  private parseGroupDescription(value: unknown): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    const trimmed = value.trim();
+    return trimmed || undefined;
+  }
+
   private normalizeGroupDetails(groups: ApiTokenGroupInfo[]): ApiTokenGroupInfo[] {
     const byValue = new Map<string, ApiTokenGroupInfo>();
     for (const group of groups) {
       const value = String(group.value || '').trim();
       if (!value) continue;
       const name = String(group.name || value).trim() || value;
+      const description = this.parseGroupDescription(group.description);
       const rateMultiplier = group.rateMultiplier;
       const normalized: ApiTokenGroupInfo = {
         value,
         name,
+        ...(description ? { description } : {}),
         ...(group.id ? { id: String(group.id).trim() } : {}),
         ...(typeof rateMultiplier === 'number' && Number.isFinite(rateMultiplier)
           ? { rateMultiplier }
@@ -326,6 +334,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
             name: existing.name === existing.value && normalized.name !== normalized.value
               ? normalized.name
               : existing.name,
+            description: existing.description || normalized.description,
             rateMultiplier: existing.rateMultiplier ?? normalized.rateMultiplier,
           }
         : normalized);
@@ -351,6 +360,9 @@ export class NewApiAdapter extends BasePlatformAdapter {
             const value = String(item.value ?? item.name ?? item.group ?? item.group_name ?? item.groupName ?? '').trim();
             if (!value) return null;
             const name = String(item.name ?? item.group_name ?? item.groupName ?? item.label ?? value).trim() || value;
+            const description = this.parseGroupDescription(
+              item.desc ?? item.description ?? item.remark ?? item.note,
+            );
             const rateMultiplier = this.parseGroupRateMultiplier(
               item.ratio
               ?? item.rate
@@ -363,6 +375,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
             return {
               value,
               name,
+              ...(description ? { description } : {}),
               ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
             } satisfies ApiTokenGroupInfo;
           })
@@ -388,9 +401,18 @@ export class NewApiAdapter extends BasePlatformAdapter {
             const name = rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue)
               ? String((rawValue as any).name ?? (rawValue as any).label ?? value).trim() || value
               : value;
+            const description = rawValue && typeof rawValue === 'object' && !Array.isArray(rawValue)
+              ? this.parseGroupDescription(
+                  (rawValue as any).desc
+                  ?? (rawValue as any).description
+                  ?? (rawValue as any).remark
+                  ?? (rawValue as any).note,
+                )
+              : undefined;
             return {
               value,
               name,
+              ...(description ? { description } : {}),
               ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
             } satisfies ApiTokenGroupInfo;
           })

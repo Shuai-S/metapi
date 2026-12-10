@@ -53,6 +53,7 @@ type AccountGroupOption = {
   value: string;
   id?: string;
   name: string;
+  description?: string;
   rateMultiplier?: number;
 };
 
@@ -68,10 +69,26 @@ type AccountGroupRow = {
   groupValue: string;
   groupName: string;
   groupId?: string;
+  groupDescription?: string;
   rateMultiplier: number | null;
-  loadStatus: "loaded" | "failed";
+  loadStatus: "loaded" | "failed" | "pending";
   errorMessage?: string;
 };
+
+type AccountTokenGroupSnapshotView = {
+  snapshots: Array<{
+    accountId: number;
+    groups: AccountGroupOption[];
+    updatedAt: number;
+  }>;
+  failures: Array<{ accountId: number; message: string; at: number }>;
+  refreshing: boolean;
+  lastRefreshAt: number | null;
+  ttlMs: number;
+  staleAccountIds: number[];
+  eligibleAccountIds: number[];
+};
+
 
 const ACCOUNT_SEGMENTS: Array<{
   value: ConnectionsSegment;
@@ -182,10 +199,14 @@ function normalizeGroupOption(raw: unknown): AccountGroupOption | null {
     record.groupRatio ??
     record.group_ratio;
   const rateMultiplier = Number(rawRate);
+  const description = String(
+    record.description ?? record.desc ?? record.remark ?? record.note ?? "",
+  ).trim();
   return {
     value,
     ...(id ? { id } : {}),
     name,
+    ...(description ? { description } : {}),
     ...(Number.isFinite(rateMultiplier) ? { rateMultiplier } : {}),
   };
 }
@@ -238,11 +259,10 @@ export default function Accounts() {
   const [sortMode, setSortMode] = useState<SortMode>("custom");
   const [accountSearch, setAccountSearch] = useState("");
   const [groupSearch, setGroupSearch] = useState("");
-  const [upstreamGroupRows, setUpstreamGroupRows] = useState<
-    AccountGroupRow[]
-  >([]);
+  const [accountGroupSnapshot, setAccountGroupSnapshot] =
+    useState<AccountTokenGroupSnapshotView | null>(null);
   const [accountGroupsLoading, setAccountGroupsLoading] = useState(false);
-  const [accountGroupsLoaded, setAccountGroupsLoaded] = useState(false);
+  const [accountGroupsRefreshing, setAccountGroupsRefreshing] = useState(false);
   const [enabledOnly, setEnabledOnly] = useStoredBoolean(ACCOUNTS_ENABLED_ONLY_STORAGE_KEY);
   const [highlightAccountId, setHighlightAccountId] = useState<number | null>(
     null,
@@ -503,49 +523,97 @@ export default function Accounts() {
       && account.status !== "disabled" && account.site?.status !== "disabled")));
   }, [accounts, enabledOnly]);
 
-  const loadUpstreamAccountGroups = async () => {
-    const requestId = ++groupLoadSeqRef.current;
-    const eligibleAccounts = sortedAccounts.filter(
-      (account) => resolveAccountCredentialMode(account) !== "apikey",
-    );
-    setAccountGroupsLoading(true);
-    setAccountGroupsLoaded(false);
-    setUpstreamGroupRows([]);
+  const applyAccountGroupSnapshot = (
+    view: AccountTokenGroupSnapshotView | null,
+  ) => {
+    setAccountGroupSnapshot(view);
+    setAccountGroupsRefreshing(Boolean(view?.refreshing));
+  };
 
-    const queue = [...eligibleAccounts];
-    const workerCount = Math.min(4, Math.max(1, queue.length));
-    const workers = Array.from({ length: workerCount }, async () => {
-      while (queue.length > 0) {
-        const account = queue.shift();
-        if (!account) continue;
-        const accountId = Number(account?.id);
-        if (!Number.isFinite(accountId) || accountId <= 0) continue;
-        const base = {
-          accountId,
-          accountName: resolveAccountDisplayName(account),
-          accountStatus: account?.status || "-",
-          siteId: account?.site?.id,
-          siteName: account?.site?.name || "-",
-          siteUrl: account?.site?.url,
-          sitePlatform: account?.site?.platform,
-        };
-        let accountRows: AccountGroupRow[] = [];
-        try {
-          const result = await api.getAccountTokenGroups(accountId);
-          const rawGroups = Array.isArray(result?.groupOptions)
-            ? result.groupOptions
-            : Array.isArray(result?.groups)
-              ? result.groups
-              : [];
-          const groups = rawGroups
-            .map(normalizeGroupOption)
-            .filter(Boolean) as AccountGroupOption[];
-          const uniqueGroups = new Map<string, AccountGroupOption>();
-          for (const group of groups.length > 0
-            ? groups
-            : [{ value: "default", name: "default" }]) {
-            const existing = uniqueGroups.get(group.value);
-            uniqueGroups.set(group.value, existing
+  const loadAccountGroupSnapshots = async () => {
+    const requestId = ++groupLoadSeqRef.current;
+    setAccountGroupsLoading(true);
+    try {
+      const view = (await api.getAccountTokenGroupSnapshots()) as AccountTokenGroupSnapshotView | null;
+      if (groupLoadSeqRef.current !== requestId) return;
+      applyAccountGroupSnapshot(view);
+    } catch (error: any) {
+      if (groupLoadSeqRef.current === requestId) {
+        setAccountGroupsRefreshing(false);
+      }
+      toast.error(error?.message || "加载分组快照失败");
+    } finally {
+      if (groupLoadSeqRef.current === requestId) {
+        setAccountGroupsLoading(false);
+      }
+    }
+  };
+
+  // 手动刷新：等这一轮上游刷新跑完再重新读取快照，保证按钮状态与结果一致。
+  const refreshAccountGroups = async () => {
+    setAccountGroupsLoading(true);
+    setAccountGroupsRefreshing(true);
+    try {
+      await api.refreshAccountTokenGroupSnapshots({ wait: true });
+      await loadAccountGroupSnapshots();
+    } catch (error: any) {
+      toast.error(error?.message || "刷新上游分组失败");
+      setAccountGroupsRefreshing(false);
+      setAccountGroupsLoading(false);
+    }
+  };
+
+  const upstreamGroupRows = useMemo<AccountGroupRow[]>(() => {
+    const snapshotByAccount = new Map<
+      number,
+      { groups: AccountGroupOption[]; updatedAt: number }
+    >();
+    for (const entry of accountGroupSnapshot?.snapshots || []) {
+      const accountId = Number(entry?.accountId);
+      if (!Number.isFinite(accountId) || accountId <= 0) continue;
+      const groups = (Array.isArray(entry?.groups) ? entry.groups : [])
+        .map((group) => normalizeGroupOption(group))
+        .filter(Boolean) as AccountGroupOption[];
+      snapshotByAccount.set(accountId, {
+        groups:
+          groups.length > 0 ? groups : [{ value: "default", name: "default" }],
+        updatedAt: Number(entry?.updatedAt) || 0,
+      });
+    }
+
+    const failureByAccount = new Map<number, string>();
+    for (const entry of accountGroupSnapshot?.failures || []) {
+      const accountId = Number(entry?.accountId);
+      if (!Number.isFinite(accountId) || accountId <= 0) continue;
+      failureByAccount.set(
+        accountId,
+        String(entry?.message || "拉取上游分组失败"),
+      );
+    }
+
+    const rows: AccountGroupRow[] = [];
+    for (const account of sortedAccounts) {
+      if (resolveAccountCredentialMode(account) === "apikey") continue;
+      const accountId = Number(account?.id);
+      if (!Number.isFinite(accountId) || accountId <= 0) continue;
+      const base = {
+        accountId,
+        accountName: resolveAccountDisplayName(account),
+        accountStatus: account?.status || "-",
+        siteId: account?.site?.id,
+        siteName: account?.site?.name || "-",
+        siteUrl: account?.site?.url,
+        sitePlatform: account?.site?.platform,
+      };
+      const snapshot = snapshotByAccount.get(accountId);
+
+      if (snapshot) {
+        const uniqueGroups = new Map<string, AccountGroupOption>();
+        for (const group of snapshot.groups) {
+          const existing = uniqueGroups.get(group.value);
+          uniqueGroups.set(
+            group.value,
+            existing
               ? {
                   ...existing,
                   id: existing.id || group.id,
@@ -554,52 +622,59 @@ export default function Accounts() {
                     group.name !== group.value
                       ? group.name
                       : existing.name,
+                  description: existing.description ?? group.description,
                   rateMultiplier:
                     existing.rateMultiplier ?? group.rateMultiplier,
                 }
-              : group);
-          }
-          accountRows = Array.from(uniqueGroups.values()).map((group) => ({
-              ...base,
-              key: `${accountId}:${group.value}`,
-              groupValue: group.value,
-              groupName: group.name || group.value,
-              groupId: group.id,
-              rateMultiplier:
-                typeof group.rateMultiplier === "number"
-                  ? group.rateMultiplier
-                  : null,
-              loadStatus: "loaded",
-            }));
-        } catch (error: any) {
-          accountRows = [{
-            ...base,
-            key: `${accountId}:__error`,
-            groupValue: "-",
-            groupName: "拉取失败",
-            rateMultiplier: null,
-            loadStatus: "failed",
-            errorMessage: error?.message || "拉取上游分组失败",
-          }];
+              : group,
+          );
         }
-
-        if (groupLoadSeqRef.current === requestId) {
-          setUpstreamGroupRows((current) => {
-            const nextRows = [
-              ...current.filter((row) => row.accountId !== accountId),
-              ...accountRows,
-            ];
-            return nextRows.sort(compareAccountGroupRows);
+        for (const group of uniqueGroups.values()) {
+          rows.push({
+            ...base,
+            key: `${accountId}:${group.value}`,
+            groupValue: group.value,
+            groupName: group.name || group.value,
+            groupId: group.id,
+            ...(group.description
+              ? { groupDescription: group.description }
+              : {}),
+            rateMultiplier:
+              typeof group.rateMultiplier === "number"
+                ? group.rateMultiplier
+                : null,
+            loadStatus: "loaded",
           });
         }
+        continue;
       }
-    });
 
-    await Promise.all(workers);
-    if (groupLoadSeqRef.current !== requestId) return;
-    setAccountGroupsLoading(false);
-    setAccountGroupsLoaded(true);
-  };
+      const failureMessage = failureByAccount.get(accountId);
+      if (failureMessage) {
+        rows.push({
+          ...base,
+          key: `${accountId}:__error`,
+          groupValue: "-",
+          groupName: "拉取失败",
+          rateMultiplier: null,
+          loadStatus: "failed",
+          errorMessage: failureMessage,
+        });
+        continue;
+      }
+
+      rows.push({
+        ...base,
+        key: `${accountId}:__pending`,
+        groupValue: "-",
+        groupName: "未查询",
+        rateMultiplier: null,
+        loadStatus: "pending",
+      });
+    }
+
+    return rows.sort(compareAccountGroupRows);
+  }, [accountGroupSnapshot, sortedAccounts]);
 
   const visibleGroupRows = useMemo(() => {
     const normalizedQuery = groupSearch.trim().toLowerCase();
@@ -614,6 +689,7 @@ export default function Accounts() {
         row.groupValue,
         row.groupName,
         row.groupId,
+        row.groupDescription,
         row.rateMultiplier,
         row.errorMessage,
       ];
@@ -623,16 +699,30 @@ export default function Accounts() {
     });
   }, [upstreamGroupRows, groupSearch]);
   const hasGroupSearch = groupSearch.trim().length > 0;
+  const groupLoadedRowCount = upstreamGroupRows.filter(
+    (row) => row.loadStatus === "loaded",
+  ).length;
   const groupLoadFailedCount = upstreamGroupRows.filter(
     (row) => row.loadStatus === "failed",
   ).length;
+  const groupPendingAccountCount = new Set(
+    upstreamGroupRows
+      .filter((row) => row.loadStatus === "pending")
+      .map((row) => row.accountId),
+  ).size;
   const groupEligibleAccountCount = sortedAccounts.filter(
     (account) => resolveAccountCredentialMode(account) !== "apikey",
   ).length;
+  const groupLastRefreshLabel = accountGroupSnapshot?.lastRefreshAt
+    ? formatMonthDayTimeLocal(
+        new Date(accountGroupSnapshot.lastRefreshAt).toISOString(),
+      )
+    : "";
 
+  // 进入分组页只读取一次服务端快照；上游刷新由后端定时任务负责，前端不轮询。
   useEffect(() => {
     if (activeSegment !== "groups" || !loaded) return;
-    void loadUpstreamAccountGroups();
+    void loadAccountGroupSnapshots();
   }, [activeSegment, loaded, accounts]);
 
   const hasAccountSearch = accountSearch.trim().length > 0;
@@ -1861,7 +1951,7 @@ export default function Accounts() {
                   data-testid="account-groups-search-input"
                   value={groupSearch}
                   onChange={(event) => setGroupSearch(event.target.value)}
-                  placeholder="搜索账号 / 站点 / 分组 / 倍率"
+                  placeholder="搜索账号 / 站点 / 分组 / 倍率 / 描述"
                   style={{
                     ...inputStyle,
                     height: 34,
@@ -1872,14 +1962,19 @@ export default function Accounts() {
             )}
             <button
               type="button"
-              onClick={loadUpstreamAccountGroups}
-              disabled={accountGroupsLoading}
+              onClick={refreshAccountGroups}
+              disabled={accountGroupsLoading || accountGroupsRefreshing}
               className="btn btn-soft-primary"
             >
               {accountGroupsLoading ? (
                 <>
                   <span className="spinner spinner-sm" />
-                  拉取中...
+                  刷新中...
+                </>
+              ) : accountGroupsRefreshing ? (
+                <>
+                  <span className="spinner spinner-sm" />
+                  后台刷新中...
                 </>
               ) : (
                 "刷新上游分组"
@@ -1909,7 +2004,7 @@ export default function Accounts() {
                     data-testid="account-groups-mobile-search-input"
                     value={groupSearch}
                     onChange={(event) => setGroupSearch(event.target.value)}
-                    placeholder="搜索账号 / 站点 / 分组 / 倍率"
+                    placeholder="搜索账号 / 站点 / 分组 / 倍率 / 描述"
                     style={inputStyle}
                   />
                 </div>
@@ -1917,16 +2012,21 @@ export default function Accounts() {
                   type="button"
                   onClick={async () => {
                     setShowMobileTools(false);
-                    await loadUpstreamAccountGroups();
+                    await refreshAccountGroups();
                   }}
-                  disabled={accountGroupsLoading}
+                  disabled={accountGroupsLoading || accountGroupsRefreshing}
                   className="btn btn-ghost"
                   style={{ border: "1px solid var(--color-border)" }}
                 >
                   {accountGroupsLoading ? (
                     <>
                       <span className="spinner spinner-sm" />
-                      拉取中...
+                      刷新中...
+                    </>
+                  ) : accountGroupsRefreshing ? (
+                    <>
+                      <span className="spinner spinner-sm" />
+                      后台刷新中...
                     </>
                   ) : (
                     "刷新上游分组"
@@ -2144,18 +2244,22 @@ export default function Accounts() {
           >
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <span className="badge badge-info" style={{ fontSize: 11 }}>
-                上游实时拉取
+                服务端定时刷新
               </span>
               <span style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                账号 {groupEligibleAccountCount} 个 · 分组{" "}
-                {upstreamGroupRows.filter((row) => row.loadStatus === "loaded").length}{" "}
-                条
+                账号 {groupEligibleAccountCount} 个 · 分组 {groupLoadedRowCount} 条
+                {groupPendingAccountCount > 0
+                  ? ` · 待查询 ${groupPendingAccountCount} 个账号`
+                  : ""}
                 {groupLoadFailedCount > 0
                   ? ` · 失败 ${groupLoadFailedCount} 个账号`
                   : ""}
+                {groupLastRefreshLabel
+                  ? ` · 上次刷新 ${groupLastRefreshLabel}`
+                  : " · 等待首次刷新"}
               </span>
             </div>
-            {accountGroupsLoading && (
+            {(accountGroupsLoading || accountGroupsRefreshing) && (
               <span
                 style={{
                   display: "inline-flex",
@@ -2166,7 +2270,7 @@ export default function Accounts() {
                 }}
               >
                 <span className="spinner spinner-sm" />
-                正在向上游查询分组...
+                {accountGroupsLoading ? "加载分组快照..." : "服务端刷新上游分组中..."}
               </span>
             )}
           </div>
@@ -2180,16 +2284,27 @@ export default function Accounts() {
                     title={row.groupName}
                     headerActions={
                       <span
-                        className={`badge ${row.loadStatus === "failed" ? "badge-error" : "badge-success"}`}
+                        className={`badge ${row.loadStatus === "failed" ? "badge-error" : row.loadStatus === "pending" ? "badge-muted" : "badge-success"}`}
                         style={{ fontSize: 10 }}
                       >
-                        {row.loadStatus === "failed" ? "失败" : "可用"}
+                        {row.loadStatus === "failed"
+                          ? "失败"
+                          : row.loadStatus === "pending"
+                            ? "待查询"
+                            : "可用"}
                       </span>
                     }
                   >
                     <MobileField label="分组值" value={row.groupValue} />
                     {row.groupId ? (
                       <MobileField label="分组 ID" value={row.groupId} />
+                    ) : null}
+                    {row.groupDescription ? (
+                      <MobileField
+                        label="分组描述"
+                        stacked
+                        value={row.groupDescription}
+                      />
                     ) : null}
                     <MobileField label="倍率" value={formatGroupRateMultiplier(row.rateMultiplier)} />
                     <MobileField label="账号" value={`${row.accountName} (#${row.accountId})`} />
@@ -2218,6 +2333,7 @@ export default function Accounts() {
                     <th>站点</th>
                     <th>分组名称</th>
                     <th>分组值</th>
+                    <th>分组描述</th>
                     <th>倍率</th>
                     <th>状态</th>
                   </tr>
@@ -2266,16 +2382,45 @@ export default function Accounts() {
                       <td style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
                         {row.groupValue}
                       </td>
+                      <td
+                        style={{
+                          maxWidth: 240,
+                          fontSize: 12,
+                          color: row.groupDescription
+                            ? "var(--color-text-secondary)"
+                            : "var(--color-text-muted)",
+                        }}
+                      >
+                        {row.groupDescription ? (
+                          <span
+                            style={{
+                              display: "block",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                            data-tooltip={row.groupDescription}
+                          >
+                            {row.groupDescription}
+                          </span>
+                        ) : (
+                          "-"
+                        )}
+                      </td>
                       <td style={{ fontVariantNumeric: "tabular-nums" }}>
                         {formatGroupRateMultiplier(row.rateMultiplier)}
                       </td>
                       <td>
                         <span
-                          className={`badge ${row.loadStatus === "failed" ? "badge-error" : "badge-success"}`}
+                          className={`badge ${row.loadStatus === "failed" ? "badge-error" : row.loadStatus === "pending" ? "badge-muted" : "badge-success"}`}
                           style={{ fontSize: 11 }}
                           data-tooltip={row.errorMessage || undefined}
                         >
-                          {row.loadStatus === "failed" ? "拉取失败" : "可用"}
+                          {row.loadStatus === "failed"
+                            ? "拉取失败"
+                            : row.loadStatus === "pending"
+                              ? "待查询"
+                              : "可用"}
                         </span>
                         {row.errorMessage ? (
                           <div
@@ -2316,18 +2461,18 @@ export default function Accounts() {
               </svg>
               <div className="empty-state-title">
                 {accountGroupsLoading
-                  ? "正在拉取上游分组"
+                  ? "正在加载分组快照"
                   : hasGroupSearch
                     ? "未找到匹配分组"
-                    : accountGroupsLoaded
+                    : upstreamGroupRows.length > 0
                       ? "暂无可用分组"
-                      : "等待拉取上游分组"}
+                      : "等待加载分组快照"}
               </div>
               <div className="empty-state-desc">
                 {hasGroupSearch
                   ? "请调整关键词，支持账号、站点、分组名称和值查询"
                   : groupEligibleAccountCount > 0
-                    ? "分组页会直接向各账号上游查询可用分组。"
+                    ? "分组结果由服务端定时从上游刷新并持久化，进入页面直接读取缓存；也可点「刷新上游分组」立即更新。"
                     : "当前没有可查询分组的 Session 连接。"}
               </div>
               {hasGroupSearch && (

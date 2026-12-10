@@ -62,6 +62,10 @@ import {
   startManagedSessionRefreshScheduler,
   stopManagedSessionRefreshScheduler,
 } from './services/managedSessionScheduler.js';
+import {
+  startAccountTokenGroupRefreshScheduler,
+  stopAccountTokenGroupRefreshScheduler,
+} from './services/accountTokenGroupRefreshScheduler.js';
 import { startUpdateCenterPolling, stopUpdateCenterPolling } from './services/updateCenterPollingService.js';
 import {
   startAdminSnapshotWarmScheduler,
@@ -284,6 +288,7 @@ startModelAvailabilityProbeScheduler();
 startChannelRecoveryProbeScheduler();
 startSub2ApiManagedRefreshScheduler();
 startManagedSessionRefreshScheduler();
+startAccountTokenGroupRefreshScheduler();
 startUpdateCenterPolling();
 startUsageAggregationProjectorScheduler();
 startAdminSnapshotWarmScheduler();
@@ -305,6 +310,7 @@ app.addHook('onClose', async () => {
   await stopAdminSnapshotWarmScheduler();
   await stopSub2ApiManagedRefreshScheduler();
   await stopManagedSessionRefreshScheduler();
+  await stopAccountTokenGroupRefreshScheduler();
   await stopOAuthLoopbackCallbackServers();
 });
 

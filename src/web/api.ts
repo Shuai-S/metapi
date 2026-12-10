@@ -1087,6 +1087,18 @@ export const api = {
     accountId: number,
     requestOptions: ApiRequestOptions = {},
   ) => request(`/api/account-tokens/groups/${accountId}`, requestOptions),
+  getAccountTokenGroupSnapshots: (requestOptions: ApiRequestOptions = {}) =>
+    request("/api/account-tokens/groups", requestOptions),
+  refreshAccountTokenGroupSnapshots: (
+    data: { accountIds?: number[]; wait?: boolean } = {},
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request("/api/account-tokens/groups/refresh", {
+      ...requestOptions,
+      method: "POST",
+      body: JSON.stringify(data),
+      timeoutMs: requestOptions.timeoutMs ?? (data.wait ? 150_000 : 30_000),
+    }),
   setDefaultAccountToken: (
     id: number,
     requestOptions: ApiRequestOptions = {},

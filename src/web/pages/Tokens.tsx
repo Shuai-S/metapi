@@ -281,6 +281,25 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     };
   }, []);
 
+  const loadGroupOptionsForAccount = useCallback(
+    async (accountId: number) => {
+      try {
+        const snapshotView: any = await api.getAccountTokenGroupSnapshots();
+        const snapshot = (Array.isArray(snapshotView?.snapshots) ? snapshotView.snapshots : []).find(
+          (item: any) => Number(item?.accountId) === Number(accountId),
+        );
+        const cachedGroups = Array.isArray(snapshot?.groups) ? snapshot.groups : [];
+        if (cachedGroups.length > 0) {
+          return { groupOptions: cachedGroups };
+        }
+      } catch {
+        // 快照不可用时回退到单账号实时拉取
+      }
+      return api.getAccountTokenGroups(accountId);
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!showAdd || !form.accountId) {
       setGroupLoading(false);
@@ -290,7 +309,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
 
     let cancelled = false;
     setGroupLoading(true);
-    api.getAccountTokenGroups(form.accountId)
+    loadGroupOptionsForAccount(form.accountId)
       .then((res: any) => {
         if (cancelled) return;
         const nextOptions = normalizeGroupOptionsResponse(res);
@@ -314,7 +333,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     return () => {
       cancelled = true;
     };
-  }, [showAdd, form.accountId]);
+  }, [showAdd, form.accountId, loadGroupOptionsForAccount]);
 
   useEffect(() => {
     if (!editingToken?.id || !editingToken?.accountId) {
@@ -326,7 +345,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     const currentGroup = (editingToken?.tokenGroup || '').trim() || 'default';
     let cancelled = false;
     setEditGroupLoading(true);
-    api.getAccountTokenGroups(editingToken.accountId)
+    loadGroupOptionsForAccount(editingToken.accountId)
       .then((res: any) => {
         if (cancelled) return;
         setEditGroupOptions(normalizeGroupOptionsResponse(res, currentGroup));
@@ -347,7 +366,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     return () => {
       cancelled = true;
     };
-  }, [editingToken?.id, editingToken?.accountId]);
+  }, [editingToken?.id, editingToken?.accountId, loadGroupOptionsForAccount]);
 
   const accountClusteredTokens = useMemo(() => {
     const accountLabel = (token: any) => String(token?.account?.username || `account-${token?.accountId || 0}`).toLowerCase();
@@ -830,6 +849,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
           >
             {allVisibleTokensSelected ? '取消全选' : '全选可见项'}
           </button>
+
         </>
       ) : (
         <>
@@ -863,6 +883,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
           >
             {syncingAll ? <><span className="spinner spinner-sm" /> 同步中...</> : '同步全部账号'}
           </button>
+
         </>
       )}
       <button

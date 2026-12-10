@@ -291,10 +291,13 @@ function normalizeSub2ApiGroupItem(raw: unknown): StoredSub2ApiGroupInfo | null 
     ?? raw.group_ratio,
   );
 
+  const description = asNonEmptyString(raw.description ?? raw.desc ?? raw.remark ?? raw.note);
+
   return {
     value,
     ...(id ? { id } : {}),
     name: name ?? value,
+    ...(description ? { description } : {}),
     ...(rateMultiplier !== undefined ? { rateMultiplier } : {}),
   };
 }
@@ -320,6 +323,7 @@ function normalizeSub2ApiGroupItems(raw: unknown): StoredSub2ApiGroupInfo[] {
       name: existing.name === existing.value && normalized.name !== normalized.value
         ? normalized.name
         : existing.name,
+      description: existing.description || normalized.description,
       rateMultiplier: existing.rateMultiplier ?? normalized.rateMultiplier,
     });
   }
