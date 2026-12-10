@@ -381,7 +381,8 @@ describe('统一筛选组件', () => {
     expect(changes).toHaveBeenLastCalledWith('469');
     await click(control('展开选项'));
     expect(document.querySelectorAll('[role="option"]').length).toBe(470);
-  }, 15_000);
+    // 470 个选项在低配 CI 上单次展开约 7 秒，两次展开加筛选会接近 15 秒上限，这里放宽到 60 秒避免抖动。
+  }, 60_000);
 
   it('短选项保持选择器，长选项翻译系统标签并保留用户名称', async () => {
     localStorage.setItem('app_language', 'en');
