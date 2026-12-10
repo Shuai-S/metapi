@@ -43,7 +43,7 @@ function runtimeNodeMajor(): number {
   return Number.parseInt(process.versions.node.split('.')[0] || '0', 10);
 }
 
-function releaseManifest(version: string, entrypoint = 'server.js') {
+function releaseManifest(version: string, entrypoint = 'server.js', gitSha: string | null = null) {
   return {
     schemaVersion: 1,
     version,
@@ -53,6 +53,7 @@ function releaseManifest(version: string, entrypoint = 'server.js') {
     nodeMajor: runtimeNodeMajor(),
     entrypoint,
     migrationEntrypoint: 'migrate.js',
+    ...(gitSha ? { gitSha } : {}),
   };
 }
 
@@ -173,6 +174,114 @@ describe('docker runner', () => {
     expect(await readFile(join(second, 'server.js'), 'utf8')).toBe('ok');
     await expect(readFile(join(second, 'stale.txt'), 'utf8')).rejects.toThrow();
     expect(resolveSymlinkPointer(runtime, 'current')).toBe(second);
+  });
+
+  it('reinstalls the same version when the image carries a different build identity', async () => {
+    const root = await tempRoot();
+    const bootstrap = join(root, 'bootstrap');
+    const runtime = join(root, 'runtime');
+    const installed = join(runtime, 'releases', '1.0.0');
+    await mkdir(bootstrap, { recursive: true });
+    await writeFile(join(bootstrap, 'release.json'), JSON.stringify(releaseManifest('1.0.0', 'server.js', 'new-sha')));
+    await writeFile(join(bootstrap, 'server.js'), 'new');
+    await writeFile(join(bootstrap, 'migrate.js'), 'new-migrate');
+    await writeFile(join(bootstrap, 'added.txt'), 'added');
+    await mkdir(installed, { recursive: true });
+    await writeFile(join(installed, 'release.json'), JSON.stringify(releaseManifest('1.0.0', 'server.js', 'old-sha')));
+    await writeFile(join(installed, 'server.js'), 'old');
+    await writeFile(join(installed, 'migrate.js'), 'old-migrate');
+    await writeFile(join(installed, 'stale.txt'), 'remove me');
+    await symlink('releases/1.0.0', join(runtime, 'current'));
+
+    const selected = bootstrapRuntime(runtime, bootstrap);
+    expect(selected).toBe(installed);
+    expect(await readFile(join(selected, 'server.js'), 'utf8')).toBe('new');
+    expect(await readFile(join(selected, 'added.txt'), 'utf8')).toBe('added');
+    await expect(readFile(join(selected, 'stale.txt'), 'utf8')).rejects.toThrow();
+    expect(await readlink(join(runtime, 'current'))).toBe('releases/1.0.0');
+    expect(readPending(runtime)).toMatchObject({ targetVersion: '1.0.0', previousVersion: '1.0.0' });
+  });
+
+  it('keeps an older rollback target when a same-version build is reinstalled', async () => {
+    const root = await tempRoot();
+    const bootstrap = join(root, 'bootstrap');
+    const runtime = join(root, 'runtime');
+    const current = join(runtime, 'releases', '1.0.0');
+    const previous = join(runtime, 'releases', '0.9.0');
+    for (const [path, version, sha] of [[bootstrap, '1.0.0', 'new-sha'], [current, '1.0.0', 'old-sha'], [previous, '0.9.0', 'older-sha']] as const) {
+      await mkdir(path, { recursive: true });
+      await writeFile(join(path, 'release.json'), JSON.stringify(releaseManifest(version, 'server.js', sha)));
+      await writeFile(join(path, 'server.js'), version === '1.0.0' && path === bootstrap ? 'new' : 'old');
+      await writeFile(join(path, 'migrate.js'), 'ok');
+    }
+    await symlink('releases/1.0.0', join(runtime, 'current'));
+    await symlink('releases/0.9.0', join(runtime, 'previous'));
+
+    expect(bootstrapRuntime(runtime, bootstrap)).toBe(current);
+    expect(await readFile(join(current, 'server.js'), 'utf8')).toBe('new');
+    expect(await readlink(join(runtime, 'current'))).toBe('releases/1.0.0');
+    expect(await readlink(join(runtime, 'previous'))).toBe('releases/0.9.0');
+    expect(readPending(runtime)).toMatchObject({ targetVersion: '1.0.0', previousVersion: '0.9.0' });
+  });
+
+  it('keeps the installed release when the image build identity matches', async () => {
+    const root = await tempRoot();
+    const bootstrap = join(root, 'bootstrap');
+    const runtime = join(root, 'runtime');
+    const installed = join(runtime, 'releases', '1.0.0');
+    await mkdir(bootstrap, { recursive: true });
+    await writeFile(join(bootstrap, 'release.json'), JSON.stringify(releaseManifest('1.0.0', 'server.js', 'same-sha')));
+    await writeFile(join(bootstrap, 'server.js'), 'new');
+    await writeFile(join(bootstrap, 'migrate.js'), 'new-migrate');
+    await mkdir(installed, { recursive: true });
+    await writeFile(join(installed, 'release.json'), JSON.stringify(releaseManifest('1.0.0', 'server.js', 'same-sha')));
+    await writeFile(join(installed, 'server.js'), 'old');
+    await writeFile(join(installed, 'migrate.js'), 'old-migrate');
+    await symlink('releases/1.0.0', join(runtime, 'current'));
+
+    expect(bootstrapRuntime(runtime, bootstrap)).toBe(installed);
+    expect(await readFile(join(installed, 'server.js'), 'utf8')).toBe('old');
+    expect(readPending(runtime)).toBeNull();
+  });
+
+  it('keeps the installed release when the image has no build identity', async () => {
+    const root = await tempRoot();
+    const bootstrap = join(root, 'bootstrap');
+    const runtime = join(root, 'runtime');
+    const installed = join(runtime, 'releases', '1.0.0');
+    await mkdir(bootstrap, { recursive: true });
+    await writeFile(join(bootstrap, 'release.json'), JSON.stringify(releaseManifest('1.0.0')));
+    await writeFile(join(bootstrap, 'server.js'), 'new');
+    await writeFile(join(bootstrap, 'migrate.js'), 'new-migrate');
+    await mkdir(installed, { recursive: true });
+    await writeFile(join(installed, 'release.json'), JSON.stringify(releaseManifest('1.0.0')));
+    await writeFile(join(installed, 'server.js'), 'old');
+    await writeFile(join(installed, 'migrate.js'), 'old-migrate');
+    await symlink('releases/1.0.0', join(runtime, 'current'));
+
+    expect(bootstrapRuntime(runtime, bootstrap)).toBe(installed);
+    expect(await readFile(join(installed, 'server.js'), 'utf8')).toBe('old');
+    expect(readPending(runtime)).toBeNull();
+  });
+
+  it('adopts a build identity when the installed release predates it', async () => {
+    const root = await tempRoot();
+    const bootstrap = join(root, 'bootstrap');
+    const runtime = join(root, 'runtime');
+    const installed = join(runtime, 'releases', '1.0.0');
+    await mkdir(bootstrap, { recursive: true });
+    await writeFile(join(bootstrap, 'release.json'), JSON.stringify(releaseManifest('1.0.0', 'server.js', 'first-sha')));
+    await writeFile(join(bootstrap, 'server.js'), 'new');
+    await writeFile(join(bootstrap, 'migrate.js'), 'new-migrate');
+    await mkdir(installed, { recursive: true });
+    await writeFile(join(installed, 'release.json'), JSON.stringify(releaseManifest('1.0.0')));
+    await writeFile(join(installed, 'server.js'), 'old');
+    await writeFile(join(installed, 'migrate.js'), 'old-migrate');
+    await symlink('releases/1.0.0', join(runtime, 'current'));
+
+    expect(bootstrapRuntime(runtime, bootstrap)).toBe(installed);
+    expect(await readFile(join(installed, 'server.js'), 'utf8')).toBe('new');
+    expect(JSON.parse(await readFile(join(installed, 'release.json'), 'utf8'))).toMatchObject({ gitSha: 'first-sha' });
   });
 
   it('keeps pointer targets inside releases and switches current/previous atomically', async () => {

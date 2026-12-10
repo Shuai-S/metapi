@@ -27,7 +27,7 @@ describe('docker and release workflows', () => {
     expect(dockerfile).toContain('/usr/local/bin/cosign');
     expect(dockerfile).toContain('rm -rf node_modules/@resvg/resvg-js-linux-*-musl');
     expect(dockerfile).toContain('VOLUME ["/app/data", "/app/runtime"]');
-    expect(dockerfile).toContain('TARGETARCH="${TARGETARCH}" node scripts/release/release-metadata.mjs');
+    expect(dockerfile).toContain('TARGETARCH="${TARGETARCH}" GITHUB_SHA="${GIT_SHA}" node scripts/release/release-metadata.mjs');
     expect(dockerfile).toContain('npm rebuild better-sqlite3 --no-audit --no-fund');
     expect(dockerfile).toContain("find node_modules -type f -name 'test_extension.node' -delete");
     expect(dockerfile).toContain('find /tmp/metapi-bootstrap -type l -delete');
@@ -57,6 +57,14 @@ describe('docker and release workflows', () => {
     const dockerfile = readFileSync(resolve(process.cwd(), 'docker/Dockerfile'), 'utf8');
     expect(dockerfile).not.toMatch(/KUBECTL_VERSION|HELM_VERSION|dl\.k8s\.io|get\.helm\.sh/i);
     expect(dockerfile).toContain('npm prune --omit=dev');
+  });
+
+  it('stamps the image git identity so same-version rebuilds refresh the runtime', () => {
+    const dockerfile = readFileSync(resolve(process.cwd(), 'docker/Dockerfile'), 'utf8');
+    const imageWorkflow = readFileSync(resolve(process.cwd(), '.github/workflows/docker-image.yml'), 'utf8');
+    expect(dockerfile).toContain('ARG GIT_SHA=""');
+    expect(imageWorkflow).toContain('GIT_SHA=${{ github.sha }}');
+    expect(imageWorkflow).toContain('type=sha,format=long');
   });
 
   it('derives image names from the configured Docker Hub secret', () => {

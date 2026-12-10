@@ -37,9 +37,16 @@ The official release process uses Sigstore to sign the checksum manifest. The ap
 then verifies the server artifact for the corresponding architecture.
 
 `/app/runtime` stores version directories, current/previous version pointers, and transaction state across restarts;
-rebuilding the container does not overwrite installed versions. The application downloads only the server artifact
+rebuilding the container reuses installed versions by default. The application downloads only the server artifact
 matching the current Linux `amd64`/`arm64` from the official Metapi GitHub Release, and completes
 HTTPS, domain, size, SHA-256, archive, architecture, and Node major version validation before switching.
+
+Official Docker images record the build commit (`gitSha`) in `release.json`. On startup, when the image version
+matches the installed version but the build commit differs (for example, the same version rebuilt from newer code),
+the Runner replaces that release in the runtime volume with the image bootstrap and runs the usual health check, so
+pulling a same-version image still takes effect. Images without a build commit keep the version-only comparison and
+are not reinstalled repeatedly. The version itself must still be `X.Y.Z` or `X.Y.Z-dev.N`; timestamps or other
+suffixes are not valid version strings.
 
 After enabling Update Center, select "Stable" or "Development", save, and then click "Check for Updates":
 

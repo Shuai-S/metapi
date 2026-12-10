@@ -3,6 +3,7 @@ FROM node:25-bookworm-slim AS builder
 WORKDIR /app
 
 ARG TARGETARCH
+ARG GIT_SHA=""
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 make g++ ca-certificates curl \
@@ -53,7 +54,7 @@ RUN mkdir -p /tmp/metapi-bootstrap \
   && cp -a node_modules /tmp/metapi-bootstrap/node_modules \
   && find /tmp/metapi-bootstrap -type l -delete \
   && case "$TARGETARCH" in amd64|arm64) ;; *) echo "Unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; esac \
-  && TARGETARCH="${TARGETARCH}" node scripts/release/release-metadata.mjs /tmp/metapi-bootstrap/release.json
+  && TARGETARCH="${TARGETARCH}" GITHUB_SHA="${GIT_SHA}" node scripts/release/release-metadata.mjs /tmp/metapi-bootstrap/release.json
 
 FROM node:25-bookworm-slim
 

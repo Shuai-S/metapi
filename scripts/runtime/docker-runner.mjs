@@ -270,21 +270,65 @@ function restorePointer(runtime, name, releaseRoot) {
   rmSync(pointerPath(runtime, name), { force: true });
 }
 
+function buildIdentity(manifest) {
+  const gitSha = normalize(manifest?.gitSha).toLowerCase();
+  return gitSha || null;
+}
+
+// A rebuilt image keeps the package version but changes gitSha.  Older images
+// did not publish an identity, so treat those as "same build" to avoid
+// reinstalling on every container start.
+export function sameBuildIdentity(installedManifest, imageManifest) {
+  const imageIdentity = buildIdentity(imageManifest);
+  if (!imageIdentity) return true;
+  return buildIdentity(installedManifest) === imageIdentity;
+}
+
+// Replace the contents of an already-installed release without renaming the
+// release directory (pointer targets are version-derived).  The swap is done
+// with two renames inside the same volume so a crash leaves either the old or
+// the new tree at the canonical path.
+function replaceInstalledRelease(runtime, bootstrap, destination, version) {
+  const stagingRoot = join(runtime, 'staging');
+  const staged = join(stagingRoot, `bootstrap-${version}-${process.pid}`);
+  const retired = join(stagingRoot, `replaced-${version}-${process.pid}`);
+  rmSync(staged, { recursive: true, force: true });
+  rmSync(retired, { recursive: true, force: true });
+  cpSync(bootstrap, staged, { recursive: true, force: true });
+  let movedInstalled = false;
+  try {
+    renameSync(destination, retired);
+    movedInstalled = true;
+  } catch (error) {
+    if ((error?.code ?? error?.cause?.code) !== 'ENOENT') throw error;
+  }
+  try {
+    renameSync(staged, destination);
+  } catch (error) {
+    if (movedInstalled) renameSync(retired, destination);
+    throw error;
+  }
+  rmSync(retired, { recursive: true, force: true });
+}
+
 function bootstrapRuntime(runtime, bootstrap, onSkipped = (_reason) => {}) {
   ensureRuntimeLayout(runtime);
   const current = resolveSymlinkPointer(runtime, 'current');
   const manifest = readManifest(bootstrap);
   const pending = readPending(runtime);
   if (current && pending) return current;
+  let replaceSameVersion = false;
   if (current) {
     const currentManifest = readManifest(current);
     // A container restart must not opt a user into another release channel.
     if (currentManifest.channel !== manifest.channel) return current;
     const comparison = compareVersions(currentManifest.version, manifest.version);
-    if (comparison === null || comparison >= 0) return current;
+    if (comparison === null || comparison > 0) return current;
+    replaceSameVersion = comparison === 0 && !sameBuildIdentity(currentManifest, manifest);
+    if (comparison === 0 && !replaceSameVersion) return current;
     // After rollback, previous points to the release the runtime left.
     const previousVersion = pointerVersion(runtime, 'previous');
-    if (previousVersion && compareVersions(previousVersion, manifest.version) >= 0) return current;
+    if (!replaceSameVersion && previousVersion && compareVersions(previousVersion, manifest.version) >= 0) return current;
   }
   if (current) {
     try { assertDatabaseCompatibility(runtime, manifest, true); } catch (error) {
@@ -295,47 +339,62 @@ function bootstrapRuntime(runtime, bootstrap, onSkipped = (_reason) => {}) {
     }
   }
   const destination = join(runtime, 'releases', manifest.version);
+  let destinationInstalled = false;
   let destinationReady = false;
   let destinationExists = false;
   let destinationDetails = null;
-  try {
-    destinationDetails = lstatSync(destination);
-    destinationExists = true;
-    if (!destinationDetails.isDirectory() || destinationDetails.isSymbolicLink()) {
-      throw new Error('release destination is not a real directory');
-    }
-    const installedManifest = readManifest(destination);
-    if (installedManifest.version !== manifest.version
-      || JSON.stringify(installedManifest.databaseCompatibility) !== JSON.stringify(manifest.databaseCompatibility)) {
-      throw new Error('installed bootstrap destination does not match image manifest');
-    }
+  if (replaceSameVersion) {
+    replaceInstalledRelease(runtime, bootstrap, destination, manifest.version);
+    destinationInstalled = true;
     destinationReady = true;
-  } catch (error) {
-    if (destinationExists) {
-      if (destinationDetails?.isSymbolicLink()
-        || ['current', 'previous'].some((name) => {
-          const target = readlinkSafeSync(pointerPath(runtime, name));
-          return target && resolve(runtime, target) === destination;
-        })) throw error;
-      rmSync(destination, { recursive: true, force: true });
-    } else if ((error?.code ?? error?.cause?.code) !== 'ENOENT') {
-      throw error;
+  }
+  if (!destinationInstalled) {
+    try {
+      destinationDetails = lstatSync(destination);
+      destinationExists = true;
+      if (!destinationDetails.isDirectory() || destinationDetails.isSymbolicLink()) {
+        throw new Error('release destination is not a real directory');
+      }
+      const installedManifest = readManifest(destination);
+      if (installedManifest.version !== manifest.version
+        || JSON.stringify(installedManifest.databaseCompatibility) !== JSON.stringify(manifest.databaseCompatibility)) {
+        throw new Error('installed bootstrap destination does not match image manifest');
+      }
+      destinationReady = true;
+    } catch (error) {
+      if (destinationExists) {
+        if (destinationDetails?.isSymbolicLink()
+          || ['current', 'previous'].some((name) => {
+            const target = readlinkSafeSync(pointerPath(runtime, name));
+            return target && resolve(runtime, target) === destination;
+          })) throw error;
+        rmSync(destination, { recursive: true, force: true });
+      } else if ((error?.code ?? error?.cause?.code) !== 'ENOENT') {
+        throw error;
+      }
     }
   }
   if (!destinationReady) cpSync(bootstrap, destination, { recursive: true, force: true });
   if (current) {
+    // A same-version rebuild cannot roll back to the previous contents of this
+    // directory, so keep pointing "previous" at an older version when one is
+    // still recorded; otherwise the rollback target is this same release.
+    const previousRelease = replaceSameVersion ? resolveSymlinkPointer(runtime, 'previous') : null;
+    const rollbackTarget = previousRelease && readManifest(previousRelease).version !== manifest.version
+      ? previousRelease
+      : current;
     writePending(runtime, {
       schemaVersion: 1,
       taskId: `bootstrap-${process.pid}`,
       targetVersion: manifest.version,
-      previousVersion: readManifest(current).version,
+      previousVersion: readManifest(rollbackTarget).version,
       phase: 'health-check',
       rollbackBudget: 1,
       reason: 'bootstrap',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     });
-    switchPointers(runtime, destination, current);
+    switchPointers(runtime, destination, rollbackTarget);
     return destination;
   }
   switchPointers(runtime, destination);
