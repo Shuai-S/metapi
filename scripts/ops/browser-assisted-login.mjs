@@ -18,7 +18,7 @@
  *   2) --creds 指定的 JSON 文件 [{id,email,password}]
  *
  * 用法：
- *   METAPI_AUTH_TOKEN=$(ssh home-1 'docker exec metapi-prod printenv AUTH_TOKEN') \\
+ *   METAPI_AUTH_TOKEN=$(ssh home-services 'docker exec metapi-prod printenv AUTH_TOKEN') \\
  *     node scripts/ops/browser-assisted-login.mjs --ids 11,68,93 --dry-run
  *
  * 参数：
