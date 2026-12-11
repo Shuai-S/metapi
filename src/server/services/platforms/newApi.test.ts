@@ -25,6 +25,8 @@ const BALANCE_FAIL_TOKEN = 'balance-fail-token';
 const BALANCE_SHIELD_FAILURE_TOKEN = 'balance-shield-failure-token';
 const GROUP_EXPIRED_TOKEN = 'group-expired-token';
 const GROUP_METADATA_TOKEN = 'group-metadata-token';
+const GROUP_MASKED_TOKEN = 'group-masked-token';
+const GROUP_REVEALED_KEY = 'sk-revealed-api-key';
 const SHIELD_LOGIN_USERNAME = 'shield-user';
 const SHIELD_LOGIN_PASSWORD = 'shield-pass';
 const SHIELD_LOGIN_TOKEN = 'login-session-token';
@@ -195,6 +197,14 @@ describe('NewApiAdapter', () => {
         return;
       }
 
+      if (req.url === '/api/token/199/key' && req.method === 'POST') {
+        if (req.headers.authorization === `Bearer ${GROUP_MASKED_TOKEN}`) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: true, data: { key: GROUP_REVEALED_KEY } }));
+          return;
+        }
+      }
+
       if (req.url?.startsWith('/api/token/')) {
         if (typeof req.headers.authorization === 'string' && req.headers.authorization === `Bearer auth_token=${AUTH_TOKEN_SIGNIN_ONLY_TOKEN}`) {
           res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -276,6 +286,24 @@ describe('NewApiAdapter', () => {
                 {
                   key: 'group-api-key',
                   name: 'group-token',
+                  group: 'vip',
+                  status: 1,
+                },
+              ],
+            },
+          }));
+          return;
+        }
+
+        if (req.headers.authorization === `Bearer ${GROUP_MASKED_TOKEN}`) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            data: {
+              items: [
+                {
+                  id: 199,
+                  key: 'sk-1**********abcd',
+                  name: 'masked-token',
                   group: 'vip',
                   status: 1,
                 },
@@ -574,7 +602,7 @@ describe('NewApiAdapter', () => {
           res.end(JSON.stringify({ success: false, message: 'access token expired' }));
           return;
         }
-        if (typeof req.headers.authorization === 'string' && req.headers.authorization === `Bearer ${GROUP_METADATA_TOKEN}`) {
+        if (req.headers.authorization === `Bearer ${GROUP_METADATA_TOKEN}` || req.headers.authorization === `Bearer ${GROUP_MASKED_TOKEN}`) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ success: true, data: { vip: true } }));
           return;
@@ -587,7 +615,7 @@ describe('NewApiAdapter', () => {
       }
 
       if (req.url === '/api/user_group_map') {
-        if (typeof req.headers.authorization === 'string' && req.headers.authorization === `Bearer ${GROUP_METADATA_TOKEN}`) {
+        if (req.headers.authorization === `Bearer ${GROUP_METADATA_TOKEN}` || req.headers.authorization === `Bearer ${GROUP_MASKED_TOKEN}`) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             success: true,
@@ -952,6 +980,23 @@ describe('NewApiAdapter', () => {
         tokenGroupRateMultiplier: 2,
       },
     ]);
+  });
+
+  it('reveals masked api token keys through the token key endpoint', async () => {
+    const adapter = new NewApiAdapter();
+    const tokens = await adapter.getApiTokens(baseUrl, GROUP_MASKED_TOKEN);
+
+    expect(tokens).toEqual([
+      {
+        key: GROUP_REVEALED_KEY,
+        name: 'masked-token',
+        enabled: true,
+        tokenGroup: 'vip',
+        tokenGroupName: 'VIP',
+        tokenGroupRateMultiplier: 2,
+      },
+    ]);
+    expect(requests.some((request) => request.method === 'POST' && request.url === '/api/token/199/key')).toBe(true);
   });
 
   it('keeps group description from the group map', async () => {

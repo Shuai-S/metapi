@@ -1414,6 +1414,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         const tokens = normalizeOneApiTokens(items, TOKEN_GROUP_FIELDS);
         // 空令牌列表直接返回，避免为分组补齐额外请求并保持“有效空列表”语义。
         if (tokens.length === 0) return tokens;
+        await this.revealMaskedApiTokenKeys(baseUrl, accessToken, userId, tokens, items);
         return this.attachTokenGroupDetails(
           tokens,
           await this.fetchUserTokenGroups(baseUrl, accessToken, userId || undefined),
@@ -1432,5 +1433,64 @@ export class NewApiAdapter extends BasePlatformAdapter {
     }
 
     return [];
+  }
+
+  private isMaskedApiTokenKey(key: string): boolean {
+    return key.includes('*') || key.includes('…');
+  }
+
+  private readApiTokenId(item: any): number | null {
+    const raw = item?.id;
+    const id = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
+    return Number.isFinite(id) && id > 0 ? id : null;
+  }
+
+  private async revealApiTokenKey(
+    baseUrl: string,
+    accessToken: string,
+    userId: number | null,
+    tokenId: number,
+  ): Promise<string | null> {
+    try {
+      const res = await this.fetchJson<any>(`${baseUrl}/api/token/${tokenId}/key`, {
+        method: 'POST',
+        headers: this.authHeaders(accessToken, userId || undefined),
+      });
+      const key = typeof res?.data?.key === 'string' ? res.data.key.trim() : '';
+      return key || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async revealMaskedApiTokenKeys(
+    baseUrl: string,
+    accessToken: string,
+    userId: number | null,
+    tokens: ApiTokenInfo[],
+    items: any[],
+  ): Promise<void> {
+    const candidates: Array<{ token: ApiTokenInfo; id: number }> = [];
+    let tokenIndex = 0;
+    for (const item of items) {
+      const key = typeof item?.key === 'string' ? item.key.trim() : '';
+      if (!key) continue;
+      const token = tokens[tokenIndex++];
+      if (!token || !this.isMaskedApiTokenKey(token.key)) continue;
+      const id = this.readApiTokenId(item);
+      if (id) candidates.push({ token, id });
+    }
+
+    // 站点列表接口只返回打码 key；用 reveal 接口补齐明文，最多 4 个并发避免打爆上游。
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < candidates.length) {
+        const candidate = candidates[cursor];
+        cursor += 1;
+        const key = await this.revealApiTokenKey(baseUrl, accessToken, userId, candidate.id);
+        if (key) candidate.token.key = key;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, worker));
   }
 }
