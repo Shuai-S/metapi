@@ -724,11 +724,13 @@ const ACCOUNT_TOKEN_CATALOG_FETCH_CONCURRENCY = 12;
  * 20 行一页会等到 25 秒。这里只等一小段时间，超时就先返回 0 个模型，
  * 让后台继续把目录写进缓存，下次打开列表即可命中。
  */
-const ACCOUNT_TOKEN_CATALOG_WAIT_MS = 2500;
+const ACCOUNT_TOKEN_CATALOG_WAIT_MS = 1200;
 /** 列表不等待目录，但后台请求本身要留足时间：慢代理下 8 秒常常不够 20 行目录。 */
 const ACCOUNT_TOKEN_CATALOG_FETCH_TIMEOUT_MS = 20000;
 /** 逐个令牌探测同样不阻塞首屏：超时就先按「暂无模型信息」渲染，后台结果进缓存。 */
-const ACCOUNT_TOKEN_PROBE_WAIT_MS = 2500;
+const ACCOUNT_TOKEN_PROBE_WAIT_MS = 1200;
+/** 打开模型详情时用户已在等这一屏，可以多给一点时间，避免弹窗里先空一次。 */
+const ACCOUNT_TOKEN_DETAIL_WAIT_MS = 4000;
 
 function waitWithin<T>(promise: Promise<T>, ms: number): Promise<T | null> {
   return new Promise((resolve) => {
@@ -764,7 +766,10 @@ function buildCatalogInput(row: AccountTokenPageRowSource) {
  * 服务重启后目录为空，列表会整页显示 0 个模型。这里按账号去重先读缓存，
  * 未命中且账号与站点都可用时才向上游拉一次（并发受限），失败按无目录处理。
  */
-async function resolveTokenModelCatalogs(rows: AccountTokenPageRowSource[]) {
+async function resolveTokenModelCatalogs(
+  rows: AccountTokenPageRowSource[],
+  waitMs: number = ACCOUNT_TOKEN_CATALOG_WAIT_MS,
+) {
   const uniqueByAccount = new Map<number, AccountTokenPageRowSource>();
   for (const row of rows) {
     if (!uniqueByAccount.has(row.accounts.id)) uniqueByAccount.set(row.accounts.id, row);
@@ -782,7 +787,7 @@ async function resolveTokenModelCatalogs(rows: AccountTokenPageRowSource[]) {
       }
       const fetched = await waitWithin(
         fetchModelPricingCatalog(input, { timeoutMs: ACCOUNT_TOKEN_CATALOG_FETCH_TIMEOUT_MS }).catch(() => null),
-        ACCOUNT_TOKEN_CATALOG_WAIT_MS,
+        waitMs,
       );
       catalogs.set(row.accounts.id, fetched);
       return null;
@@ -798,6 +803,7 @@ async function resolveTokenModelCatalogs(rows: AccountTokenPageRowSource[]) {
 async function resolveProbedTokenModels(
   rows: AccountTokenPageRowSource[],
   catalogByAccount: Map<number, ReturnType<typeof getCachedModelPricingCatalog>>,
+  waitMs: number = ACCOUNT_TOKEN_PROBE_WAIT_MS,
 ) {
   const candidates: Array<Parameters<typeof probeTokenModelsByTokenId>[0][number]> = [];
   for (const row of rows) {
@@ -814,7 +820,7 @@ async function resolveProbedTokenModels(
     });
   }
   if (candidates.length === 0) return new Map<number, string[] | null>();
-  return (await waitWithin(probeTokenModelsByTokenId(candidates), ACCOUNT_TOKEN_PROBE_WAIT_MS))
+  return (await waitWithin(probeTokenModelsByTokenId(candidates), waitMs))
     ?? new Map<number, string[] | null>();
 }
 
@@ -854,8 +860,17 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
   }
   const staleAccountIds = new Set(snapshotView.staleAccountIds);
 
-  const catalogByAccount = await resolveTokenModelCatalogs(rows);
-  const probedByTokenId = await resolveProbedTokenModels(rows, catalogByAccount);
+  // 目录拉取与令牌探测互不依赖：探测候选只看「缓存里有没有目录」，
+  // 所以并行发出，慢站点下首屏等待时间从两段叠加变成取较长的一段。
+  const cachedCatalogByAccount = new Map<number, ReturnType<typeof getCachedModelPricingCatalog>>();
+  for (const row of rows) {
+    if (cachedCatalogByAccount.has(row.accounts.id)) continue;
+    cachedCatalogByAccount.set(row.accounts.id, getCachedModelPricingCatalog(buildCatalogInput(row)));
+  }
+  const [catalogByAccount, probedByTokenId] = await Promise.all([
+    resolveTokenModelCatalogs(rows),
+    resolveProbedTokenModels(rows, cachedCatalogByAccount),
+  ]);
 
   return rows.map((row) => {
     const { token, ...tokenMeta } = row.account_tokens;
@@ -872,6 +887,12 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
       tokenGroup,
       probedModels: probedByTokenId.get(tokenMeta.id),
     });
+    // 目录与探测都可能还没回来（上游慢），这时 0 只是「暂时没有」，前端据此静默重试。
+    const modelStatus = catalog
+      || (probedByTokenId.get(tokenMeta.id)?.length ?? 0) > 0
+      || allowlistPolicy.invalid
+      ? 'ready'
+      : 'pending';
 
     return {
       ...tokenMeta,
@@ -885,6 +906,7 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
       allowlistInvalid: allowlistPolicy.invalid,
       modelCount: availableModels.length,
       modelsPreview: availableModels.slice(0, ACCOUNT_TOKEN_PAGE_MODELS_PREVIEW_LIMIT),
+      modelStatus,
       valueStatus: resolveAccountTokenValueStatus(row.account_tokens),
       tokenMasked: maskToken(token, row.sites.platform),
       account: {
@@ -969,9 +991,9 @@ export async function listAccountTokenModelsPage(tokenId: number, input: Account
   const groups = snapshotView.snapshots.find((snapshot) => snapshot.accountId === row.accounts.id)?.groups ?? [];
   const groupInfo = groups.find((group) => (group.value || '').trim() === tokenGroup
     || (group.name || '').trim() === tokenGroup) ?? null;
-  const catalogs = await resolveTokenModelCatalogs([row]);
+  const catalogs = await resolveTokenModelCatalogs([row], ACCOUNT_TOKEN_DETAIL_WAIT_MS);
   const catalog = catalogs.get(row.accounts.id) ?? null;
-  const probedByTokenId = await resolveProbedTokenModels([row], catalogs);
+  const probedByTokenId = await resolveProbedTokenModels([row], catalogs, ACCOUNT_TOKEN_DETAIL_WAIT_MS);
   const availableModels = resolveAvailableModelsForRow(row, {
     catalog,
     groupInfo,

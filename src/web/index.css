@@ -4956,7 +4956,9 @@ textarea {
   background: rgba(0, 0, 0, 0.4);
   z-index: var(--z-overlay);
   display: flex;
-  align-items: center;
+  /* 用 flex-start + 子项 margin:auto 居中：内容高于视口时从顶部开始滚动，
+     否则 align-items:center 会把弹框顶部顶出视口，标题被裁掉。 */
+  align-items: flex-start;
   justify-content: center;
   padding: 16px;
   overflow-y: auto;
@@ -4975,9 +4977,11 @@ textarea {
   box-shadow: var(--shadow-lg);
   width: min(90vw, 500px);
   max-width: 500px;
-  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
   margin: auto;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   animation: scale-in 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -5030,6 +5034,9 @@ textarea {
 
 .modal-body {
   padding: 16px 24px;
+  /* 只有正文滚动：标题栏与页脚保持可见，弹框不再整体滑动。 */
+  overflow-y: auto;
+  min-height: 0;
 }
 
 .modal-footer {
@@ -5973,6 +5980,16 @@ textarea {
   cursor: pointer;
   transition: all 0.15s;
   padding: 0 8px;
+}
+
+/* 弹框里的分页：与列表边框左对齐，「每页条数」贴右，避免整体居中显得错位。 */
+.token-model-pagination {
+  justify-content: flex-start;
+  padding: 0;
+}
+
+.token-model-pagination .pagination-size {
+  margin-left: auto;
 }
 
 .pagination-btn:hover:not(:disabled) {

@@ -207,6 +207,9 @@ function resolveTokenGroupValue(token: any): string {
   return String(token?.tokenGroup || '').trim();
 }
 
+/** 首屏后补齐模型数的静默重试间隔（毫秒），与后台目录/探测的等待时间对齐。 */
+const MODEL_COUNT_RETRY_DELAYS = [2500, 5000, 8000] as const;
+
 export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: TokensPanelProps) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -254,6 +257,9 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
   const [modelDetailPageSize, setModelDetailPageSize] = useState(20);
   const [modelDetailLoading, setModelDetailLoading] = useState(false);
   const [modelDetail, setModelDetail] = useState<any | null>(null);
+  // 目录/探测还没回来的令牌会在首屏先显示 0；这里记下数量，稍后静默补一次真实值。
+  const [pendingModelCount, setPendingModelCount] = useState(0);
+  const modelRetryRef = useRef(0);
   const [form, setForm] = useState(initialCreateForm);
   const [editForm, setEditForm] = useState({
     name: '',
@@ -305,17 +311,23 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
     navigate({ search: nextSearch }, { replace: true });
   }, [location.search, navigate]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (options: { silent?: boolean } = {}) => {
+    const silent = options.silent === true;
+    if (!silent) setLoading(true);
     try {
-      const [tokenPageResult, accountSnapshot] = await Promise.all([
-        api.getAccountTokensPage(buildTokenPageQuery(tokenQuery, { page: requestPage, pageSize: tokenPageSize })),
-        api.getAccountsSnapshot(),
-      ]);
+      const pageRequest = api.getAccountTokensPage(buildTokenPageQuery(tokenQuery, { page: requestPage, pageSize: tokenPageSize }));
+      const [tokenPageResult, accountSnapshot] = silent
+        ? [await pageRequest, null]
+        : await Promise.all([pageRequest, api.getAccountsSnapshot()]);
       const nextTokens = Array.isArray(tokenPageResult?.items) ? tokenPageResult.items : [];
       setTokens(nextTokens);
       setTokenTotal(Number(tokenPageResult?.total) || 0);
+      setPendingModelCount(nextTokens.filter((token: any) => token?.modelStatus === 'pending').length);
+      modelRetryRef.current = silent ? modelRetryRef.current + 1 : 0;
       setSelectedTokenIds((current) => current.filter((id) => nextTokens.some((token: any) => token.id === id)));
+      if (!accountSnapshot) {
+        return { tokens: nextTokens, accounts };
+      }
       const latestAccounts: SyncableAccount[] = accountSnapshot.accounts;
       setAccounts(latestAccounts);
 
@@ -335,10 +347,10 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
         accounts: [] as any[],
       };
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
       setInitialTotalSettled(true);
     }
-  }, [requestPage, syncingAccountId, toast, tokenPageSize, tokenQuery]);
+  }, [accounts, requestPage, syncingAccountId, toast, tokenPageSize, tokenQuery]);
 
   // 同一「查询指纹 + 页码 + 页宽」只请求一次：resetKey 把页码收敛到 1 后不会重复打请求。
   const lastRequestRef = useRef<string | null>(null);
@@ -349,6 +361,15 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
     lastQueryKeyRef.current = tokenQueryKeyValue;
     void load();
   }, [load, requestPage, tokenPageSize, tokenQueryKeyValue]);
+
+  // 上游慢时首屏先渲染 0 个模型，等后台目录/探测写进缓存后再静默补一次（最多 3 次）。
+  useEffect(() => {
+    if (pendingModelCount === 0 || modelRetryRef.current >= 3) return;
+    // 目录/探测在后台最多各等 20 秒，重试间隔逐次拉长，别在慢上游上打空枪。
+    const delay = MODEL_COUNT_RETRY_DELAYS[modelRetryRef.current] ?? 8000;
+    const timer = setTimeout(() => { void load({ silent: true }); }, delay);
+    return () => clearTimeout(timer);
+  }, [load, pendingModelCount]);
 
   // 模型详情按令牌 id 拉取，搜索做 250ms 防抖；关闭弹窗即丢弃在途结果。
   useEffect(() => {
@@ -1080,7 +1101,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
         },
       ],
     },
-    summary: `共 ${tokenTotal} 个令牌`,
+      summary: loading && tokenTotal === 0 ? '令牌加载中…' : `共 ${tokenTotal} 个令牌`,
     primary: { label: showAdd ? '取消' : '+ 新增令牌', onClick: handleToggleAdd, testId: 'tokens-primary-action' },
   }), [
     accountFilterOptions,
@@ -1509,7 +1530,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
                             openModelDetail(token);
                           }}
                         >
-                          {Number(token.modelCount) || 0} 个
+                          {token.modelStatus === 'pending' ? '…' : `${Number(token.modelCount) || 0} 个`}
                         </button>
                       )}
                     />
@@ -1697,7 +1718,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
                           openModelDetail(token);
                         }}
                       >
-                        {Number(token.modelCount) || 0} 个
+                        {token.modelStatus === 'pending' ? '…' : `${Number(token.modelCount) || 0} 个`}
                       </button>
                     </td>
                     <td>
@@ -1814,7 +1835,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
             setModelDetailPage(1);
           }}
         />
-        <div style={{ minHeight: 120, maxHeight: 360, overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
+        <div style={{ minHeight: 120, maxHeight: 'min(50vh, 440px)', overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
           {modelDetailLoading ? (
             <div style={{ padding: 24, textAlign: 'center' }}><span className="spinner spinner-sm" /></div>
           ) : (modelDetail?.items?.length ? (
@@ -1836,6 +1857,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
         </div>
         {modelDetail && modelDetail.total > 0 ? (
           <PaginationBar
+            className="token-model-pagination"
             page={modelDetail.page}
             pageSize={modelDetail.pageSize}
             total={modelDetail.total}

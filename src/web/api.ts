@@ -791,6 +791,8 @@ export type AccountTokenPageRow = ManagementToken & {
   groupRatio: number | null;
   stale: boolean;
   modelCount: number;
+  /** pending 表示目录/探测还没回来，modelCount 只是暂时为 0，前端会静默重试。 */
+  modelStatus?: 'ready' | 'pending';
   modelsPreview: string[];
   allowlistInvalid: boolean;
 };

@@ -264,6 +264,9 @@ describe('account token paged route', () => {
     expect(defaultItem?.modelsPreview).toEqual(['claude-3', 'gpt-4o']);
     expect(vipItem?.modelCount).toBe(1);
     expect(vipItem?.modelsPreview).toEqual(['gpt-4o']);
+    // 目录已经落地，前端不必再静默补一次。
+    expect(defaultItem?.modelStatus).toBe('ready');
+    expect(vipItem?.modelStatus).toBe('ready');
     expect(fetchCatalogCalls).toContain(1);
     // apikey 连接的凭证在 apiToken 上，accessToken 为空；两者都必须透传给目录拉取。
     const fetchedAccount = fetchCatalogAccounts.find((account) => account.id === 1);
@@ -284,6 +287,8 @@ describe('account token paged route', () => {
     const body = await getPage('accountId=1');
     expect(body.items).toHaveLength(2);
     expect(body.items.every((item) => item.modelCount === 0)).toBe(true);
+    // 拿不到目录时 0 只是「暂时没有」：标记 pending，前端据此静默重试。
+    expect(body.items.every((item) => item.modelStatus === 'pending')).toBe(true);
     expect(fetchCatalogCalls).toContain(1);
   });
 });
