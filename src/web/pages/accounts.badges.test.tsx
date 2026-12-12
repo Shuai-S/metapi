@@ -180,9 +180,14 @@ describe('Accounts connection list badges', () => {
     const calls = installPageServer([connectionAccount(1), connectionAccount(2)]);
     const root = await renderPage('/accounts');
     try {
-      const sortSelect = findSelectByOption(root, 'connectivity-asc');
+      // 排序控件拆成「字段下拉 + 方向按钮」：先选字段，再点 ↑ 的方向按钮。
+      const sortSelect = findSelectByOption(root, 'connectivity');
       expect(sortSelect).toBeTruthy();
-      await act(async () => { sortSelect!.props.onChange('connectivity-asc'); });
+      await act(async () => { sortSelect!.props.onChange('connectivity'); });
+      await flushMicrotasks();
+      const ascButton = root.root.findAll((node) => node.props?.['data-testid'] === 'accounts-sort-asc')[0];
+      expect(ascButton).toBeTruthy();
+      await act(async () => { ascButton.props.onClick(); });
       await flushMicrotasks();
       await flushMicrotasks();
       expect(calls[calls.length - 1]).toMatchObject({ page: 1, sort: 'connectivity', order: 'asc' });

@@ -116,6 +116,32 @@ describe('Tokens panel pagination', () => {
     }
   });
 
+  it('forwards the token list query from the URL to the server', async () => {
+    apiMock.getAccountTokensPage.mockResolvedValue(buildPageResult([51], 1, 2, 10));
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = buildRoot(
+          '/accounts?tab=tokens&q=alpha&accountId=2&group=vip&enabled=disabled&sort=name&order=asc&page=2&pageSize=10',
+        );
+      });
+      await flushMicrotasks();
+
+      expect(apiMock.getAccountTokensPage).toHaveBeenCalledWith({
+        page: 2,
+        pageSize: 10,
+        q: 'alpha',
+        accountId: 2,
+        tokenGroup: 'vip',
+        enabled: false,
+        sort: 'name',
+        order: 'asc',
+      });
+    } finally {
+      root?.unmount();
+    }
+  });
+
   it('reads page and pageSize from the URL and writes page changes back', async () => {
     apiMock.getAccountTokensPage.mockImplementation(async (query: { page?: number; pageSize?: number }) => (
       buildPageResult([21, 22], 25, query.page ?? 1, query.pageSize ?? 20)
@@ -165,31 +191,31 @@ describe('Tokens panel pagination', () => {
     }
   });
 
-  it('keeps pagination in memory when the panel is embedded', async () => {
-    apiMock.getAccountTokensPage.mockImplementation(async (query: { page?: number; pageSize?: number }) => (
-      buildPageResult([31], 40, query.page ?? 1, query.pageSize ?? 20)
-    ));
-    let root!: WebTestRenderer;
-    try {
-      await act(async () => {
-        root = buildRoot('/accounts?tab=tokens&page=2&pageSize=10', { embedded: true });
-      });
-      await flushMicrotasks();
+ it('reads and writes pagination in the URL when the panel is embedded', async () => {
+   apiMock.getAccountTokensPage.mockImplementation(async (query: { page?: number; pageSize?: number }) => (
+     buildPageResult([31], 40, query.page ?? 1, query.pageSize ?? 20)
+   ));
+   let root!: WebTestRenderer;
+   try {
+     await act(async () => {
+       root = buildRoot('/accounts?tab=tokens&page=2&pageSize=10', { embedded: true });
+     });
+     await flushMicrotasks();
 
-      expect(apiMock.getAccountTokensPage).toHaveBeenCalledWith({ page: 1, pageSize: 20 });
-      const embeddedSearch = locationState.search;
+      expect(apiMock.getAccountTokensPage).toHaveBeenCalledWith({ page: 2, pageSize: 10 });
 
       await act(async () => {
         findPageButton(root, '下一页').props.onClick();
       });
       await flushMicrotasks();
 
-      expect(apiMock.getAccountTokensPage).toHaveBeenLastCalledWith({ page: 2, pageSize: 20 });
-      expect(locationState.search).toBe(embeddedSearch);
-    } finally {
-      root?.unmount();
-    }
-  });
+      expect(apiMock.getAccountTokensPage).toHaveBeenLastCalledWith({ page: 3, pageSize: 10 });
+      expect(locationState.search).toContain('page=3');
+      expect(locationState.search).toContain('pageSize=10');
+   } finally {
+     root?.unmount();
+   }
+ });
 
   it('shows the stale snapshot hint and the invalid allowlist marker from the server row', async () => {
     apiMock.getAccountTokensPage.mockResolvedValue({

@@ -8,6 +8,8 @@ type AccountTokenGroupPageQuery = {
   sort?: string;
   order?: string;
   siteId?: string;
+  /** ready|stale|failed|missing; 'all'/empty is ignored. */
+  status?: string;
 };
 
 function toPositiveInteger(value: string | undefined): number | undefined {
@@ -26,6 +28,7 @@ export async function accountTokenGroupsRoutes(app: FastifyInstance) {
       sort: query.sort,
       order: query.order,
       siteId: toPositiveInteger(query.siteId),
+      status: query.status,
     });
     reply.header('Cache-Control', 'no-store');
     return payload;

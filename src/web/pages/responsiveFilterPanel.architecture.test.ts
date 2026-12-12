@@ -28,7 +28,7 @@ vi.mock('../api.js', () => ({
 }));
 
 it.each([
-  ['连接排序与操作', Accounts, '排序与操作'],
+  ['连接查询与操作', Accounts, '筛选'],
   ['筛选下游密钥', DownstreamKeys, '筛选'],
   ['筛选模型', Models, '筛选'],
   ['筛选程序日志', ProgramLogs, '筛选'],

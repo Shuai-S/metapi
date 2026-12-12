@@ -4,7 +4,6 @@ import { flushMicrotasks, collectText } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import Accounts from './Accounts.js';
 import ModernSelect from '../components/ModernSelect.js';
-import EnabledOnlyToggle from '../components/EnabledOnlyToggle.js';
 import AccountProxyField from './accounts/AccountProxyField.js';
 import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
@@ -19,6 +18,14 @@ const { apiMock, toastMock } = vi.hoisted(() => ({
 }));
 vi.mock('../api.js', () => ({ api: apiMock }));
 vi.mock('../components/Toast.js', () => ({ useToast: () => toastMock }));
+
+/** 「隐藏已禁用」在工具栏里是筛选下拉，值 'enabled' 表示只显示启用中的连接。 */
+function hideDisabledSelect(root: ReactTestRenderer) {
+  return root.root.find(
+    (node) => node.type === ModernSelect
+      && node.props['data-testid'] === 'accounts-filter-hideDisabled',
+  );
+}
 
 function button(root: ReactTestRenderer, label: string) {
   return root.root.find((node) => node.type === 'button' && collectText(node).trim() === label);
@@ -110,7 +117,8 @@ describe('Accounts connection proxy and enabled filter', () => {
     let root = await renderPage('/accounts');
     try {
       act(() => root.root.findByProps({ 'data-testid': 'account-select-2' }).props.onChange({ target: { checked: true } }));
-      await act(async () => { root.root.findByType(EnabledOnlyToggle).props.onChange(true); });
+      // 「隐藏已禁用」现在是工具栏筛选（value=enabled），不再是独立开关组件。
+      await act(async () => { hideDisabledSelect(root).props.onChange('enabled'); });
       await flushMicrotasks();
       expect(collectText(root.root)).toContain('active-user');
       expect(collectText(root.root)).toContain('expired-user');
@@ -121,7 +129,7 @@ describe('Accounts connection proxy and enabled filter', () => {
       expect(root.root.findAllByProps({ 'data-testid': 'accounts-batch-refresh-balance' })).toHaveLength(1);
       act(() => root.unmount());
       root = await renderPage('/accounts');
-      expect(root.root.findByType(EnabledOnlyToggle).props.checked).toBe(true);
+      expect(hideDisabledSelect(root).props.value).toBe('enabled');
       expect(collectText(root.root)).not.toContain('disabled-user');
     } finally { act(() => root.unmount()); }
   });

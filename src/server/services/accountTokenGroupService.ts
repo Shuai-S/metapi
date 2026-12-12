@@ -323,7 +323,8 @@ export const ACCOUNT_TOKEN_GROUP_PAGE_SORT_FIELDS = [
 
 export type AccountTokenGroupPageSortField = typeof ACCOUNT_TOKEN_GROUP_PAGE_SORT_FIELDS[number];
 
-export type AccountTokenGroupRowStatus = 'ready' | 'stale' | 'failed' | 'missing';
+export const ACCOUNT_TOKEN_GROUP_ROW_STATUSES = ['ready', 'stale', 'failed', 'missing'] as const;
+export type AccountTokenGroupRowStatus = (typeof ACCOUNT_TOKEN_GROUP_ROW_STATUSES)[number];
 
 /**
  * One row per account × group. A group belongs to the account that was granted
@@ -352,6 +353,20 @@ export type AccountTokenGroupPageOptions = {
   sort?: string;
   order?: string;
   siteId?: number;
+  /** 行状态筛选：ready|stale|failed|missing；'all'/空/非法值不筛。 */
+  status?: string;
+};
+
+/**
+ * 分组页统计摘要必须来自全量快照，不能只统计当前页：
+ * 账号数/分组条数/待查询/失败/上次刷新都是页面头部与空态文案的依据。
+ */
+export type AccountTokenGroupPageStats = {
+  eligibleAccountCount: number;
+  groupRowCount: number;
+  pendingAccountCount: number;
+  failedAccountCount: number;
+  lastRefreshAt: string | null;
 };
 
 export type AccountTokenGroupPagePayload = {
@@ -360,6 +375,7 @@ export type AccountTokenGroupPagePayload = {
   page: number;
   pageSize: number;
   hasMore: boolean;
+  stats: AccountTokenGroupPageStats;
 };
 
 function resolveGroupRowAccountName(account: AccountSiteRow['accounts']): string {
@@ -468,7 +484,21 @@ export async function getAccountTokenGroupPage(
   }
 
   const query = (options.q ?? '').trim().toLowerCase();
-  const filtered = query
+  const stats: AccountTokenGroupPageStats = {
+    eligibleAccountCount: new Set(items.map((item) => item.accountId)).size,
+    groupRowCount: items.filter((item) => item.group !== '').length,
+    pendingAccountCount: new Set(
+      items.filter((item) => item.status === 'missing').map((item) => item.accountId),
+    ).size,
+    failedAccountCount: new Set(
+      items.filter((item) => item.status === 'failed').map((item) => item.accountId),
+    ).size,
+    lastRefreshAt: formattedAt(Number(view.lastRefreshAt ?? 0)),
+  };
+  const statusFilter = (ACCOUNT_TOKEN_GROUP_ROW_STATUSES as readonly string[]).includes(options.status ?? '')
+    ? (options.status as AccountTokenGroupRowStatus)
+    : null;
+  const matched = query
     ? items.filter((item) => [
         item.accountName,
         item.siteName,
@@ -479,6 +509,9 @@ export async function getAccountTokenGroupPage(
         String(item.accountId),
       ].some((value) => value.toLowerCase().includes(query)))
     : items;
+  const filtered = statusFilter
+    ? matched.filter((item) => item.status === statusFilter)
+    : matched;
 
   const sort = (ACCOUNT_TOKEN_GROUP_PAGE_SORT_FIELDS as readonly string[]).includes(options.sort ?? '')
     ? options.sort as AccountTokenGroupPageSortField
@@ -498,6 +531,7 @@ export async function getAccountTokenGroupPage(
     page,
     pageSize,
     hasMore: start + pageSize < filtered.length,
+    stats,
   };
 }
 

@@ -413,6 +413,8 @@ export async function accountsRoutes(app: FastifyInstance) {
       health?: string;
       /** AccountBalanceStatus value; 'all'/illegal are ignored. */
       balanceStatus?: string;
+      /** 'enabled' | 'disabled'; 'all'/illegal are ignored. */
+      checkin?: string;
     };
   }>("/api/accounts/page", async (request, reply) => {
     const payload = await getAccountsPage(request.query);

@@ -3,8 +3,11 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api.js";
 import CenteredModal from "../components/CenteredModal.js";
-import ResponsiveFilterPanel from "../components/ResponsiveFilterPanel.js";
-import EnabledOnlyToggle from "../components/EnabledOnlyToggle.js";
+import ListToolbar, {
+  type ToolbarFilter,
+  type ToolbarMoreItem,
+  type ToolbarSort,
+} from "./accounts/ListToolbar.js";
 import { useStoredBoolean } from "../components/useStoredBoolean.js";
 import { ACCOUNTS_ENABLED_ONLY_STORAGE_KEY } from "../appLocalState.js";
 import ResponsiveFormGrid from "../components/ResponsiveFormGrid.js";
@@ -35,26 +38,28 @@ import {
   clearFocusParams,
   readFocusAccountIntent,
 } from "./helpers/navigationFocus.js";
-import { TokensPanel } from "./Tokens.js";
+import {
+  TokensPanel,
+  type TokensEmbeddedToolbar,
+} from "./Tokens.js";
 import { tr } from "../i18n.js";
 import {
   buildCustomReorderUpdates,
-  sortItemsForDisplay,
-  type SortMode,
 } from "./helpers/listSorting.js";
 import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from "./helpers/rowSelection.js";
 import {
   buildAccountsPageRequest,
   connectionListQueryKey,
-  connectionQueryToSortMode,
   readConnectionListQuery,
   readConnectionPagination,
   readConnectionTab,
-  sortModeToConnectionQuery,
   writeConnectionListQuery,
   type ConnectionBalanceStatusFilter,
+  type ConnectionCheckinFilter,
+  type ConnectionCredentialModeFilter,
   type ConnectionHealthFilter,
   type ConnectionListQuery,
+  type ConnectionPageSort,
   type ConnectionTab,
 } from "./helpers/connectionListQuery.js";
 import { SITE_DOCS_URL } from "../docsLink.js";
@@ -65,14 +70,6 @@ import { formatMonthDayTimeLocal } from "./helpers/checkinLogTime.js";
 type ConnectionsSegment = ConnectionTab;
 type EditableConnectionType = "session" | "apikey" | "password";
 type RebindMode = "session" | "password";
-
-type AccountGroupOption = {
-  value: string;
-  id?: string;
-  name: string;
-  description?: string;
-  rateMultiplier?: number;
-};
 
 type AccountGroupRow = {
   key: string;
@@ -92,20 +89,28 @@ type AccountGroupRow = {
   errorMessage?: string;
 };
 
-type AccountTokenGroupSnapshotView = {
-  snapshots: Array<{
-    accountId: number;
-    groups: AccountGroupOption[];
-    updatedAt: number;
-  }>;
-  failures: Array<{ accountId: number; message: string; at: number }>;
-  refreshing: boolean;
-  lastRefreshAt: number | null;
-  ttlMs: number;
-  staleAccountIds: number[];
-  eligibleAccountIds: number[];
+type AccountTokenGroupPageRow = {
+  accountId: number;
+  accountName: string;
+  siteId: number;
+  siteName: string;
+  platform: string;
+  group: string;
+  groupName: string;
+  description: string | null;
+  rateMultiplier: number | null;
+  status: "ready" | "stale" | "failed" | "missing";
+  statusMessage: string | null;
+  updatedAt: string | null;
 };
 
+type AccountTokenGroupPageStats = {
+  eligibleAccountCount?: number;
+  groupRowCount?: number;
+  pendingAccountCount?: number;
+  failedAccountCount?: number;
+  lastRefreshAt?: string | null;
+};
 
 const ACCOUNT_SEGMENTS: Array<{
   value: ConnectionsSegment;
@@ -179,58 +184,9 @@ function resolveConnectionsSegment(search: string): ConnectionsSegment {
   return readConnectionTab(search);
 }
 
-function normalizeGroupOption(raw: unknown): AccountGroupOption | null {
-  if (raw == null) return null;
-  if (typeof raw === "number" && Number.isFinite(raw)) {
-    const value = String(Math.trunc(raw));
-    return value ? { value, id: value, name: value } : null;
-  }
-  if (typeof raw === "string") {
-    const value = raw.trim();
-    return value ? { value, name: value } : null;
-  }
-  if (typeof raw !== "object" || Array.isArray(raw)) return null;
-  const record = raw as Record<string, any>;
-  const value = String(
-    record.value ?? record.id ?? record.groupId ?? record.group_id ?? record.name ?? "",
-  ).trim();
-  if (!value) return null;
-  const id = String(record.id ?? record.groupId ?? record.group_id ?? "").trim();
-  const name = String(
-    record.name ?? record.groupName ?? record.group_name ?? record.title ?? record.label ?? value,
-  ).trim() || value;
-  const rawRate =
-    record.rateMultiplier ??
-    record.rate_multiplier ??
-    record.multiplier ??
-    record.ratio ??
-    record.groupRatio ??
-    record.group_ratio;
-  const rateMultiplier = Number(rawRate);
-  const description = String(
-    record.description ?? record.desc ?? record.remark ?? record.note ?? "",
-  ).trim();
-  return {
-    value,
-    ...(id ? { id } : {}),
-    name,
-    ...(description ? { description } : {}),
-    ...(Number.isFinite(rateMultiplier) ? { rateMultiplier } : {}),
-  };
-}
-
 function formatGroupRateMultiplier(value: number | null): string {
   if (value == null || !Number.isFinite(value)) return "-";
   return `${value.toFixed(2).replace(/\.?0+$/, "")}x`;
-}
-
-function compareAccountGroupRows(left: AccountGroupRow, right: AccountGroupRow) {
-  return (
-    left.siteName.localeCompare(right.siteName, "zh-Hans") ||
-    left.accountName.localeCompare(right.accountName, "zh-Hans") ||
-    left.groupName.localeCompare(right.groupName, "zh-Hans") ||
-    left.groupValue.localeCompare(right.groupValue, "zh-Hans")
-  );
 }
 
 export default function Accounts() {
@@ -249,10 +205,6 @@ export default function Accounts() {
     () => readConnectionListQuery(location.search),
     [location.search],
   );
-  const sortMode = useMemo(
-    () => connectionQueryToSortMode(connectionsQuery),
-    [connectionsQuery],
-  );
   const accountSearch = connectionsQuery.q;
   const initialPageRef = useRef(readConnectionPagination(location.search));
   const [pageItems, setPageItems] = useState<any[]>([]);
@@ -268,11 +220,27 @@ export default function Accounts() {
   const pagination = usePagination({
     total: paginationTotal,
     defaultPageSize: initialPageRef.current.pageSize,
+    // 只在连接页签读写 page/pageSize：同页还挂着分组分页（total=0 时会把 page 抹掉），
+    // 两个分页器同时 urlSync 会互相回写造成无限循环。
+    urlSync: activeSegment === "connections",
     resetKey: connectionListQueryKey(connectionsQuery),
   });
   const [groupSearch, setGroupSearch] = useState("");
-  const [accountGroupSnapshot, setAccountGroupSnapshot] =
-    useState<AccountTokenGroupSnapshotView | null>(null);
+  const [groupStatusFilter, setGroupStatusFilter] = useState("all");
+  const [groupSiteFilter, setGroupSiteFilter] = useState("all");
+  const [groupSort, setGroupSort] = useState<{
+    field: "account" | "site" | "group" | "rateMultiplier" | "status";
+    order: "asc" | "desc";
+  }>({ field: "account", order: "asc" });
+  const [groupPageItems, setGroupPageItems] = useState<AccountTokenGroupPageRow[]>([]);
+  const [groupPageTotal, setGroupPageTotal] = useState(0);
+  const [groupStats, setGroupStats] = useState<AccountTokenGroupPageStats | null>(null);
+  const groupPagination = usePagination({
+    total: groupPageTotal,
+    defaultPageSize: 20,
+    urlSync: activeSegment === "groups",
+    resetKey: `${groupSearch}|${groupStatusFilter}|${groupSiteFilter}|${groupSort.field}|${groupSort.order}`,
+  });
   const [accountGroupsLoading, setAccountGroupsLoading] = useState(false);
   const [accountGroupsRefreshing, setAccountGroupsRefreshing] = useState(false);
   const [storedEnabledOnly, setStoredEnabledOnly] = useStoredBoolean(
@@ -297,7 +265,6 @@ export default function Accounts() {
   );
   const [expandedAccountIds, setExpandedAccountIds] = useState<number[]>([]);
   const isMobile = useIsMobile();
-  const [showMobileTools, setShowMobileTools] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [addMode, setAddMode] = useState<"token" | "login">("token");
   const [loginForm, setLoginForm] = useState(createLoginForm);
@@ -312,8 +279,8 @@ export default function Accounts() {
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>(
     {},
   );
-  const [embeddedTokenActions, setEmbeddedTokenActions] =
-    useState<React.ReactNode>(null);
+  const [embeddedTokenToolbar, setEmbeddedTokenToolbar] =
+    useState<TokensEmbeddedToolbar | null>(null);
   const [selectedAccountIds, setSelectedAccountIds] = useState<number[]>([]);
   const [batchActionLoading, setBatchActionLoading] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<null | {
@@ -410,8 +377,25 @@ export default function Accounts() {
   const handleAccountSearchChange = (next: string) => {
     updateConnectionQuery({ q: next });
   };
-  const handleSortModeChange = (nextValue: string) => {
-    updateConnectionQuery(sortModeToConnectionQuery(nextValue as SortMode));
+  const handleConnectionSortChange = (nextValue: string) => {
+    updateConnectionQuery({ sort: nextValue as ConnectionPageSort });
+  };
+  const handleConnectionOrderChange = (nextOrder: "asc" | "desc") => {
+    updateConnectionQuery({ order: nextOrder });
+  };
+  const handleCredentialModeFilterChange = (nextValue: string) => {
+    updateConnectionQuery({
+      credentialMode:
+        nextValue === "all"
+          ? null
+          : (nextValue as ConnectionCredentialModeFilter),
+    });
+  };
+  const handleCheckinFilterChange = (nextValue: string) => {
+    updateConnectionQuery({
+      checkin:
+        nextValue === "all" ? null : (nextValue as ConnectionCheckinFilter),
+    });
   };
   const handleEnabledOnlyChange = (next: boolean) => {
     setStoredEnabledOnly(next);
@@ -577,221 +561,122 @@ export default function Accounts() {
       : "未命名";
   };
 
-  const sortedAccounts = useMemo(
-    () =>
-      sortItemsForDisplay(
-        accounts,
-        "custom",
-        (account) => account.balance || 0,
-      ),
-    [accounts],
-  );
   const visibleAccounts = useMemo(() => {
     if (!isConnectionListSegment) return [];
     return pageItems;
   }, [isConnectionListSegment, pageItems]);
 
-  const applyAccountGroupSnapshot = (
-    view: AccountTokenGroupSnapshotView | null,
-  ) => {
-    setAccountGroupSnapshot(view);
-    setAccountGroupsRefreshing(Boolean(view?.refreshing));
-  };
-
-  const loadAccountGroupSnapshots = async () => {
+  const loadAccountGroupPage = async () => {
+    if (activeSegment !== "groups") return;
     const requestId = ++groupLoadSeqRef.current;
     setAccountGroupsLoading(true);
     try {
-      const view = (await api.getAccountTokenGroupSnapshots()) as AccountTokenGroupSnapshotView | null;
+      const result = await api.getAccountTokenGroupPage({
+        page: groupPagination.page,
+        pageSize: groupPagination.pageSize,
+        q: groupSearch.trim() || undefined,
+        siteId: groupSiteFilter === "all" ? undefined : Number(groupSiteFilter),
+        status: groupStatusFilter === "all" ? undefined : groupStatusFilter,
+        sort: groupSort.field,
+        order: groupSort.order,
+      });
       if (groupLoadSeqRef.current !== requestId) return;
-      applyAccountGroupSnapshot(view);
+      setGroupPageItems(result.items as AccountTokenGroupPageRow[]);
+      setGroupPageTotal(result.total);
+      setGroupStats(result.stats);
+      if (result.page !== groupPagination.page) {
+        groupPagination.setPage(result.page);
+      }
     } catch (error: any) {
       if (groupLoadSeqRef.current === requestId) {
-        setAccountGroupsRefreshing(false);
+        toast.error(error?.message || "加载上游分组失败");
       }
-      toast.error(error?.message || "加载分组快照失败");
     } finally {
       if (groupLoadSeqRef.current === requestId) {
         setAccountGroupsLoading(false);
+        setAccountGroupsRefreshing(false);
       }
     }
   };
 
-  // 手动刷新：等这一轮上游刷新跑完再重新读取快照，保证按钮状态与结果一致。
+  // 手动刷新：等这一轮上游刷新跑完再重新读取当前页，保证按钮状态与结果一致。
   const refreshAccountGroups = async () => {
-    setAccountGroupsLoading(true);
     setAccountGroupsRefreshing(true);
     try {
       await api.refreshAccountTokenGroupSnapshots({ wait: true });
-      await loadAccountGroupSnapshots();
+      await loadAccountGroupPage();
     } catch (error: any) {
       toast.error(error?.message || "刷新上游分组失败");
       setAccountGroupsRefreshing(false);
-      setAccountGroupsLoading(false);
     }
   };
 
-  const upstreamGroupRows = useMemo<AccountGroupRow[]>(() => {
-    const snapshotByAccount = new Map<
-      number,
-      { groups: AccountGroupOption[]; updatedAt: number }
-    >();
-    for (const entry of accountGroupSnapshot?.snapshots || []) {
-      const accountId = Number(entry?.accountId);
-      if (!Number.isFinite(accountId) || accountId <= 0) continue;
-      const groups = (Array.isArray(entry?.groups) ? entry.groups : [])
-        .map((group) => normalizeGroupOption(group))
-        .filter(Boolean) as AccountGroupOption[];
-      snapshotByAccount.set(accountId, {
-        groups:
-          groups.length > 0 ? groups : [{ value: "default", name: "default" }],
-        updatedAt: Number(entry?.updatedAt) || 0,
-      });
-    }
-
-    const failureByAccount = new Map<number, string>();
-    for (const entry of accountGroupSnapshot?.failures || []) {
-      const accountId = Number(entry?.accountId);
-      if (!Number.isFinite(accountId) || accountId <= 0) continue;
-      failureByAccount.set(
-        accountId,
-        String(entry?.message || "拉取上游分组失败"),
-      );
-    }
-
-    const rows: AccountGroupRow[] = [];
-    for (const account of sortedAccounts) {
-      if (resolveAccountCredentialMode(account) === "apikey") continue;
-      const accountId = Number(account?.id);
-      if (!Number.isFinite(accountId) || accountId <= 0) continue;
-      const base = {
-        accountId,
-        accountName: resolveAccountDisplayName(account),
-        accountStatus: account?.status || "-",
-        siteId: account?.site?.id,
-        siteName: account?.site?.name || "-",
-        siteUrl: account?.site?.url,
-        sitePlatform: account?.site?.platform,
-      };
-      const snapshot = snapshotByAccount.get(accountId);
-
-      if (snapshot) {
-        const uniqueGroups = new Map<string, AccountGroupOption>();
-        for (const group of snapshot.groups) {
-          const existing = uniqueGroups.get(group.value);
-          uniqueGroups.set(
-            group.value,
-            existing
-              ? {
-                  ...existing,
-                  id: existing.id || group.id,
-                  name:
-                    existing.name === existing.value &&
-                    group.name !== group.value
-                      ? group.name
-                      : existing.name,
-                  description: existing.description ?? group.description,
-                  rateMultiplier:
-                    existing.rateMultiplier ?? group.rateMultiplier,
-                }
-              : group,
-          );
-        }
-        for (const group of uniqueGroups.values()) {
-          rows.push({
-            ...base,
-            key: `${accountId}:${group.value}`,
-            groupValue: group.value,
-            groupName: group.name || group.value,
-            groupId: group.id,
-            ...(group.description
-              ? { groupDescription: group.description }
-              : {}),
-            rateMultiplier:
-              typeof group.rateMultiplier === "number"
-                ? group.rateMultiplier
-                : null,
-            loadStatus: "loaded",
-          });
-        }
-        continue;
-      }
-
-      const failureMessage = failureByAccount.get(accountId);
-      if (failureMessage) {
-        rows.push({
-          ...base,
-          key: `${accountId}:__error`,
-          groupValue: "-",
-          groupName: "拉取失败",
-          rateMultiplier: null,
-          loadStatus: "failed",
-          errorMessage: failureMessage,
-        });
-        continue;
-      }
-
-      rows.push({
-        ...base,
-        key: `${accountId}:__pending`,
-        groupValue: "-",
-        groupName: "未查询",
-        rateMultiplier: null,
-        loadStatus: "pending",
-      });
-    }
-
-    return rows.sort(compareAccountGroupRows);
-  }, [accountGroupSnapshot, sortedAccounts]);
-
-  const visibleGroupRows = useMemo(() => {
-    const normalizedQuery = groupSearch.trim().toLowerCase();
-    if (!normalizedQuery) return upstreamGroupRows;
-    return upstreamGroupRows.filter((row) => {
-      const fields = [
-        row.accountId,
-        row.accountName,
-        row.accountStatus,
-        row.siteName,
-        row.sitePlatform,
-        row.groupValue,
-        row.groupName,
-        row.groupId,
-        row.groupDescription,
-        row.rateMultiplier,
-        row.errorMessage,
-      ];
-      return fields
-        .filter((field) => field !== undefined && field !== null && field !== "")
-        .some((field) => String(field).toLowerCase().includes(normalizedQuery));
-    });
-  }, [upstreamGroupRows, groupSearch]);
+  /** 服务端分组行（账号 × 分组）映射为表格行模型，渲染层不变。 */
+  const groupPageRows = useMemo<AccountGroupRow[]>(
+    () =>
+      groupPageItems.map((row) => ({
+        key: `${row.accountId}:${row.group || "__status"}`,
+        accountId: row.accountId,
+        accountName: row.accountName,
+        accountStatus: "",
+        siteId: row.siteId,
+        siteName: row.siteName,
+        sitePlatform: row.platform,
+        groupValue: row.group || "-",
+        groupName: row.group
+          ? row.groupName
+          : row.status === "failed"
+            ? "拉取失败"
+            : "未查询",
+        groupDescription: row.description ?? undefined,
+        rateMultiplier: row.rateMultiplier ?? null,
+        loadStatus:
+          row.status === "ready" || row.status === "stale"
+            ? "loaded"
+            : row.status === "failed"
+              ? "failed"
+              : "pending",
+        errorMessage: row.statusMessage ?? undefined,
+      })),
+    [groupPageItems],
+  );
+  const visibleGroupRows = groupPageRows;
   const hasGroupSearch = groupSearch.trim().length > 0;
-  const groupLoadedRowCount = upstreamGroupRows.filter(
-    (row) => row.loadStatus === "loaded",
-  ).length;
-  const groupLoadFailedCount = upstreamGroupRows.filter(
-    (row) => row.loadStatus === "failed",
-  ).length;
-  const groupPendingAccountCount = new Set(
-    upstreamGroupRows
-      .filter((row) => row.loadStatus === "pending")
-      .map((row) => row.accountId),
-  ).size;
-  const groupEligibleAccountCount = sortedAccounts.filter(
-    (account) => resolveAccountCredentialMode(account) !== "apikey",
-  ).length;
-  const groupLastRefreshLabel = accountGroupSnapshot?.lastRefreshAt
-    ? formatMonthDayTimeLocal(
-        new Date(accountGroupSnapshot.lastRefreshAt).toISOString(),
-      )
-    : "";
+  const groupSummary = groupStats
+    ? [
+        `${groupStats.eligibleAccountCount ?? 0} 账号`,
+        `${groupStats.groupRowCount ?? 0} 分组`,
+        (groupStats.pendingAccountCount ?? 0) > 0
+          ? `${groupStats.pendingAccountCount} 待查询`
+          : null,
+        (groupStats.failedAccountCount ?? 0) > 0
+          ? `${groupStats.failedAccountCount} 失败`
+          : null,
+        groupStats.lastRefreshAt
+          ? `上次刷新 ${formatMonthDayTimeLocal(
+              new Date(groupStats.lastRefreshAt).toISOString(),
+            )}`
+          : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : null;
 
-  // 进入分组页只读取一次服务端快照；上游刷新由后端定时任务负责，前端不轮询。
+  // 分组行由服务端分页返回；关键词/站点/状态/排序全部下推服务端。
   useEffect(() => {
     if (activeSegment !== "groups" || !loaded) return;
-    void loadAccountGroupSnapshots();
-  }, [activeSegment, loaded, accounts]);
+    void loadAccountGroupPage();
+  }, [
+    activeSegment,
+    loaded,
+    groupPagination.page,
+    groupPagination.pageSize,
+    groupSearch,
+    groupStatusFilter,
+    groupSiteFilter,
+    groupSort.field,
+    groupSort.order,
+  ]);
 
   const hasAccountSearch = accountSearch.trim().length > 0;
   const allVisibleAccountsSelected =
@@ -831,7 +716,7 @@ export default function Accounts() {
 
   useEffect(() => {
     if (activeSegment === "tokens") return;
-    setEmbeddedTokenActions(null);
+    setEmbeddedTokenToolbar(null);
   }, [activeSegment]);
 
   useEffect(() => {
@@ -1995,426 +1880,337 @@ export default function Accounts() {
         !!tokenForm.skipModelFetch
       : canAddVerifiedConnection;
 
+  const connectionSummary = useMemo(() => {
+    const total = accounts.length;
+    if (total === 0) return tr("暂无连接");
+    const abnormal = accounts.filter((account) => account.status !== "active").length;
+    const lowBalance = accounts.filter((account) =>
+      isLowBalanceAmount(account.balance, lowBalanceThreshold),
+    ).length;
+    return [
+      `${total} 个连接`,
+      abnormal > 0 ? `${abnormal} 异常` : null,
+      lowBalance > 0 ? `${lowBalance} 余额偏低` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }, [accounts]);
+
+  const groupSiteOptions = useMemo(() => {
+    const seen = new Map<number, string>();
+    for (const account of accounts) {
+      const site = account?.site;
+      if (!site?.id) continue;
+      if (!seen.has(site.id)) seen.set(site.id, site.name || `#${site.id}`);
+    }
+    return [
+      { value: "all", label: "全部站点" },
+      ...[...seen.entries()].map(([id, name]) => ({
+        value: String(id),
+        label: name,
+      })),
+    ];
+  }, [accounts]);
+
+  const segmentTabs = (
+    <div className="accounts-segments" role="tablist" data-testid="accounts-tabs">
+      {ACCOUNT_SEGMENTS.map((segment) => (
+        <button
+          key={segment.value}
+          type="button"
+          role="tab"
+          aria-selected={activeSegment === segment.value}
+          onClick={() => setSegment(segment.value)}
+          data-tooltip={segment.tooltip}
+          data-tooltip-side={segment.tooltipSide}
+          data-tooltip-align={segment.tooltipAlign}
+          className={`list-toolbar-tab${activeSegment === segment.value ? " is-active" : ""}`}
+        >
+          {segment.label}
+        </button>
+      ))}
+    </div>
+  );
+
+  const connectionFilters: ToolbarFilter[] = [
+    {
+      key: "health",
+      label: "全部连通性",
+      value: connectionsQuery.health ?? "all",
+      options: [
+        { value: "all", label: "全部连通性" },
+        { value: "healthy", label: "健康" },
+        { value: "unhealthy", label: "异常" },
+        { value: "degraded", label: "降级" },
+        { value: "unknown", label: "未知" },
+        { value: "disabled", label: "已禁用" },
+      ],
+      onChange: handleHealthFilterChange,
+    },
+    {
+      key: "balanceStatus",
+      label: "全部余额状态",
+      value: connectionsQuery.balanceStatus ?? "all",
+      options: [
+        { value: "all", label: "全部余额状态" },
+        { value: "ok", label: "正常" },
+        { value: "low", label: "偏低" },
+        { value: "insufficient", label: "不足" },
+        { value: "unknown", label: "未刷新" },
+        { value: "unsupported", label: "不支持" },
+      ],
+      onChange: handleBalanceStatusFilterChange,
+    },
+    {
+      key: "credentialMode",
+      label: "全部连接方式",
+      value: connectionsQuery.credentialMode ?? "all",
+      options: [
+        { value: "all", label: "全部连接方式" },
+        { value: "session", label: "账号登录" },
+        { value: "apikey", label: "仅 API Key" },
+      ],
+      onChange: handleCredentialModeFilterChange,
+    },
+    {
+      key: "checkin",
+      label: "全部签到",
+      value: connectionsQuery.checkin ?? "all",
+      options: [
+        { value: "all", label: "全部签到" },
+        { value: "enabled", label: "已开启签到" },
+        { value: "disabled", label: "未开启签到" },
+      ],
+      onChange: handleCheckinFilterChange,
+    },
+    {
+      key: "hideDisabled",
+      label: "含已禁用",
+      value: connectionsQuery.hideDisabled ? "enabled" : "all",
+      options: [
+        { value: "all", label: "含已禁用" },
+        { value: "enabled", label: "仅启用" },
+      ],
+      onChange: (next: string) => handleEnabledOnlyChange(next === "enabled"),
+    },
+  ];
+
+  const connectionSort: ToolbarSort = {
+    value: connectionsQuery.sort,
+    options: [
+      { value: "custom", label: "自定义排序" },
+      { value: "name", label: "名称" },
+      { value: "balance", label: "余额" },
+      { value: "balanceUsed", label: "已用额度" },
+      { value: "lastBalanceRefresh", label: "最后刷新" },
+      { value: "status", label: "状态" },
+      { value: "connectivity", label: "连通性" },
+      { value: "balanceStatus", label: "余额状态" },
+    ],
+    onChange: handleConnectionSortChange,
+    direction: connectionsQuery.order,
+    onDirectionChange: handleConnectionOrderChange,
+  };
+
+  const connectionMoreItems: ToolbarMoreItem[] = [
+    {
+      key: "checkin-all",
+      label: actionLoading["checkin-all"] ? "签到中..." : "全部签到",
+      disabled: Boolean(actionLoading["checkin-all"]),
+      onClick: () => {
+        void withLoading(
+          "checkin-all",
+          () => api.triggerCheckinAll(),
+          "已触发全部签到",
+        );
+      },
+    },
+    {
+      key: "health-refresh",
+      label: actionLoading["health-refresh"] ? "刷新状态中..." : "刷新账户状态",
+      disabled: Boolean(actionLoading["health-refresh"]),
+      onClick: () => {
+        void handleRefreshRuntimeHealth();
+      },
+    },
+  ];
+  const toolbarSearch =
+    activeSegment === "tokens"
+      ? (embeddedTokenToolbar?.search ?? {
+          value: "",
+          onChange: () => {},
+          placeholder: "搜索令牌",
+          testId: "tokens-search-input",
+        })
+      : activeSegment === "groups"
+        ? {
+            value: groupSearch,
+            onChange: setGroupSearch,
+            placeholder: "搜索账号 / 站点 / 分组 / 倍率 / 描述",
+            testId: "account-groups-search-input",
+          }
+        : {
+            value: accountSearch,
+            onChange: handleAccountSearchChange,
+            placeholder: ACCOUNT_SEARCH_PLACEHOLDER,
+            testId: "accounts-search-input",
+            mobileTestId: "accounts-mobile-search-input",
+          };
+
+  const toolbarFilters: ToolbarFilter[] =
+    activeSegment === "tokens"
+      ? (embeddedTokenToolbar?.filters ?? [])
+      : activeSegment === "groups"
+        ? [
+            {
+              key: "site",
+              label: "全部站点",
+              value: groupSiteFilter,
+              options: groupSiteOptions,
+              onChange: setGroupSiteFilter,
+            },
+            {
+              key: "status",
+              label: "全部状态",
+              value: groupStatusFilter,
+              options: [
+                { value: "all", label: "全部状态" },
+                { value: "ready", label: "正常" },
+                { value: "stale", label: "待刷新" },
+                { value: "failed", label: "失败" },
+                { value: "missing", label: "未查询" },
+              ],
+              onChange: setGroupStatusFilter,
+            },
+          ]
+        : connectionFilters;
+
+  const toolbarSort: ToolbarSort | undefined =
+    activeSegment === "tokens"
+      ? embeddedTokenToolbar?.sort
+      : activeSegment === "groups"
+        ? {
+            value: groupSort.field,
+            options: [
+              { value: "account", label: "账号" },
+              { value: "site", label: "站点" },
+              { value: "group", label: "分组" },
+              { value: "rateMultiplier", label: "倍率" },
+              { value: "status", label: "状态" },
+            ],
+            onChange: (next: string) =>
+              setGroupSort((prev) => ({
+                ...prev,
+                field: next as typeof prev.field,
+              })),
+            direction: groupSort.order,
+            onDirectionChange: (next: "asc" | "desc") =>
+              setGroupSort((prev) => ({ ...prev, order: next })),
+          }
+        : connectionSort;
+
+  const toolbarMore =
+    activeSegment === "tokens"
+      ? embeddedTokenToolbar?.more
+      : activeSegment === "groups"
+        ? undefined
+        : { items: connectionMoreItems };
+
+  const toolbarSummary =
+    activeSegment === "tokens"
+      ? embeddedTokenToolbar?.summary
+      : activeSegment === "groups"
+        ? groupSummary
+        : connectionSummary;
+
+  const toolbarDirty =
+    activeSegment !== "connections"
+      ? false
+      : accountSearch.trim() !== "" ||
+        connectionsQuery.health !== null ||
+        connectionsQuery.balanceStatus !== null ||
+        connectionsQuery.credentialMode !== null ||
+        connectionsQuery.checkin !== null ||
+        connectionsQuery.sort !== "custom" ||
+        connectionsQuery.order !== "asc";
+
+  const handleToolbarReset = () => {
+    if (activeSegment !== "connections") return;
+    updateConnectionQuery({
+      q: "",
+      health: null,
+      balanceStatus: null,
+      credentialMode: null,
+      checkin: null,
+      sort: "custom",
+      order: "asc",
+    });
+  };
+
+  const toolbarPrimary =
+    activeSegment === "connections" ? (
+      <button
+        type="button"
+        data-testid="accounts-add-connection"
+        onClick={() => {
+          const nextOpen = !showAdd;
+          if (!nextOpen) {
+            closeAddPanel();
+            return;
+          }
+          setEditingAccount(null);
+          closeRebindPanel();
+          setShowAdd(true);
+          resetAddForms();
+        }}
+        className="btn btn-primary"
+      >
+        {showAdd ? tr("取消") : tr("+ 添加连接")}
+      </button>
+    ) : activeSegment === "groups" ? (
+      <button
+        type="button"
+        data-testid="account-groups-refresh"
+        onClick={() => void refreshAccountGroups()}
+        disabled={accountGroupsLoading || accountGroupsRefreshing}
+        className="btn btn-soft-primary"
+      >
+        {accountGroupsRefreshing ? "刷新中..." : "刷新上游分组"}
+      </button>
+    ) : embeddedTokenToolbar?.primary ? (
+      <button
+        type="button"
+        data-testid={embeddedTokenToolbar.primary.testId || "tokens-primary"}
+        onClick={embeddedTokenToolbar.primary.onClick}
+        className="btn btn-primary"
+      >
+        {embeddedTokenToolbar.primary.label}
+      </button>
+    ) : null;
+
   return (
     <div className="animate-fade-in">
-      <div className="page-header">
-        <h2 className="page-title">{tr("连接管理")}</h2>
-        {isConnectionListSegment && (
-          <div className="page-actions accounts-page-actions">
-            {!isMobile && <EnabledOnlyToggle checked={enabledOnly} onChange={handleEnabledOnlyChange} />}
-            {isMobile ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setShowMobileTools(true)}
-                  className="btn btn-ghost"
-                  style={{ border: "1px solid var(--color-border)" }}
-                >
-                  排序与操作
-                </button>
-                <button
-                  type="button"
-                  data-testid="accounts-mobile-select-all"
-                  onClick={() =>
-                    selectVisibleAccounts(!allVisibleAccountsSelected)
-                  }
-                  className="btn btn-ghost"
-                  style={{ border: "1px solid var(--color-border)" }}
-                >
-                  {allVisibleAccountsSelected ? "取消全选" : "全选可见项"}
-                </button>
-              </>
-            ) : (
-              <>
-                <div
-                  className="accounts-search-input"
-                  style={{ minWidth: 220, flex: "1 1 240px" }}
-                >
-                  <input
-                    data-testid="accounts-search-input"
-                    value={accountSearch}
-                    onChange={(event) => handleAccountSearchChange(event.target.value)}
-                    placeholder={ACCOUNT_SEARCH_PLACEHOLDER}
-                    style={{
-                      ...inputStyle,
-                      height: 34,
-                      padding: "7px 12px",
-                    }}
-                  />
-                </div>
-                <div
-                  className="accounts-sort-select"
-                  style={{ minWidth: 156, position: "relative", zIndex: 20 }}
-                >
-                  <ModernSelect
-                    size="sm"
-                    value={sortMode}
-                    onChange={handleSortModeChange}
-                    options={[
-                      { value: "custom", label: "自定义排序" },
-                      { value: "balance-desc", label: "余额高到低" },
-                      { value: "balance-asc", label: "余额低到高" },
-                      { value: "connectivity-asc", label: "连通性" },
-                      { value: "balanceStatus-asc", label: "余额状态" },
-                    ]}
-                    placeholder="自定义排序"
-                  />
-                </div>
-                <div
-                  className="accounts-health-filter"
-                  style={{ minWidth: 128, position: "relative", zIndex: 20 }}
-                >
-                  <ModernSelect
-                    size="sm"
-                    value={connectionsQuery.health ?? "all"}
-                    onChange={handleHealthFilterChange}
-                    options={[
-                      { value: "all", label: "全部连通性" },
-                      { value: "healthy", label: "健康" },
-                      { value: "unhealthy", label: "异常" },
-                      { value: "degraded", label: "降级" },
-                      { value: "unknown", label: "未知" },
-                      { value: "disabled", label: "已禁用" },
-                    ]}
-                    placeholder="全部连通性"
-                  />
-                </div>
-                <div
-                  className="accounts-balance-status-filter"
-                  style={{ minWidth: 132, position: "relative", zIndex: 20 }}
-                >
-                  <ModernSelect
-                    size="sm"
-                    value={connectionsQuery.balanceStatus ?? "all"}
-                    onChange={handleBalanceStatusFilterChange}
-                    options={[
-                      { value: "all", label: "全部余额状态" },
-                      { value: "ok", label: "正常" },
-                      { value: "low", label: "偏低" },
-                      { value: "insufficient", label: "不足" },
-                      { value: "unknown", label: "未刷新" },
-                      { value: "unsupported", label: "不支持" },
-                    ]}
-                    placeholder="全部余额状态"
-                  />
-                </div>
-    {isConnectionListSegment && (
-                  <button
-                    onClick={() =>
-                      withLoading(
-                        "checkin-all",
-                        () => api.triggerCheckinAll(),
-                        "已触发全部签到",
-                      )
-                    }
-                    disabled={actionLoading["checkin-all"]}
-                    className="btn btn-soft-primary"
-                  >
-                    {actionLoading["checkin-all"] ? (
-                      <>
-                        <span className="spinner spinner-sm" />
-                        {tr("签到中...")}
-                      </>
-                    ) : (
-                      tr("全部签到")
-                    )}
-                  </button>
-                )}
-                <button
-                  onClick={handleRefreshRuntimeHealth}
-                  disabled={actionLoading["health-refresh"]}
-                  className="btn btn-soft-primary"
-                >
-                  {actionLoading["health-refresh"] ? (
-                    <>
-                      <span className="spinner spinner-sm" />
-                      {tr("刷新状态中...")}
-                    </>
-                  ) : (
-                    tr("刷新账户状态")
-                  )}
-                </button>
-              </>
-            )}
-            <button
-              onClick={() => {
-                const nextOpen = !showAdd;
-                if (!nextOpen) {
-                  closeAddPanel();
-                  return;
-                }
-                setEditingAccount(null);
-                closeRebindPanel();
-                setShowAdd(true);
-                resetAddForms();
-              }}
-              className="btn btn-primary"
-            >
-              {showAdd ? tr("取消") : tr("+ 添加连接")}
-            </button>
-          </div>
-        )}
-        {activeSegment === "groups" && (
-          <div className="page-actions accounts-page-actions">
-            {isMobile ? (
-              <button
-                type="button"
-                onClick={() => setShowMobileTools(true)}
-                className="btn btn-ghost"
-                style={{ border: "1px solid var(--color-border)" }}
-              >
-                查询与刷新
-              </button>
-            ) : (
-              <div
-                className="accounts-search-input"
-                style={{ minWidth: 220, flex: "1 1 260px" }}
-              >
-                <input
-                  data-testid="account-groups-search-input"
-                  value={groupSearch}
-                  onChange={(event) => setGroupSearch(event.target.value)}
-                  placeholder="搜索账号 / 站点 / 分组 / 倍率 / 描述"
-                  style={{
-                    ...inputStyle,
-                    height: 34,
-                    padding: "7px 12px",
-                  }}
-                />
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={refreshAccountGroups}
-              disabled={accountGroupsLoading || accountGroupsRefreshing}
-              className="btn btn-soft-primary"
-            >
-              {accountGroupsLoading ? (
-                <>
-                  <span className="spinner spinner-sm" />
-                  刷新中...
-                </>
-              ) : accountGroupsRefreshing ? (
-                <>
-                  <span className="spinner spinner-sm" />
-                  后台刷新中...
-                </>
-              ) : (
-                "刷新上游分组"
-              )}
-            </button>
-          </div>
-        )}
-        {activeSegment === "tokens" && embeddedTokenActions}
-      </div>
-
-      {activeSegment !== "tokens" && (
-        <ResponsiveFilterPanel
-          isMobile={isMobile}
-          mobileOpen={showMobileTools}
-          onMobileClose={() => setShowMobileTools(false)}
-          mobileTitle={
-            activeSegment === "groups" ? "分组查询与刷新" : "连接排序与操作"
-          }
-          mobileContent={
-            activeSegment === "groups" ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                    关键词查询
-                  </div>
-                  <input
-                    data-testid="account-groups-mobile-search-input"
-                    value={groupSearch}
-                    onChange={(event) => setGroupSearch(event.target.value)}
-                    placeholder="搜索账号 / 站点 / 分组 / 倍率 / 描述"
-                    style={inputStyle}
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setShowMobileTools(false);
-                    await refreshAccountGroups();
-                  }}
-                  disabled={accountGroupsLoading || accountGroupsRefreshing}
-                  className="btn btn-ghost"
-                  style={{ border: "1px solid var(--color-border)" }}
-                >
-                  {accountGroupsLoading ? (
-                    <>
-                      <span className="spinner spinner-sm" />
-                      刷新中...
-                    </>
-                  ) : accountGroupsRefreshing ? (
-                    <>
-                      <span className="spinner spinner-sm" />
-                      后台刷新中...
-                    </>
-                  ) : (
-                    "刷新上游分组"
-                  )}
-                </button>
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <EnabledOnlyToggle checked={enabledOnly} onChange={handleEnabledOnlyChange} />
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                    关键词查询
-                  </div>
-                  <input
-                    data-testid="accounts-mobile-search-input"
-                    value={accountSearch}
-                    onChange={(event) => handleAccountSearchChange(event.target.value)}
-                    placeholder={ACCOUNT_SEARCH_PLACEHOLDER}
-                    style={inputStyle}
-                  />
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                    排序方式
-                  </div>
-                  <ModernSelect
-                    value={sortMode}
-                    onChange={handleSortModeChange}
-                    options={[
-                      { value: "custom", label: "自定义排序" },
-                      { value: "balance-desc", label: "余额高到低" },
-                      { value: "balance-asc", label: "余额低到高" },
-                      { value: "connectivity-asc", label: "连通性" },
-                      { value: "balanceStatus-asc", label: "余额状态" },
-                    ]}
-                    placeholder="自定义排序"
-                  />
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                    连通性
-                  </div>
-                  <ModernSelect
-                    value={connectionsQuery.health ?? "all"}
-                    onChange={handleHealthFilterChange}
-                    options={[
-                      { value: "all", label: "全部连通性" },
-                      { value: "healthy", label: "健康" },
-                      { value: "unhealthy", label: "异常" },
-                      { value: "degraded", label: "降级" },
-                      { value: "unknown", label: "未知" },
-                      { value: "disabled", label: "已禁用" },
-                    ]}
-                    placeholder="全部连通性"
-                  />
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                    余额状态
-                  </div>
-                  <ModernSelect
-                    value={connectionsQuery.balanceStatus ?? "all"}
-                    onChange={handleBalanceStatusFilterChange}
-                    options={[
-                      { value: "all", label: "全部余额状态" },
-                      { value: "ok", label: "正常" },
-                      { value: "low", label: "偏低" },
-                      { value: "insufficient", label: "不足" },
-                      { value: "unknown", label: "未刷新" },
-                      { value: "unsupported", label: "不支持" },
-                    ]}
-                    placeholder="全部余额状态"
-                  />
-                </div>
-    {isConnectionListSegment && (
-                  <button
-                    onClick={async () => {
-                      setShowMobileTools(false);
-                      await withLoading(
-                        "checkin-all",
-                        () => api.triggerCheckinAll(),
-                        "已触发全部签到",
-                      );
-                    }}
-                    disabled={actionLoading["checkin-all"]}
-                    className="btn btn-ghost"
-                    style={{ border: "1px solid var(--color-border)" }}
-                  >
-                    {actionLoading["checkin-all"] ? (
-                      <>
-                        <span className="spinner spinner-sm" />
-                        {tr("签到中...")}
-                      </>
-                    ) : (
-                      tr("全部签到")
-                    )}
-                  </button>
-                )}
-                <button
-                  onClick={async () => {
-                    setShowMobileTools(false);
-                    await handleRefreshRuntimeHealth();
-                  }}
-                  disabled={actionLoading["health-refresh"]}
-                  className="btn btn-ghost"
-                  style={{ border: "1px solid var(--color-border)" }}
-                >
-                  {actionLoading["health-refresh"] ? (
-                    <>
-                      <span className="spinner spinner-sm" />
-                      {tr("刷新状态中...")}
-                    </>
-                  ) : (
-                    tr("刷新账户状态")
-                  )}
-                </button>
-              </div>
-            )
-          }
-        />
-      )}
-
-      <div
-        style={{
-          display: "inline-flex",
-          gap: 4,
-          padding: 4,
-          marginBottom: 16,
-          background: "var(--color-bg-card)",
-          border: "1px solid var(--color-border-light)",
-          borderRadius: "var(--radius-md)",
-        }}
-      >
-        {ACCOUNT_SEGMENTS.map((segment) => (
-          <button
-            key={segment.value}
-            type="button"
-            onClick={() => setSegment(segment.value)}
-            data-tooltip={segment.tooltip}
-            data-tooltip-side={segment.tooltipSide}
-            data-tooltip-align={segment.tooltipAlign}
-            style={{
-              padding: "8px 12px",
-              borderRadius: 8,
-              border: "none",
-              cursor: "pointer",
-              fontSize: 13,
-              fontWeight: 600,
-              background:
-                activeSegment === segment.value
-                  ? "var(--color-bg)"
-                  : "transparent",
-              color:
-                activeSegment === segment.value
-                  ? "var(--color-primary)"
-                  : "var(--color-text-secondary)",
-              boxShadow:
-                activeSegment === segment.value ? "var(--shadow-sm)" : "none",
-              transition: "all 0.2s ease",
-            }}
-          >
-            {segment.label}
-          </button>
-        ))}
-      </div>
+      <ListToolbar
+        title={tr("连接管理")}
+        summary={toolbarSummary}
+        primary={toolbarPrimary}
+        tabs={segmentTabs}
+        search={toolbarSearch}
+        filters={toolbarFilters}
+        sort={toolbarSort}
+        more={toolbarMore}
+        onReset={handleToolbarReset}
+        isDirty={toolbarDirty}
+        isMobile={isMobile}
+        mobilePanelTitle={
+          activeSegment === "groups"
+            ? "分组查询与刷新"
+            : activeSegment === "tokens"
+              ? "令牌查询"
+              : "连接查询与操作"
+        }
+        testIdPrefix="accounts"
+      />
 
       <DeleteConfirmModal
         open={Boolean(deleteConfirm)}
@@ -2496,7 +2292,7 @@ export default function Accounts() {
       {activeSegment === "tokens" ? (
         <TokensPanel
           embedded
-          onEmbeddedActionsChange={setEmbeddedTokenActions}
+          onEmbeddedToolbarChange={setEmbeddedTokenToolbar}
         />
       ) : activeSegment === "groups" ? (
         <div className="card">
@@ -2515,15 +2311,18 @@ export default function Accounts() {
                 服务端定时刷新
               </span>
               <span style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                账号 {groupEligibleAccountCount} 个 · 分组 {groupLoadedRowCount} 条
-                {groupPendingAccountCount > 0
-                  ? ` · 待查询 ${groupPendingAccountCount} 个账号`
+                账号 {groupStats?.eligibleAccountCount ?? 0} 个 · 分组{" "}
+                {groupStats?.groupRowCount ?? 0} 条
+                {(groupStats?.pendingAccountCount ?? 0) > 0
+                  ? ` · 待查询 ${groupStats?.pendingAccountCount} 个账号`
                   : ""}
-                {groupLoadFailedCount > 0
-                  ? ` · 失败 ${groupLoadFailedCount} 个账号`
+                {(groupStats?.failedAccountCount ?? 0) > 0
+                  ? ` · 失败 ${groupStats?.failedAccountCount} 个账号`
                   : ""}
-                {groupLastRefreshLabel
-                  ? ` · 上次刷新 ${groupLastRefreshLabel}`
+                {groupStats?.lastRefreshAt
+                  ? ` · 上次刷新 ${formatMonthDayTimeLocal(
+                      new Date(groupStats.lastRefreshAt).toISOString(),
+                    )}`
                   : " · 等待首次刷新"}
               </span>
             </div>
@@ -2732,14 +2531,14 @@ export default function Accounts() {
                   ? "正在加载分组快照"
                   : hasGroupSearch
                     ? "未找到匹配分组"
-                    : upstreamGroupRows.length > 0
+                    : groupPageTotal > 0
                       ? "暂无可用分组"
                       : "等待加载分组快照"}
               </div>
               <div className="empty-state-desc">
                 {hasGroupSearch
                   ? "请调整关键词，支持账号、站点、分组名称和值查询"
-                  : groupEligibleAccountCount > 0
+                  : (groupStats?.eligibleAccountCount ?? 0) > 0
                     ? "分组结果由服务端定时从上游刷新并持久化，进入页面直接读取缓存；也可点「刷新上游分组」立即更新。"
                     : "当前没有可查询分组的 Session 连接。"}
               </div>
@@ -2757,6 +2556,16 @@ export default function Accounts() {
                 </button>
               )}
             </div>
+          )}
+          {groupPageTotal > 0 && (
+            <PaginationBar
+              page={groupPagination.page}
+              pageSize={groupPagination.pageSize}
+              total={groupPageTotal}
+              onPageChange={groupPagination.setPage}
+              onPageSizeChange={groupPagination.setPageSize}
+              disabled={accountGroupsLoading}
+            />
           )}
         </div>
       ) : (
@@ -4411,6 +4220,31 @@ export default function Accounts() {
           </CenteredModal>
 
           <div className="card">
+            {isMobile && visibleAccounts.length > 0 ? (
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  padding: "8px 12px",
+                  borderBottom: "1px solid var(--color-border)",
+                }}
+              >
+                <span style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
+                  本页 {visibleAccounts.length} 条
+                </span>
+                <button
+                  type="button"
+                  data-testid="accounts-mobile-select-all"
+                  className="btn btn-ghost"
+                  style={{ border: "1px solid var(--color-border)" }}
+                  onClick={() => selectVisibleAccounts(!allVisibleAccountsSelected)}
+                >
+                  {allVisibleAccountsSelected ? "取消全选" : "全选本页"}
+                </button>
+              </div>
+            ) : null}
             {visibleAccounts.length > 0 ? (
               isMobile ? (
                 <div className="mobile-card-list">
@@ -4716,7 +4550,7 @@ export default function Accounts() {
                                   "置顶"
                                 )}
                               </button>
-                              {sortMode === "custom" && (
+                              {connectionsQuery.sort === "custom" && (
                                 <>
                                   <button
                                     onClick={() =>
@@ -5108,7 +4942,7 @@ export default function Accounts() {
                                   "置顶"
                                 )}
                               </button>
-                              {sortMode === "custom" && (
+                              {connectionsQuery.sort === "custom" && (
                                 <>
                                   <button
                                     onClick={() =>

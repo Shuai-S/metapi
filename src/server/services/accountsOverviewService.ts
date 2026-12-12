@@ -367,6 +367,8 @@ export type AccountsPageOptions = {
   health?: string;
   /** 余额状态筛选：AccountBalanceStatus 的某个值；'all' / 空 / 非法值忽略。 */
   balanceStatus?: string;
+  /** 签到筛选：'enabled' 只看已开启签到，'disabled' 只看已关闭；'all' / 空 / 非法值忽略。 */
+  checkin?: string;
   forceRefresh?: boolean;
 };
 
@@ -521,7 +523,13 @@ export function filterAccountsForPage(
   accounts: AccountOverviewRow[],
   options: Pick<
     AccountsPageOptions,
-    'q' | 'siteId' | 'credentialMode' | 'hideDisabled' | 'health' | 'balanceStatus'
+    'q' |
+      'siteId' |
+      'credentialMode' |
+      'hideDisabled' |
+      'health' |
+      'balanceStatus' |
+      'checkin'
   >,
 ): AccountOverviewRow[] {
   const query = typeof options.q === 'string' ? options.q.trim().toLowerCase() : '';
@@ -532,12 +540,15 @@ export function filterAccountsForPage(
   const hideDisabled = options.hideDisabled === true || options.hideDisabled === '1' || options.hideDisabled === 'true';
   const health = readEnumFilterOption(options.health, RUNTIME_HEALTH_STATES);
   const balanceStatus = readEnumFilterOption(options.balanceStatus, ACCOUNT_BALANCE_STATUSES);
+  const checkin = readEnumFilterOption(options.checkin, ['enabled', 'disabled'] as const);
   return accounts.filter((account) => {
     if (credentialMode !== 'all' && account.credentialMode !== credentialMode) return false;
     if (siteId !== null && Number.isFinite(siteId) && account.siteId !== siteId) return false;
     if (hideDisabled && (account.status === 'disabled' || account.site?.status === 'disabled')) return false;
     if (health !== null && account.runtimeHealth?.state !== health) return false;
     if (balanceStatus !== null && account.balanceStatus !== balanceStatus) return false;
+    // checkinEnabled 是 accounts 表原始列，缺省即未开启；不支持签到的连接也会落进 disabled 桶。
+    if (checkin !== null && (account.checkinEnabled === true) !== (checkin === 'enabled')) return false;
     if (!query) return true;
     const fields = [
       account.id,

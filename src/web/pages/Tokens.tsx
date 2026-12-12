@@ -9,7 +9,7 @@ import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
 import ResponsiveFormGrid from '../components/ResponsiveFormGrid.js';
 import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
 import { PaginationBar } from '../components/PaginationBar.js';
-import { DEFAULT_PAGE_SIZE, usePagination } from '../components/usePagination.js';
+import { usePagination } from '../components/usePagination.js';
 import { useToast } from '../components/Toast.js';
 import { formatDateTimeLocal } from './helpers/checkinLogTime.js';
 import {
@@ -24,11 +24,37 @@ import DeleteConfirmModal from '../components/DeleteConfirmModal.js';
 import { clearFocusParams, readFocusTokenId } from './helpers/navigationFocus.js';
 import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from './helpers/rowSelection.js';
 import { tr } from '../i18n.js';
+import type {
+  ToolbarFilter,
+  ToolbarMoreItem,
+  ToolbarSearch,
+  ToolbarSort,
+} from './accounts/ListToolbar.js';
+import {
+  buildTokenPageQuery,
+  readTokenListQuery,
+  readTokenPagination,
+  tokenListQueryKey,
+  writeTokenListQuery,
+  type TokenEnabledFilter,
+  type TokenListQuery,
+  type TokenPageSort,
+} from './helpers/tokenListQuery.js';
 
 type SyncStatus = 'success' | 'skipped' | 'failed';
-type TokensPanelProps = {
+/** 嵌入父页（Accounts「账号令牌」页签）时上报的工具栏描述，由 ListToolbar 统一渲染。 */
+export type TokensEmbeddedToolbar = {
+  search: ToolbarSearch;
+  filters: ToolbarFilter[];
+  sort: ToolbarSort;
+  more?: { items: ToolbarMoreItem[] };
+  summary?: React.ReactNode;
+  primary?: { label: string; onClick: () => void; testId?: string };
+};
+
+export type TokensPanelProps = {
   embedded?: boolean;
-  onEmbeddedActionsChange?: (actions: React.ReactNode | null) => void;
+  onEmbeddedToolbarChange?: (toolbar: TokensEmbeddedToolbar | null) => void;
 };
 
 type AccountTokenSyncResult = {
@@ -181,7 +207,7 @@ function resolveTokenGroupValue(token: any): string {
   return String(token?.tokenGroup || '').trim();
 }
 
-export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: TokensPanelProps) {
+export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: TokensPanelProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
@@ -248,13 +274,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   // 先用 URL 里的初始页码算出一个临时 total 下限，等真实 total 到位后自然接管。
   const initialPaginationRef = useRef<{ page: number; pageSize: number } | null>(null);
   if (initialPaginationRef.current === null) {
-    const params = new URLSearchParams(embedded ? '' : location.search);
-    const rawPage = Math.trunc(Number(params.get('page') ?? ''));
-    const rawPageSize = Math.trunc(Number(params.get('pageSize') ?? ''));
-    initialPaginationRef.current = {
-      page: Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1,
-      pageSize: Number.isFinite(rawPageSize) && rawPageSize >= 1 ? rawPageSize : DEFAULT_PAGE_SIZE,
-    };
+    initialPaginationRef.current = readTokenPagination(location.search);
   }
   const initialPageFloor = initialPaginationRef.current.page > 1
     ? initialPaginationRef.current.page * initialPaginationRef.current.pageSize
@@ -262,18 +282,34 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   // 第一次响应落地后就改用真实 total，否则深链的越界页码（例如 ?page=99）永远收敛不到末页；
   // 首响应之前仍用 page*pageSize 作下限，避免 ?page=2 在 total 未返回时被压回第 1 页。
   const [initialTotalSettled, setInitialTotalSettled] = useState(false);
+  // URL 是查询条件的唯一来源：父页用它保存 tab，页内用它保存 q / 筛选 / 排序 / 分页。
+  const tokenQuery = useMemo(() => readTokenListQuery(location.search), [location.search]);
   const pagination = usePagination({
     total: initialTotalSettled ? tokenTotal : Math.max(tokenTotal, initialPageFloor),
-    urlSync: !embedded,
+    urlSync: true,
+    // 查询条件指纹变化时由 usePagination 把页码重置到 1 并从 URL 移除 page。
+    resetKey: tokenListQueryKey(tokenQuery),
   });
   const tokenPage = pagination.page;
   const tokenPageSize = pagination.pageSize;
+  // 查询指纹刚变化的那一帧 resetKey 还没把页码压回 1，本次请求先按第 1 页发，
+  // 避免多打一次旧页码的请求（否则会先请求 page=2 再请求 page=1）。
+  const tokenQueryKeyValue = tokenListQueryKey(tokenQuery);
+  const lastQueryKeyRef = useRef(tokenQueryKeyValue);
+  const requestPage = lastQueryKeyRef.current === tokenQueryKeyValue ? tokenPage : 1;
+
+  // 条件变化一律回到第 1 页：保留 page 参数、把页码交给 usePagination 的 resetKey，
+  // 与父页 updateConnectionQuery 用同一套写法（两边各删一次参数会互相覆盖）。
+  const updateTokenQuery = useCallback((patch: Partial<TokenListQuery>) => {
+    const nextSearch = writeTokenListQuery(location.search, patch, { resetPage: false });
+    navigate({ search: nextSearch }, { replace: true });
+  }, [location.search, navigate]);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const [tokenPageResult, accountSnapshot] = await Promise.all([
-        api.getAccountTokensPage({ page: tokenPage, pageSize: tokenPageSize }),
+        api.getAccountTokensPage(buildTokenPageQuery(tokenQuery, { page: requestPage, pageSize: tokenPageSize })),
         api.getAccountsSnapshot(),
       ]);
       const nextTokens = Array.isArray(tokenPageResult?.items) ? tokenPageResult.items : [];
@@ -302,11 +338,17 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
       setLoading(false);
       setInitialTotalSettled(true);
     }
-  }, [syncingAccountId, toast, tokenPage, tokenPageSize]);
+  }, [requestPage, syncingAccountId, toast, tokenPageSize, tokenQuery]);
 
+  // 同一「查询指纹 + 页码 + 页宽」只请求一次：resetKey 把页码收敛到 1 后不会重复打请求。
+  const lastRequestRef = useRef<string | null>(null);
   useEffect(() => {
+    const signature = `${tokenQueryKeyValue}|${requestPage}|${tokenPageSize}`;
+    if (lastRequestRef.current === signature) return;
+    lastRequestRef.current = signature;
+    lastQueryKeyRef.current = tokenQueryKeyValue;
     void load();
-  }, [load]);
+  }, [load, requestPage, tokenPageSize, tokenQueryKeyValue]);
 
   // 模型详情按令牌 id 拉取，搜索做 250ms 防抖；关闭弹窗即丢弃在途结果。
   useEffect(() => {
@@ -884,7 +926,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   };
 
   const headerActions = useMemo(() => (
-    <div className={`page-actions ${embedded ? 'accounts-page-actions' : ''}`.trim()}>
+    <div className="page-actions">
       {isMobile ? (
         <>
           <button
@@ -948,25 +990,134 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         {showAdd ? '取消' : '+ 新增令牌'}
       </button>
     </div>
-  ), [activeAccountSelectOptions, activeAccounts.length, allVisibleTokensSelected, embedded, handleSync, handleSyncAll, handleToggleAdd, isMobile, showAdd, syncing, syncingAccountId, syncingAll]);
+  ), [activeAccountSelectOptions, activeAccounts.length, allVisibleTokensSelected, handleSync, handleSyncAll, handleToggleAdd, isMobile, showAdd, syncing, syncingAccountId, syncingAll]);
+
+  // 分组筛选项只用当前页数据去重（服务端已支持 tokenGroup 过滤），不额外发请求。
+  const groupFilterOptions = useMemo(() => {
+    const values: string[] = [];
+    const pushValue = (raw: string) => {
+      const value = raw.trim();
+      if (value && !values.includes(value)) values.push(value);
+    };
+    for (const token of tokens) pushValue(resolveTokenGroupValue(token));
+    if (tokenQuery.group) pushValue(tokenQuery.group);
+    if (values.length === 0) pushValue(DEFAULT_GROUP_OPTION.value);
+    return [{ value: 'all', label: '全部分组' }, ...values.map((value) => ({ value, label: value }))];
+  }, [tokenQuery.group, tokens]);
+
+  const accountFilterOptions = useMemo(() => [
+    { value: 'all', label: '全部账号' },
+    ...activeAccountSelectOptions.map((option) => ({ value: option.value, label: option.label })),
+  ], [activeAccountSelectOptions]);
+
+  // 嵌入父页时把这一份描述交给 ListToolbar；standalone 仍然用下面的自渲染页头。
+  const embeddedToolbar = useMemo<TokensEmbeddedToolbar>(() => ({
+    search: {
+      value: tokenQuery.q,
+      onChange: (next) => updateTokenQuery({ q: next }),
+      placeholder: '搜索令牌名称 / 分组 / 账号 / 站点',
+      testId: 'tokens-search-input',
+      mobileTestId: 'tokens-mobile-search-input',
+    },
+    filters: [
+      {
+        key: 'account',
+        label: '账号',
+        value: tokenQuery.accountId ? String(tokenQuery.accountId) : 'all',
+        options: accountFilterOptions,
+        onChange: (next) => updateTokenQuery({ accountId: next === 'all' ? null : Number.parseInt(next, 10) || null }),
+        testId: 'tokens-account-filter',
+      },
+      {
+        key: 'group',
+        label: '分组',
+        value: tokenQuery.group ?? 'all',
+        options: groupFilterOptions,
+        onChange: (next) => updateTokenQuery({ group: next === 'all' ? null : next }),
+        testId: 'tokens-group-filter',
+      },
+      {
+        key: 'enabled',
+        label: '状态',
+        value: tokenQuery.enabled ?? 'all',
+        options: [
+          { value: 'all', label: '全部状态' },
+          { value: 'enabled', label: '已启用' },
+          { value: 'disabled', label: '已停用' },
+        ],
+        onChange: (next) => updateTokenQuery({ enabled: next === 'all' ? null : next as TokenEnabledFilter }),
+        testId: 'tokens-enabled-filter',
+      },
+    ],
+    sort: {
+      value: tokenQuery.sort,
+      options: [
+        { value: 'name', label: '名称' },
+        { value: 'tokenGroup', label: '分组' },
+        { value: 'createdAt', label: '创建时间' },
+        { value: 'enabled', label: '状态' },
+      ],
+      onChange: (next) => updateTokenQuery({ sort: next as TokenPageSort }),
+      direction: tokenQuery.order,
+      onDirectionChange: (next) => updateTokenQuery({ order: next }),
+      testId: 'tokens-sort',
+    },
+    more: {
+      items: [
+        {
+          key: 'sync-all',
+          label: '同步全部账号',
+          onClick: handleSyncAll,
+          disabled: syncing || syncingAll || activeAccounts.length === 0,
+          testId: 'tokens-sync-all',
+        },
+        {
+          key: 'sync-account',
+          label: '同步当前所选账号',
+          onClick: handleSync,
+          disabled: syncing || syncingAll || !syncingAccountId,
+          testId: 'tokens-sync-account',
+        },
+      ],
+    },
+    summary: `共 ${tokenTotal} 个令牌`,
+    primary: { label: showAdd ? '取消' : '+ 新增令牌', onClick: handleToggleAdd, testId: 'tokens-primary-action' },
+  }), [
+    accountFilterOptions,
+    activeAccounts.length,
+    groupFilterOptions,
+    handleSync,
+    handleSyncAll,
+    handleToggleAdd,
+    showAdd,
+    syncing,
+    syncingAccountId,
+    syncingAll,
+    tokenQuery,
+    tokenTotal,
+    updateTokenQuery,
+  ]);
 
   useEffect(() => {
-    if (!embedded || !onEmbeddedActionsChange) return;
-    onEmbeddedActionsChange(headerActions);
+    if (!embedded || !onEmbeddedToolbarChange) return;
+    onEmbeddedToolbarChange(embeddedToolbar);
     return () => {
-      onEmbeddedActionsChange(null);
+      onEmbeddedToolbarChange(null);
     };
-  }, [embedded, headerActions, onEmbeddedActionsChange]);
+  }, [embedded, embeddedToolbar, onEmbeddedToolbarChange]);
 
   return (
     <div className={embedded ? '' : 'animate-fade-in'}>
-      {(!embedded || !onEmbeddedActionsChange) && (
+      {/* 嵌入态由父页 ListToolbar 渲染标题 / 统计 / 唯一主操作，这里不再出第二份页头。 */}
+      {!embedded && (
         <div className="page-header">
-          {!embedded ? <h2 className="page-title">{tr('账号令牌')}</h2> : <div />}
+          <h2 className="page-title">{tr('账号令牌')}</h2>
           {headerActions}
         </div>
       )}
 
+      {/* 嵌入态的同步入口收进 ListToolbar 的更多菜单，移动端筛选面板也由父页统一生成。 */}
+      {!embedded && (
       <ResponsiveFilterPanel
         isMobile={isMobile}
         mobileOpen={showMobileTools}
@@ -1007,10 +1158,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
           </div>
         )}
       />
-
-      <div className="info-tip" style={{ marginBottom: 12 }}>
-        新增令牌会调用站点 API 创建新密钥，再自动同步到本地。支持设置分组、额度、过期时间和 IP 白名单；已存在密钥可直接用“同步站点令牌”读取。
-      </div>
+      )}
 
       <DeleteConfirmModal
         open={Boolean(deleteConfirm)}
@@ -1166,6 +1314,9 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         maxWidth={820}
         bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12 }}
       >
+        <div className="info-tip">
+          新增令牌会调用站点 API 创建新密钥，再自动同步到本地。支持设置分组、额度、过期时间和 IP 白名单；已存在密钥可直接用“同步站点令牌”读取。
+        </div>
         <ResponsiveFormGrid>
           <div style={{ gridColumn: '1 / -1' }}>
             <div className="field-label">所属账号</div>

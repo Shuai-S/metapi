@@ -65,12 +65,31 @@ describe('Accounts tokens embedded header', () => {
       });
       expect(pageHeaders).toHaveLength(1);
 
-      const buttonTexts = root.root
-        .findAll((node) => node.type === 'button')
-        .map((node) => collectText(node));
-      expect(buttonTexts).toContain('同步站点令牌');
-      expect(buttonTexts).toContain('同步全部账号');
-      expect(buttonTexts).toContain('+ 新增令牌');
+      // 唯一主操作留在工具栏右侧，同步类全局动作收进「⋯ 更多」菜单。
+      const primaryButtons = root.root.findAll(
+        (node) => node.props?.['data-testid'] === 'tokens-primary-action',
+      );
+      expect(primaryButtons.length).toBeGreaterThan(0);
+      expect(collectText(primaryButtons[0])).toBe('+ 新增令牌');
+
+      const moreButton = root.root.findAll(
+        (node) => node.props?.['data-testid'] === 'accounts-more',
+      )[0];
+      expect(moreButton).toBeTruthy();
+      await act(async () => {
+        moreButton.props.onClick();
+      });
+
+      const syncAll = root.root.findAll(
+        (node) => node.props?.['data-testid'] === 'tokens-sync-all',
+      );
+      const syncAccount = root.root.findAll(
+        (node) => node.props?.['data-testid'] === 'tokens-sync-account',
+      );
+      expect(syncAll.length).toBeGreaterThan(0);
+      expect(collectText(syncAll[0])).toBe('同步全部账号');
+      expect(syncAccount.length).toBeGreaterThan(0);
+      expect(collectText(syncAccount[0])).toBe('同步当前所选账号');
     } finally {
       root?.unmount();
     }

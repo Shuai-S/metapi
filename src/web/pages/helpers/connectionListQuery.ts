@@ -11,6 +11,9 @@ export const CONNECTION_HIDE_DISABLED_PARAM = 'hideDisabled';
 /** 连接列表两列派生徽标的筛选参数（服务端投影，见 accountsOverviewService）。 */
 export const CONNECTION_HEALTH_PARAM = 'health';
 export const CONNECTION_BALANCE_STATUS_PARAM = 'balanceStatus';
+/** 连接方式与签到开关筛选（P5 合并后两类连接同屏，靠这两项收窄）。 */
+export const CONNECTION_CREDENTIAL_MODE_PARAM = 'credentialMode';
+export const CONNECTION_CHECKIN_PARAM = 'checkin';
 
 export const CONNECTION_TABS = ['connections', 'tokens', 'groups'] as const;
 export type ConnectionTab = (typeof CONNECTION_TABS)[number];
@@ -22,7 +25,13 @@ export function readConnectionTab(search: string): ConnectionTab {
   return raw === 'tokens' || raw === 'groups' ? raw : DEFAULT_CONNECTION_TAB;
 }
 
-export type ConnectionPageSort = 'custom' | 'balance' | 'connectivity' | 'balanceStatus';
+export type ConnectionPageSort =
+  | 'custom'
+  | 'balance'
+  | 'balanceUsed'
+  | 'lastBalanceRefresh'
+  | 'connectivity'
+  | 'balanceStatus';
 export type ConnectionPageOrder = 'asc' | 'desc';
 
 /** 连通性筛选值 = RuntimeHealthState（外部契约，不新增枚举）。 */
@@ -33,6 +42,14 @@ export type ConnectionHealthFilter = (typeof CONNECTION_HEALTH_STATES)[number];
 export const CONNECTION_BALANCE_STATUSES = ['ok', 'low', 'insufficient', 'unknown', 'unsupported'] as const;
 export type ConnectionBalanceStatusFilter = (typeof CONNECTION_BALANCE_STATUSES)[number];
 
+/** 连接方式筛选：session=账号密码连接，apikey=仅 API Key 连接。 */
+export const CONNECTION_CREDENTIAL_MODES = ['session', 'apikey'] as const;
+export type ConnectionCredentialModeFilter = (typeof CONNECTION_CREDENTIAL_MODES)[number];
+
+/** 签到筛选：enabled=已开启签到，disabled=未开启（含不支持签到的连接）。 */
+export const CONNECTION_CHECKIN_STATES = ['enabled', 'disabled'] as const;
+export type ConnectionCheckinFilter = (typeof CONNECTION_CHECKIN_STATES)[number];
+
 export type ConnectionListQuery = {
   q: string;
   sort: ConnectionPageSort;
@@ -41,6 +58,8 @@ export type ConnectionListQuery = {
   hideDisabled: boolean;
   health: ConnectionHealthFilter | null;
   balanceStatus: ConnectionBalanceStatusFilter | null;
+  credentialMode: ConnectionCredentialModeFilter | null;
+  checkin: ConnectionCheckinFilter | null;
 };
 
 export const DEFAULT_CONNECTION_LIST_QUERY: ConnectionListQuery = {
@@ -51,10 +70,19 @@ export const DEFAULT_CONNECTION_LIST_QUERY: ConnectionListQuery = {
   hideDisabled: false,
   health: null,
   balanceStatus: null,
+  credentialMode: null,
+  checkin: null,
 };
 
 function isConnectionPageSort(value: string | null): value is ConnectionPageSort {
-  return value === 'custom' || value === 'balance' || value === 'connectivity' || value === 'balanceStatus';
+  return (
+    value === 'custom' ||
+    value === 'balance' ||
+    value === 'balanceUsed' ||
+    value === 'lastBalanceRefresh' ||
+    value === 'connectivity' ||
+    value === 'balanceStatus'
+  );
 }
 
 /** 'all' / 空 / 非法值一律按「不筛」处理（与后端口径一致）。 */
@@ -75,6 +103,8 @@ export function readConnectionListQuery(search: string): ConnectionListQuery {
     hideDisabled: isHideDisabledParam(params.get(CONNECTION_HIDE_DISABLED_PARAM)),
     health: readEnumParam(params.get(CONNECTION_HEALTH_PARAM), CONNECTION_HEALTH_STATES),
     balanceStatus: readEnumParam(params.get(CONNECTION_BALANCE_STATUS_PARAM), CONNECTION_BALANCE_STATUSES),
+    credentialMode: readEnumParam(params.get(CONNECTION_CREDENTIAL_MODE_PARAM), CONNECTION_CREDENTIAL_MODES),
+    checkin: readEnumParam(params.get(CONNECTION_CHECKIN_PARAM), CONNECTION_CHECKIN_STATES),
   };
 }
 
@@ -98,6 +128,8 @@ export function connectionListQueryKey(query: ConnectionListQuery): string {
     query.hideDisabled ? '1' : '',
     query.health ?? '',
     query.balanceStatus ?? '',
+    query.credentialMode ?? '',
+    query.checkin ?? '',
   ].join('|');
 }
 
@@ -148,6 +180,8 @@ export function writeConnectionListQuery(
   setOrDelete(CONNECTION_HIDE_DISABLED_PARAM, next.hideDisabled ? '1' : null);
   setOrDelete(CONNECTION_HEALTH_PARAM, next.health);
   setOrDelete(CONNECTION_BALANCE_STATUS_PARAM, next.balanceStatus);
+  setOrDelete(CONNECTION_CREDENTIAL_MODE_PARAM, next.credentialMode);
+  setOrDelete(CONNECTION_CHECKIN_PARAM, next.checkin);
   if (options.resetPage !== false) params.delete('page');
   return params.toString();
 }
@@ -173,6 +207,8 @@ export type AccountsPageRequest = {
   hideDisabled: boolean;
   health?: ConnectionHealthFilter;
   balanceStatus?: ConnectionBalanceStatusFilter;
+  credentialMode?: ConnectionCredentialModeFilter;
+  checkin?: ConnectionCheckinFilter;
 };
 
 export function buildAccountsPageRequest(
@@ -190,5 +226,7 @@ export function buildAccountsPageRequest(
     hideDisabled: query.hideDisabled,
     health: query.health ?? undefined,
     balanceStatus: query.balanceStatus ?? undefined,
+    credentialMode: query.credentialMode ?? undefined,
+    checkin: query.checkin ?? undefined,
   };
 }

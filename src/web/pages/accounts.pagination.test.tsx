@@ -168,32 +168,35 @@ describe('Accounts connection list pagination', () => {
     }
   });
 
-  it('maps the sort dropdown to server sort and order while resetting the page', async () => {
+  it('maps the sort field and direction to server sort/order while resetting the page', async () => {
     const calls = installPageServer(Array.from({ length: 30 }, (_, index) => sessionAccount(index + 1)));
     const root = await renderPage('/accounts?page=2&pageSize=10');
+    const findSortField = () => root.root.findAllByType(ModernSelect).find((node) => (
+      (node.props.options || []).some((option: any) => option.value === 'balance')
+    ));
     try {
-      const sortSelect = root.root.findAllByType(ModernSelect).find((node) => (
-        (node.props.options || []).some((option: any) => option.value === 'balance-desc')
-      ));
+      const sortSelect = findSortField();
       expect(sortSelect).toBeTruthy();
 
-      await act(async () => { sortSelect!.props.onChange('balance-desc'); });
+      await act(async () => { sortSelect!.props.onChange('balance'); });
       await flushMicrotasks();
       await flushMicrotasks();
+      // 选字段时保留当前方向（URL 默认 desc）。
       expect(calls[calls.length - 1]).toMatchObject({ page: 1, pageSize: 10, sort: 'balance', order: 'desc' });
 
-      const rerendered = root.root.findAllByType(ModernSelect).find((node) => (
-        (node.props.options || []).some((option: any) => option.value === 'balance-desc')
-      ));
-      await act(async () => { rerendered!.props.onChange('balance-asc'); });
+      const descButton = root.root.find((node) => node.props['data-testid'] === 'accounts-sort-desc');
+      await act(async () => { descButton.props.onClick(); });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      expect(calls[calls.length - 1]).toMatchObject({ page: 1, sort: 'balance', order: 'desc' });
+
+      const ascButton = root.root.find((node) => node.props['data-testid'] === 'accounts-sort-asc');
+      await act(async () => { ascButton.props.onClick(); });
       await flushMicrotasks();
       await flushMicrotasks();
       expect(calls[calls.length - 1]).toMatchObject({ page: 1, sort: 'balance', order: 'asc' });
 
-      const customSelect = root.root.findAllByType(ModernSelect).find((node) => (
-        (node.props.options || []).some((option: any) => option.value === 'balance-desc')
-      ));
-      await act(async () => { customSelect!.props.onChange('custom'); });
+      await act(async () => { findSortField()!.props.onChange('custom'); });
       await flushMicrotasks();
       await flushMicrotasks();
       expect(calls[calls.length - 1]).toMatchObject({ page: 1, sort: 'custom' });

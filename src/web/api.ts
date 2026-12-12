@@ -998,6 +998,8 @@ export const api = {
       health?: string;
       /** AccountBalanceStatus（余额徽标）；'all'/非法值服务端忽略。 */
       balanceStatus?: string;
+      /** 签到开关；'all'/非法值服务端忽略。 */
+      checkin?: "enabled" | "disabled" | "all";
     } = {},
     requestOptions: ApiRequestOptions = {},
   ) => {
@@ -1222,6 +1224,51 @@ export const api = {
   ) => request(`/api/account-tokens/groups/${accountId}`, requestOptions),
   getAccountTokenGroupSnapshots: (requestOptions: ApiRequestOptions = {}) =>
     request("/api/account-tokens/groups", requestOptions),
+  /**
+   * 分组查询服务端分页：一行 = 账号 × 分组，stats 来自全量快照。
+   */
+  getAccountTokenGroupPage: async (
+    params: {
+      page?: number;
+      pageSize?: number;
+      q?: string;
+      sort?: string;
+      order?: "asc" | "desc";
+      siteId?: number;
+      /** ready|stale|failed|missing；'all' 服务端忽略。 */
+      status?: string;
+    } = {},
+    requestOptions: ApiRequestOptions = {},
+  ) => {
+    const result = await request<{
+      items?: unknown;
+      total?: unknown;
+      page?: unknown;
+      pageSize?: unknown;
+      hasMore?: unknown;
+      stats?: unknown;
+    }>(`/api/account-token-groups/page${buildQueryString(params)}`, requestOptions);
+    const total = Number(result?.total);
+    const page = Number(result?.page);
+    const pageSize = Number(result?.pageSize);
+    return {
+      items: Array.isArray(result?.items) ? result.items : [],
+      total: Number.isFinite(total) ? total : 0,
+      page: Number.isFinite(page) && page > 0 ? page : 1,
+      pageSize: Number.isFinite(pageSize) && pageSize > 0 ? pageSize : 20,
+      hasMore: result?.hasMore === true,
+      stats:
+        result?.stats && typeof result.stats === "object"
+          ? (result.stats as {
+              eligibleAccountCount?: number;
+              groupRowCount?: number;
+              pendingAccountCount?: number;
+              failedAccountCount?: number;
+              lastRefreshAt?: string | null;
+            })
+          : null,
+    };
+  },
   refreshAccountTokenGroupSnapshots: (
     data: { accountIds?: number[]; wait?: boolean } = {},
     requestOptions: ApiRequestOptions = {},
