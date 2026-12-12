@@ -718,7 +718,29 @@ function resolveAccountTokenPageOrderBy(query: NormalizedAccountTokenPageQuery) 
   }
 }
 
-const ACCOUNT_TOKEN_CATALOG_FETCH_CONCURRENCY = 6;
+const ACCOUNT_TOKEN_CATALOG_FETCH_CONCURRENCY = 12;
+/**
+ * 目录拉取不能拖住列表：站点走代理或上游抖动时单个请求能挂满 8 秒超时，
+ * 20 行一页会等到 25 秒。这里只等一小段时间，超时就先返回 0 个模型，
+ * 让后台继续把目录写进缓存，下次打开列表即可命中。
+ */
+const ACCOUNT_TOKEN_CATALOG_WAIT_MS = 2500;
+
+function waitWithin<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
 
 function buildCatalogInput(row: AccountTokenPageRowSource) {
   return {
@@ -754,7 +776,10 @@ async function resolveTokenModelCatalogs(rows: AccountTokenPageRowSource[]) {
         catalogs.set(row.accounts.id, cached);
         return null;
       }
-      const fetched = await fetchModelPricingCatalog(input).catch(() => null);
+      const fetched = await waitWithin(
+        fetchModelPricingCatalog(input).catch(() => null),
+        ACCOUNT_TOKEN_CATALOG_WAIT_MS,
+      );
       catalogs.set(row.accounts.id, fetched);
       return null;
     },
