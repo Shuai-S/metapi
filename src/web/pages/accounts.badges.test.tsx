@@ -154,6 +154,28 @@ describe('Accounts connection list badges', () => {
     }
   });
 
+  it('shows the last balance refresh time under 余额 and today reward under 签到', async () => {
+    const refreshedAt = '2026-07-21T08:09:37.000Z';
+    installPageServer([
+      connectionAccount(1, { todayReward: 1.5, lastBalanceRefresh: refreshedAt }),
+      connectionAccount(2, { lastBalanceRefresh: null }),
+    ]);
+    const root = await renderPage();
+    try {
+      const refreshed = new Date(refreshedAt);
+      const pad = (value: number) => String(value).padStart(2, '0');
+      const expected = `刷新 ${pad(refreshed.getMonth() + 1)}-${pad(refreshed.getDate())} ${pad(refreshed.getHours())}:${pad(refreshed.getMinutes())}`;
+      expect(collectText(root.root.findByProps({ 'data-testid': 'balance-refreshed-at-1' }))).toBe(expected);
+      expect(collectText(root.root.findByProps({ 'data-testid': 'balance-refreshed-at-2' }))).toBe('未刷新');
+      expect(collectText(root.root.findByProps({ 'data-testid': 'checkin-reward-1' }))).toBe('+1.50');
+      // 今日收益只在签到列出现一次，不再挂在余额列。
+      const rowText = collectText(root.root.findByProps({ 'data-testid': 'account-row-1' }));
+      expect(rowText.split('+1.50').length - 1).toBe(1);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it('sorts by connectivity through the server sort contract', async () => {
     const calls = installPageServer([connectionAccount(1), connectionAccount(2)]);
     const root = await renderPage('/accounts');

@@ -1355,6 +1355,23 @@ export default function Accounts() {
     return { status: fallback, ...balanceStatusMap[fallback] };
   };
 
+  /** 余额列第二行：最近一次余额刷新时间（本地时区）；签到奖励已移到签到列。 */
+  const formatBalanceRefresh = (account: any): { text: string; title: string } => {
+    const raw =
+      typeof account?.lastBalanceRefresh === "string"
+        ? account.lastBalanceRefresh
+        : "";
+    const parsed = raw ? new Date(raw) : null;
+    const pad = (value: number) => String(value).padStart(2, "0");
+    if (!parsed || Number.isNaN(parsed.getTime())) {
+      return { text: "未刷新", title: "还没有成功刷新过余额" };
+    }
+    return {
+      text: `刷新 ${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`,
+      title: `最后刷新：${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}:${pad(parsed.getSeconds())}`,
+    };
+  };
+
   /** 模型探测失败只在「模型」按钮上打红点，不占列、也不改连通性。 */
   const renderModelProbeDot = (account: any) => {
     if (account?.modelProbe?.state !== "failed") return null;
@@ -4402,6 +4419,7 @@ export default function Accounts() {
                     const connectionDisplay = resolveAccountConnectionDisplay(a);
                     const health = resolveRuntimeHealth(a);
                     const balanceBadge = resolveBalanceBadge(a);
+                    const balanceRefresh = formatBalanceRefresh(a);
                     const isExpanded = expandedAccountIds.includes(a.id);
                     const hintMessage =
                       a.status === "expired" && !capabilities.proxyOnly
@@ -4553,14 +4571,13 @@ export default function Accounts() {
                               <div
                                 style={{
                                   fontSize: 11,
-                                  color:
-                                    (a.todayReward || 0) > 0
-                                      ? "var(--color-success)"
-                                      : "var(--color-text-muted)",
+                                  color: "var(--color-text-muted)",
                                   fontWeight: 500,
                                 }}
+                                data-testid={`balance-refreshed-at-${a.id}`}
+                                title={balanceRefresh.title}
                               >
-                                +{(a.todayReward || 0).toFixed(2)}
+                                {balanceRefresh.text}
                               </div>
                             </div>
                           }
@@ -4601,45 +4618,70 @@ export default function Accounts() {
                             <MobileField
                               label="签到"
                               value={
-                                capabilities.canCheckin ? (
-                                  <button
-                                    type="button"
-                                    className={`checkin-toggle-badge ${a.checkinEnabled ? "is-on" : "is-off"}`}
-                                    onClick={() => handleToggleCheckin(a)}
-                                    disabled={
-                                      !!actionLoading[`checkin-toggle-${a.id}`]
-                                    }
-                                    data-tooltip={
-                                      a.checkinEnabled
-                                        ? "点击关闭签到，全部签到会忽略此账号"
-                                        : "点击开启签到"
-                                    }
-                                    aria-label={
-                                      a.checkinEnabled
-                                        ? "点击关闭签到，全部签到会忽略此账号"
-                                        : "点击开启签到"
-                                    }
-                                  >
-                                    {actionLoading[`checkin-toggle-${a.id}`] ? (
-                                      <span className="spinner spinner-sm" />
-                                    ) : a.checkinEnabled ? (
-                                      "开启"
-                                    ) : (
-                                      "关闭"
-                                    )}
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className="badge badge-muted"
-                                    disabled
-                                    data-tooltip="API Token 连接不支持签到"
-                                    aria-label="API Token 连接不支持签到"
-                                    style={{ fontSize: 11, cursor: "not-allowed" }}
-                                  >
-                                    不支持
-                                  </button>
-                                )
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: 4,
+                                    alignItems: "flex-start",
+                                  }}
+                                >
+                                  {capabilities.canCheckin ? (
+                                    <button
+                                      type="button"
+                                      className={`checkin-toggle-badge ${a.checkinEnabled ? "is-on" : "is-off"}`}
+                                      onClick={() => handleToggleCheckin(a)}
+                                      disabled={
+                                        !!actionLoading[`checkin-toggle-${a.id}`]
+                                      }
+                                      data-tooltip={
+                                        a.checkinEnabled
+                                          ? "点击关闭签到，全部签到会忽略此账号"
+                                          : "点击开启签到"
+                                      }
+                                      aria-label={
+                                        a.checkinEnabled
+                                          ? "点击关闭签到，全部签到会忽略此账号"
+                                          : "点击开启签到"
+                                      }
+                                    >
+                                      {actionLoading[`checkin-toggle-${a.id}`] ? (
+                                        <span className="spinner spinner-sm" />
+                                      ) : a.checkinEnabled ? (
+                                        "开启"
+                                      ) : (
+                                        "关闭"
+                                      )}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className="badge badge-muted"
+                                      disabled
+                                      data-tooltip="API Token 连接不支持签到"
+                                      aria-label="API Token 连接不支持签到"
+                                      style={{ fontSize: 11, cursor: "not-allowed" }}
+                                    >
+                                      不支持
+                                    </button>
+                                  )}
+                                  {capabilities.canCheckin && (
+                                    <span
+                                      data-testid={`checkin-reward-${a.id}`}
+                                      title="今日签到增加的余额"
+                                      style={{
+                                        fontSize: 11,
+                                        fontWeight: 500,
+                                        color:
+                                          (a.todayReward || 0) > 0
+                                            ? "var(--color-success)"
+                                            : "var(--color-text-muted)",
+                                      }}
+                                    >
+                                      +{(a.todayReward || 0).toFixed(2)}
+                                    </span>
+                                  )}
+                                </div>
                               }
                             />
                             <MobileField
@@ -4805,6 +4847,7 @@ export default function Accounts() {
                       const capabilities = resolveAccountCapabilities(a);
                       const connectionDisplay = resolveAccountConnectionDisplay(a);
                       const balanceBadge = resolveBalanceBadge(a);
+                      const balanceRefresh = formatBalanceRefresh(a);
                       return (
                         <tr
                           key={a.id}
@@ -4952,14 +4995,13 @@ export default function Accounts() {
                             <div
                               style={{
                                 fontSize: 11,
-                                color:
-                                  (a.todayReward || 0) > 0
-                                    ? "var(--color-success)"
-                                    : "var(--color-text-muted)",
+                                color: "var(--color-text-muted)",
                                 fontWeight: 500,
                               }}
+                              data-testid={`balance-refreshed-at-${a.id}`}
+                              title={balanceRefresh.title}
                             >
-                              +{(a.todayReward || 0).toFixed(2)}
+                              {balanceRefresh.text}
                             </div>
                           </td>
                           <td
@@ -4983,45 +5025,70 @@ export default function Accounts() {
                             </div>
                           </td>
                           <td>
-                            {capabilities.canCheckin ? (
-                              <button
-                                type="button"
-                                className={`checkin-toggle-badge ${a.checkinEnabled ? "is-on" : "is-off"}`}
-                                onClick={() => handleToggleCheckin(a)}
-                                disabled={
-                                  !!actionLoading[`checkin-toggle-${a.id}`]
-                                }
-                                data-tooltip={
-                                  a.checkinEnabled
-                                    ? "点击关闭签到，全部签到会忽略此账号"
-                                    : "点击开启签到"
-                                }
-                                aria-label={
-                                  a.checkinEnabled
-                                    ? "点击关闭签到，全部签到会忽略此账号"
-                                    : "点击开启签到"
-                                }
-                              >
-                                {actionLoading[`checkin-toggle-${a.id}`] ? (
-                                  <span className="spinner spinner-sm" />
-                                ) : a.checkinEnabled ? (
-                                  "开启"
-                                ) : (
-                                  "关闭"
-                                )}
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="badge badge-muted"
-                                disabled
-                                data-tooltip="API Token 连接不支持签到"
-                                aria-label="API Token 连接不支持签到"
-                                style={{ fontSize: 11, cursor: "not-allowed" }}
-                              >
-                                不支持
-                              </button>
-                            )}
+                            <div
+                              style={{
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: 4,
+                                alignItems: "flex-start",
+                              }}
+                            >
+                              {capabilities.canCheckin ? (
+                                <button
+                                  type="button"
+                                  className={`checkin-toggle-badge ${a.checkinEnabled ? "is-on" : "is-off"}`}
+                                  onClick={() => handleToggleCheckin(a)}
+                                  disabled={
+                                    !!actionLoading[`checkin-toggle-${a.id}`]
+                                  }
+                                  data-tooltip={
+                                    a.checkinEnabled
+                                      ? "点击关闭签到，全部签到会忽略此账号"
+                                      : "点击开启签到"
+                                  }
+                                  aria-label={
+                                    a.checkinEnabled
+                                      ? "点击关闭签到，全部签到会忽略此账号"
+                                      : "点击开启签到"
+                                  }
+                                >
+                                  {actionLoading[`checkin-toggle-${a.id}`] ? (
+                                    <span className="spinner spinner-sm" />
+                                  ) : a.checkinEnabled ? (
+                                    "开启"
+                                  ) : (
+                                    "关闭"
+                                  )}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="badge badge-muted"
+                                  disabled
+                                  data-tooltip="API Token 连接不支持签到"
+                                  aria-label="API Token 连接不支持签到"
+                                  style={{ fontSize: 11, cursor: "not-allowed" }}
+                                >
+                                  不支持
+                                </button>
+                              )}
+                              {capabilities.canCheckin && (
+                                <span
+                                  data-testid={`checkin-reward-${a.id}`}
+                                  title="今日签到增加的余额"
+                                  style={{
+                                    fontSize: 11,
+                                    fontWeight: 500,
+                                    color:
+                                      (a.todayReward || 0) > 0
+                                        ? "var(--color-success)"
+                                        : "var(--color-text-muted)",
+                                  }}
+                                >
+                                  +{(a.todayReward || 0).toFixed(2)}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td
                             className="accounts-actions-cell"
