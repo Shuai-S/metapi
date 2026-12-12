@@ -114,6 +114,23 @@ describe('accounts page derived columns', () => {
     expect(byLabel.get('ok')?.modelProbe).toEqual({ state: 'unknown', reason: '', source: 'unknown', checkedAt: null });
   });
 
+  it('without a batch heartbeat, an account refreshed just now still reports a definite balance status', async () => {
+    // 回归：手动刷新余额不写批量刷新心跳，列表不能因此一直显示「余额未刷新」。
+    const justRefreshed = new Date(Date.now() - 60_000).toISOString();
+    await seedConnections([
+      { label: 'manual-refresh', balance: 5, lastBalanceRefresh: justRefreshed },
+      { label: 'never-refreshed', balance: 5, lastBalanceRefresh: null },
+    ]);
+    const { __resetBalanceGateForTests } = await import('./balanceGate.js');
+    await db.delete(schema.settings).run();
+    __resetBalanceGateForTests();
+
+    const payload = await pageOf({});
+    const byLabel = new Map(payload.items.map((item) => [item.username, item]));
+    expect(byLabel.get('manual-refresh')?.balanceStatus).toBe('ok');
+    expect(byLabel.get('never-refreshed')?.balanceStatus).toBe('unknown');
+  });
+
   it('sorts by connectivity from worst to best and keeps pinned rows first', async () => {
     await seedConnections([
       { label: 'healthy', health: { state: 'healthy' } },

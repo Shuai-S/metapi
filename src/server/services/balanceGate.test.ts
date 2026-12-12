@@ -79,10 +79,11 @@ describe('balanceGate', () => {
     });
   });
 
-  describe('新鲜度（跟随刷新心跳，不写死窗口）', () => {
-    it('没有心跳（新装 / 从未跑过）→ 未知 → 不拦', () => {
-      expect(gate.isBalanceInsufficient(account(), context({ heartbeatAt: null }))).toBe(false);
-      expect(gate.isBalanceInsufficient(account(), context({ heartbeatAt: 'not-a-time' }))).toBe(false);
+  describe('新鲜度（账号自身刷新有效期 + 心跳兜底）', () => {
+    it('账号自己刚刷新过，即使没有心跳也算观测到 → 拦', () => {
+      // 手动单账号刷新（refreshBalance）不写心跳，必须立刻生效。
+      expect(gate.isBalanceInsufficient(account(), context({ heartbeatAt: null }))).toBe(true);
+      expect(gate.isBalanceInsufficient(account(), context({ heartbeatAt: 'not-a-time' }))).toBe(true);
     });
 
     it('从未刷新过的账号（lastBalanceRefresh 为空）→ 未知 → 不拦', () => {
@@ -90,26 +91,32 @@ describe('balanceGate', () => {
       expect(gate.isBalanceInsufficient(account({ lastBalanceRefresh: '' }), context())).toBe(false);
     });
 
-    it('最近一轮没刷到它（早于心跳 - 60s）→ 未知 → 不拦', () => {
-      const stale = '2026-12-11T23:58:59.000Z'; // 心跳前 61 秒
-      expect(gate.isBalanceInsufficient(account({ lastBalanceRefresh: stale }), context())).toBe(false);
+    it('刷新结果超出有效期（90 分钟）且没有心跳 → 未知 → 不拦', () => {
+      const stale = '2026-12-11T22:00:00.000Z'; // now - 125 分钟
+      expect(gate.isBalanceInsufficient(account({ lastBalanceRefresh: stale }), context({ heartbeatAt: null }))).toBe(false);
     });
 
-    it('恰好落在心跳 - 60s 的边界上算新鲜', () => {
-      const boundary = '2026-12-11T23:59:00.000Z';
-      expect(gate.isBalanceInsufficient(account({ lastBalanceRefresh: boundary }), context())).toBe(true);
+    it('超出有效期但落在最近一轮心跳窗口内（长轮次）仍算观测到', () => {
+      const heartbeat = '2026-12-11T22:30:00.000Z'; // 95 分钟前开始的一轮
+      const refreshedInPass = '2026-12-11T22:31:00.000Z';
+      expect(gate.isBalanceInsufficient(account({ lastBalanceRefresh: refreshedInPass }), context({ heartbeatAt: heartbeat }))).toBe(true);
+    });
+
+    it('刷新时间落在未来（时钟漂移）→ 未知 → 不拦', () => {
+      const futureRefresh = '2026-12-12T01:00:00.000Z';
+      expect(gate.isBalanceInsufficient(account({ lastBalanceRefresh: futureRefresh }), context({ heartbeatAt: null }))).toBe(false);
     });
 
     it('心跳落在未来（时钟漂移）→ 未知 → 不拦', () => {
       const futureHeartbeat = '2026-12-12T01:00:00.000Z';
-      expect(gate.isBalanceInsufficient(account(), context({ heartbeatAt: futureHeartbeat }))).toBe(false);
+      const staleRefresh = '2026-12-11T22:00:00.000Z';
+      expect(gate.isBalanceInsufficient(account({ lastBalanceRefresh: staleRefresh }), context({ heartbeatAt: futureHeartbeat }))).toBe(false);
     });
 
-    it('跟随心跳移动，不写死时间窗', () => {
-      const heartbeat = '2026-12-20T00:00:00.000Z';
+    it('有效期窗口是 90 分钟：窗口内算新鲜，窗口外靠心跳兜底', () => {
       const nowMs = Date.parse('2026-12-20T00:00:10.000Z');
-      expect(gate.isBalanceInsufficient(account({ lastBalanceRefresh: '2026-12-20T00:00:05.000Z' }), { heartbeatAt: heartbeat, platform: 'new-api', nowMs })).toBe(true);
-      expect(gate.isBalanceInsufficient(account({ lastBalanceRefresh: '2026-12-19T23:58:59.000Z' }), { heartbeatAt: heartbeat, platform: 'new-api', nowMs })).toBe(false);
+      expect(gate.isBalanceInsufficient(account({ lastBalanceRefresh: '2026-12-19T22:31:00.000Z' }), { heartbeatAt: null, platform: 'new-api', nowMs })).toBe(true);
+      expect(gate.isBalanceInsufficient(account({ lastBalanceRefresh: '2026-12-19T21:00:00.000Z' }), { heartbeatAt: null, platform: 'new-api', nowMs })).toBe(false);
     });
   });
 

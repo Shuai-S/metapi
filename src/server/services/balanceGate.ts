@@ -18,14 +18,15 @@ import {
  * 判定顺序（fail-open 优先，只拦「确定不足」的账号）：
  * 1. 余额能力：apikey 连接 / OAuth 账号 / 平台 capability supportsBalance=false 根本不观察余额 → 参与选路；
  * 2. 订阅额度：sub2api 订阅账号余额可能为 0 但有额度（SubscriptionSummary.activeCount>0）→ 豁免；
- * 3. 新鲜度：账号 lastBalanceRefresh 必须落在最近一轮批量刷新的心跳窗口内，否则视为未知 → 参与选路；
+ * 3. 新鲜度：账号 lastBalanceRefresh 必须落在余额有效期（BALANCE_REFRESH_FRESHNESS_MS）内，
+ *    或落在最近一轮批量刷新的心跳窗口内，否则视为未知 → 参与选路；
  * 4. 余额数值：balance<=0 → 余额不足=<金额>。
  *
  * 心跳：refreshAllBalances() 成功跑完一轮后写 settings[BALANCE_REFRESH_HEARTBEAT_KEY]；
- * 账号余额算新鲜当且仅当 lastBalanceRefresh >= 心跳 - BALANCE_HEARTBEAT_SLACK_MS。
- * 手动单账号刷新（refreshBalance）不写心跳，避免造成「全库刚刚刷新过」的新鲜假象。
- * 没有心跳（新装 / 从未跑过）、或最近一轮没刷到该账号（批量只挑 active / expired+autoRelogin）
- * → 未知 → 不拦。门槛只影响候选是否可选，绝不回写 accounts.status。
+ * 它只用来兜住「一轮批量刷新跑了很久」的边界：账号在本轮开始后刷新过也算观测到。
+ * 日常新鲜度以账号自己的 lastBalanceRefresh 为准，所以手动单账号刷新（refreshBalance）立刻生效，
+ * 不会出现「刷新成功但列表仍显示余额未刷新」；心跳也不需要为手动刷新伪造「全库刚刷新过」。
+ * 从未刷新过、或上次刷新已超出有效期 → 未知 → 不拦。门槛只影响候选是否可选，绝不回写 accounts.status。
  */
 
 /** settings 键：最近一轮批量余额刷新（refreshAllBalances）的成功结束时刻。 */
@@ -33,6 +34,12 @@ export const BALANCE_REFRESH_HEARTBEAT_KEY = 'balance_refresh_last_pass_at';
 
 /** 心跳与 lastBalanceRefresh 的允许偏差：一轮批量刷新逐账号落库存在秒级到分钟级跨度。 */
 export const BALANCE_HEARTBEAT_SLACK_MS = 60_000;
+
+/**
+ * 余额观察结果的有效期：覆盖默认每小时一轮的批量刷新节奏（balance_refresh_cron 默认 0 * * * *）。
+ * 超过有效期说明「我们知道的那个余额已经太旧」，按未知处理（fail-open 不拦选路，列表显示余额未刷新）。
+ */
+export const BALANCE_REFRESH_FRESHNESS_MS = 90 * 60_000;
 
 /** 选路热路径上的心跳快照 TTL：避免每个候选都查一次 settings，同时保证一轮刷新后十几秒内生效。 */
 const HEARTBEAT_CACHE_TTL_MS = 15_000;
@@ -83,20 +90,26 @@ function hasActiveSubscriptionQuota(account: BalanceGateAccount): boolean {
 }
 
 /**
- * 余额是否在最近一轮批量刷新里被观测到（心跳窗口 = 心跳时刻 - BALANCE_HEARTBEAT_SLACK_MS）。
- * 门槛判定与列表「余额四态」共用这一份新鲜度规则，避免出现第二套窗口。
+ * 余额是否是「近期观测到的」：门槛判定与列表「余额四态」共用这一份新鲜度规则。
+ *
+ * 1. 账号自己被刷新过（手动刷新或本轮批量刷新）且落在有效期窗口内 → 观测到；
+ * 2. 否则回落到心跳窗口：本轮批量刷新开始后刷新到的账号（长轮次）仍算观测到；
+ * 3. 都没有 → 未知。
  */
-export function isBalanceObservedInLastPass(
+export function isBalanceObservedRecently(
   account: BalanceGateAccount,
   heartbeatAt: string | null,
   nowMs: number,
 ): boolean {
-  const heartbeatIsoValue = parseTimestampOrIsoDateTime(heartbeatAt);
-  if (!heartbeatIsoValue) return false; // 没有心跳：新装 / 从未跑过 → 未知
   const lastRefreshIsoValue = parseTimestampOrIsoDateTime(account.lastBalanceRefresh);
   if (!lastRefreshIsoValue) return false; // 从未刷新过（apikey / 新建账号）→ 未知
-  const heartbeatMs = Date.parse(heartbeatIsoValue);
   const lastRefreshMs = Date.parse(lastRefreshIsoValue);
+  // 刷新时间落在未来（时钟回拨/漂移）按未知处理，避免把陈旧余额判成新鲜。
+  if (lastRefreshMs > nowMs + BALANCE_HEARTBEAT_SLACK_MS) return false;
+  if (nowMs - lastRefreshMs <= BALANCE_REFRESH_FRESHNESS_MS) return true;
+  const heartbeatIsoValue = parseTimestampOrIsoDateTime(heartbeatAt);
+  if (!heartbeatIsoValue) return false; // 没有心跳：新装 / 从未跑过 → 未知
+  const heartbeatMs = Date.parse(heartbeatIsoValue);
   // 心跳落在未来（时钟回拨/漂移）按未知处理，避免把全库判成不新鲜。
   if (heartbeatMs > nowMs + BALANCE_HEARTBEAT_SLACK_MS) return false;
   return lastRefreshMs >= heartbeatMs - BALANCE_HEARTBEAT_SLACK_MS;
@@ -116,7 +129,7 @@ export function resolveBalanceInsufficientReason(
 ): string | null {
   if (!isBalanceGateApplicable(account, context.platform)) return null;
   if (hasActiveSubscriptionQuota(account)) return null;
-  if (!isBalanceObservedInLastPass(account, context.heartbeatAt, context.nowMs ?? Date.now())) return null;
+  if (!isBalanceObservedRecently(account, context.heartbeatAt, context.nowMs ?? Date.now())) return null;
   const balance = asFiniteNumber(account.balance);
   if (balance === undefined || balance > 0) return null;
   return `余额不足=${formatBalanceAmount(balance)}`;

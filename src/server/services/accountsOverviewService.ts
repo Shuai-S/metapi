@@ -16,7 +16,7 @@ import {
   type RuntimeHealthState,
 } from "./accountHealthService.js";
 import {
-  isBalanceObservedInLastPass,
+  isBalanceObservedRecently,
   refreshBalanceGateHeartbeat,
   resolveBalanceInsufficientReason,
 } from "./balanceGate.js";
@@ -161,8 +161,8 @@ export function resolveAccountBalanceStatus(
     platform: sitePlatform ?? null,
   });
   if (insufficientReason !== null) return "insufficient";
-  // 新鲜度与选路门槛共用 balanceGate 的同一份规则（心跳窗口只此一处）。
-  if (!isBalanceObservedInLastPass(account, context.heartbeatAt, context.nowMs)) return "unknown";
+  // 新鲜度与选路门槛共用 balanceGate 的同一份规则（账号刷新有效期只此一处）。
+  if (!isBalanceObservedRecently(account, context.heartbeatAt, context.nowMs)) return "unknown";
   const balance = asFiniteNumber(account.balance);
   if (balance === undefined) return "unknown";
   return balance < context.threshold ? "low" : "ok";

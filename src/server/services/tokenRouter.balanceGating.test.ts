@@ -132,13 +132,24 @@ describe('TokenRouter balance gate', () => {
     expect(candidate?.reason).toContain('冷却中');
   });
 
-  it('没有心跳（新装/从未跑过批量刷新）时 fail-open 放行', async () => {
-    await seedZeroBalanceNewApiChannel();
+  it('余额观察已过期且没有心跳时 fail-open 放行', async () => {
+    await seedZeroBalanceNewApiChannel({ lastBalanceRefresh: staleRefreshAt() });
 
     const router = new TokenRouter();
     const decision = await router.explainSelection('gpt-4o-mini');
     expect(decision.candidates.every((item) => item.eligible)).toBe(true);
     expect(await router.selectChannel('gpt-4o-mini')).not.toBeNull();
+  });
+
+  it('手动刷新过的新鲜零余额账号，即使没有批量刷新心跳也被挡', async () => {
+    const { channel } = await seedZeroBalanceNewApiChannel();
+
+    const router = new TokenRouter();
+    const decision = await router.explainSelection('gpt-4o-mini');
+    const candidate = findCandidate(decision, channel.id);
+    expect(candidate?.eligible).toBe(false);
+    expect(candidate?.reason).toContain('余额不足=0');
+    expect(await router.selectChannel('gpt-4o-mini')).toBeNull();
   });
 
   it('最近一轮没刷到该账号（刷新时间早于心跳窗口）时按未知放行', async () => {
@@ -257,8 +268,13 @@ describe('TokenRouter balance gate', () => {
     expect(gatedCandidate?.reason).toContain('路由池成员不可用');
     expect(await router.selectChannel('claude-sonnet-4')).toBeNull();
 
-    // 差分：抹掉心跳后同样的池必须恢复可选，证明是成员级余额门槛而不是别的原因挡住。
+    // 差分：把余额观察改成过期、并抹掉心跳后同样的池必须恢复可选，
+    // 证明是成员级余额门槛而不是别的原因挡住。
     await db.delete(schema.settings).run();
+    await db.update(schema.accounts)
+      .set({ lastBalanceRefresh: staleRefreshAt() })
+      .where(eq(schema.accounts.siteId, site.id))
+      .run();
     gate.__resetBalanceGateForTests();
     invalidateTokenRouterCache();
     const recoveredDecision = await router.explainSelection('claude-sonnet-4');
