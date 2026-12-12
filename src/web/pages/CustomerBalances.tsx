@@ -56,6 +56,33 @@ type CustomerUser = {
 
 const FILTER_ALL = '';
 
+type SortField =
+  | 'user'
+  | 'upstreamUserId'
+  | 'status'
+  | 'group'
+  | 'balance'
+  | 'used'
+  | 'quota'
+  | 'lastActive';
+type SortDirection = 'asc' | 'desc';
+type SortState = { field: SortField; direction: SortDirection };
+
+// 首次点击某列时使用的方向：金额与时间默认从大到小（先看用得最多/最近活跃），
+// 余额默认从小到大（与接口返回的「负余额优先」一致），文本列默认升序。
+const SORT_COLUMNS: Array<{ field: SortField; label: string; initialDirection: SortDirection }> = [
+  { field: 'user', label: '客户', initialDirection: 'asc' },
+  { field: 'upstreamUserId', label: 'ID', initialDirection: 'asc' },
+  { field: 'status', label: '状态', initialDirection: 'asc' },
+  { field: 'group', label: '分组', initialDirection: 'asc' },
+  { field: 'balance', label: '余额', initialDirection: 'asc' },
+  { field: 'used', label: '已用', initialDirection: 'desc' },
+  { field: 'quota', label: '总额', initialDirection: 'desc' },
+  { field: 'lastActive', label: '最近活跃', initialDirection: 'desc' },
+];
+
+const DEFAULT_SORT: SortState = { field: 'balance', direction: 'asc' };
+
 function formatMoney(value: unknown): string {
   const numeric = Number(value || 0);
   return `$${numeric.toFixed(2)}`;
@@ -70,6 +97,67 @@ function formatTime(value?: string | null): string {
 
 function userLabel(user: CustomerUser): string {
   return user.displayName || user.username || user.email || `#${user.upstreamUserId}`;
+}
+
+function compareNumbers(left: number, right: number, direction: SortDirection): number {
+  const diff = left - right;
+  return direction === 'asc' ? diff : -diff;
+}
+
+function compareText(
+  left: string | null | undefined,
+  right: string | null | undefined,
+  direction: SortDirection,
+): number {
+  const leftText = (left || '').trim();
+  const rightText = (right || '').trim();
+  // 空值恒排在最后，不随排序方向翻转。
+  if (!leftText && !rightText) return 0;
+  if (!leftText) return 1;
+  if (!rightText) return -1;
+  const collator = { numeric: true, sensitivity: 'base' as const };
+  return direction === 'asc'
+    ? leftText.localeCompare(rightText, 'zh-Hans-CN', collator)
+    : rightText.localeCompare(leftText, 'zh-Hans-CN', collator);
+}
+
+function compareTimestamps(
+  left: string | null | undefined,
+  right: string | null | undefined,
+  direction: SortDirection,
+): number {
+  const leftTime = left ? Date.parse(left) : Number.NaN;
+  const rightTime = right ? Date.parse(right) : Number.NaN;
+  const leftMissing = !Number.isFinite(leftTime);
+  const rightMissing = !Number.isFinite(rightTime);
+  // 没有活跃时间恒排在最后，不随排序方向翻转。
+  if (leftMissing && rightMissing) return 0;
+  if (leftMissing) return 1;
+  if (rightMissing) return -1;
+  return compareNumbers(leftTime, rightTime, direction);
+}
+
+function compareUsers(left: CustomerUser, right: CustomerUser, sort: SortState): number {
+  const { field, direction } = sort;
+  switch (field) {
+    case 'user':
+      return compareText(userLabel(left), userLabel(right), direction);
+    case 'upstreamUserId':
+      return compareText(left.upstreamUserId, right.upstreamUserId, direction);
+    case 'status':
+      return compareText(left.status, right.status, direction);
+    case 'group':
+      return compareText(left.groupName, right.groupName, direction);
+    case 'used':
+      return compareNumbers(left.used, right.used, direction);
+    case 'quota':
+      return compareNumbers(left.quota, right.quota, direction);
+    case 'lastActive':
+      return compareTimestamps(left.lastActiveAt, right.lastActiveAt, direction);
+    case 'balance':
+    default:
+      return compareNumbers(left.balance, right.balance, direction);
+  }
 }
 
 export default function CustomerBalances() {
@@ -89,6 +177,7 @@ export default function CustomerBalances() {
     status: FILTER_ALL,
     balance: FILTER_ALL,
   });
+  const [sort, setSort] = useState<SortState>(DEFAULT_SORT);
 
   const selectedAccount = useMemo(
     () => accounts.find((account) => account.id === selectedAccountId) || null,
@@ -116,6 +205,28 @@ export default function CustomerBalances() {
       { sites: 0, totalUsers: 0, totalBalance: 0, lowBalanceUsers: 0 },
     );
   }, [accounts]);
+
+  // 快照客户是一次性全量返回的（没有分页），排序在前端本地完成，
+  // 避免每次点击表头都重新发请求；默认顺序与接口一致（余额升序）。
+  const sortedUsers = useMemo(() => {
+    const rows = [...users];
+    rows.sort((left, right) => {
+      const result = compareUsers(left, right, sort);
+      if (result !== 0) return result;
+      return compareNumbers(left.id, right.id, 'asc');
+    });
+    return rows;
+  }, [users, sort]);
+
+  const handleSort = (field: SortField) => {
+    const column = SORT_COLUMNS.find((item) => item.field === field);
+    const initialDirection = column?.initialDirection || 'asc';
+    setSort((current) => (
+      current.field === field
+        ? { field, direction: current.direction === 'asc' ? 'desc' : 'asc' }
+        : { field, direction: initialDirection }
+    ));
+  };
 
   const load = async () => {
     setLoading(true);
@@ -419,18 +530,32 @@ export default function CustomerBalances() {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>客户</th>
-                      <th>ID</th>
-                      <th>状态</th>
-                      <th>分组</th>
-                      <th>余额</th>
-                      <th>已用</th>
-                      <th>总额</th>
-                      <th>最近活跃</th>
+                      {SORT_COLUMNS.map((column) => {
+                        const active = sort.field === column.field;
+                        return (
+                          <th
+                            key={column.field}
+                            aria-sort={!active ? 'none' : (sort.direction === 'asc' ? 'ascending' : 'descending')}
+                          >
+                            <button
+                              type="button"
+                              className={`customer-balance-sort${active ? ' is-active' : ''}`}
+                              data-testid={`customer-balance-sort-${column.field}`}
+                              onClick={() => handleSort(column.field)}
+                              title={`按${column.label}排序`}
+                            >
+                              <span>{column.label}</span>
+                              <span className="customer-balance-sort-arrow" aria-hidden="true">
+                                {!active ? '↕' : (sort.direction === 'asc' ? '↑' : '↓')}
+                              </span>
+                            </button>
+                          </th>
+                        );
+                      })}
                     </tr>
                   </thead>
                   <tbody>
-                    {users.map((user) => (
+                    {sortedUsers.map((user) => (
                       <tr key={user.id}>
                         <td>
                           <div className="customer-balance-user">
@@ -449,7 +574,7 @@ export default function CustomerBalances() {
                         <td>{formatTime(user.lastActiveAt)}</td>
                       </tr>
                     ))}
-                    {selectedSnapshot && users.length === 0 && (
+                    {selectedSnapshot && sortedUsers.length === 0 && (
                       <tr>
                         <td colSpan={8} style={{ textAlign: 'center', color: 'var(--color-text-muted)' }}>
                           没有匹配的客户
