@@ -725,6 +725,8 @@ const ACCOUNT_TOKEN_CATALOG_FETCH_CONCURRENCY = 12;
  * 让后台继续把目录写进缓存，下次打开列表即可命中。
  */
 const ACCOUNT_TOKEN_CATALOG_WAIT_MS = 2500;
+/** 列表不等待目录，但后台请求本身要留足时间：慢代理下 8 秒常常不够 20 行目录。 */
+const ACCOUNT_TOKEN_CATALOG_FETCH_TIMEOUT_MS = 20000;
 
 function waitWithin<T>(promise: Promise<T>, ms: number): Promise<T | null> {
   return new Promise((resolve) => {
@@ -777,7 +779,7 @@ async function resolveTokenModelCatalogs(rows: AccountTokenPageRowSource[]) {
         return null;
       }
       const fetched = await waitWithin(
-        fetchModelPricingCatalog(input).catch(() => null),
+        fetchModelPricingCatalog(input, { timeoutMs: ACCOUNT_TOKEN_CATALOG_FETCH_TIMEOUT_MS }).catch(() => null),
         ACCOUNT_TOKEN_CATALOG_WAIT_MS,
       );
       catalogs.set(row.accounts.id, fetched);

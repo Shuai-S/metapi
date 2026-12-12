@@ -2,11 +2,12 @@ import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { catalogByAccount, fetchCatalogByAccount, fetchCatalogCalls, fetchCatalogAccounts } = vi.hoisted(() => ({
+const { catalogByAccount, fetchCatalogByAccount, fetchCatalogCalls, fetchCatalogAccounts, fetchCatalogOptions } = vi.hoisted(() => ({
   catalogByAccount: new Map<number, unknown>(),
   fetchCatalogByAccount: new Map<number, unknown>(),
   fetchCatalogCalls: [] as number[],
   fetchCatalogAccounts: [] as Array<Record<string, unknown>>,
+  fetchCatalogOptions: [] as Array<{ timeoutMs?: number } | undefined>,
 }));
 
 vi.mock('../../services/modelPricingService.js', async (importOriginal) => {
@@ -14,9 +15,10 @@ vi.mock('../../services/modelPricingService.js', async (importOriginal) => {
   return {
     ...original,
     getCachedModelPricingCatalog: vi.fn((input: { account: { id: number } }) => catalogByAccount.get(input.account.id) ?? null),
-    fetchModelPricingCatalog: vi.fn(async (input: { account: { id: number } }) => {
+    fetchModelPricingCatalog: vi.fn(async (input: { account: { id: number } }, options?: { timeoutMs?: number }) => {
       fetchCatalogCalls.push(input.account.id);
       fetchCatalogAccounts.push({ ...input.account });
+      fetchCatalogOptions.push(options);
       return fetchCatalogByAccount.get(input.account.id) ?? null;
     }),
   };
@@ -121,6 +123,7 @@ describe('account token paged route', () => {
     fetchCatalogByAccount.clear();
     fetchCatalogCalls.length = 0;
     fetchCatalogAccounts.length = 0;
+    fetchCatalogOptions.length = 0;
     catalogByAccount.set(1, buildCatalog([
       { modelName: 'claude-3', enableGroups: ['default'] },
       { modelName: 'gpt-4o', enableGroups: ['default', 'vip'] },
@@ -266,6 +269,8 @@ describe('account token paged route', () => {
     const fetchedAccount = fetchCatalogAccounts.find((account) => account.id === 1);
     expect(fetchedAccount).toBeDefined();
     expect(Object.keys(fetchedAccount ?? {})).toEqual(expect.arrayContaining(['accessToken', 'apiToken']));
+    // 慢代理站点 8 秒不够：列表侧要求放宽到 20 秒，后台拉完写缓存。
+    expect(fetchCatalogOptions.every((options) => options?.timeoutMs === 20000)).toBe(true);
   });
 
   it('serves the page from the warm cache without touching the upstream', async () => {

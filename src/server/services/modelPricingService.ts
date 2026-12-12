@@ -315,11 +315,11 @@ function normalizeOneHubPricingPayload(availablePayload: unknown, groupPayload: 
   return { models, groupRatio };
 }
 
-async function fetchJson(url: string, options?: UndiciRequestInit): Promise<unknown> {
+async function fetchJson(url: string, options?: UndiciRequestInit, timeoutMs = PRICING_FETCH_TIMEOUT_MS): Promise<unknown> {
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => {
     controller.abort();
-  }, PRICING_FETCH_TIMEOUT_MS);
+  }, timeoutMs);
 
   try {
     const response = await fetch(url, {
@@ -365,7 +365,7 @@ function buildTokenCandidates(input: EstimateProxyCostInput): string[] {
   return Array.from(new Set(candidates));
 }
 
-async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?: string): Promise<PricingData | null> {
+async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?: string, timeoutMs?: number): Promise<PricingData | null> {
   const normalizedPlatform = (sitePlatform || '').trim().toLowerCase();
   const shouldTryShieldCookie = !!token && (normalizedPlatform === 'anyrouter' || token.includes('='));
   if (shouldTryShieldCookie) {
@@ -376,17 +376,17 @@ async function fetchCommonPricing(baseUrl: string, token?: string, sitePlatform?
 
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
-  const payload = await fetchJson(`${baseUrl}/api/pricing`, { headers });
+  const payload = await fetchJson(`${baseUrl}/api/pricing`, { headers }, timeoutMs);
   return normalizeCommonPricingPayload(payload);
 }
 
-async function fetchOneHubPricing(baseUrl: string, token?: string): Promise<PricingData | null> {
+async function fetchOneHubPricing(baseUrl: string, token?: string, timeoutMs?: number): Promise<PricingData | null> {
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const [availablePayload, groupPayload] = await Promise.all([
-    fetchJson(`${baseUrl}/api/available_model`, { headers }),
-    fetchJson(`${baseUrl}/api/user_group_map`, { headers }),
+    fetchJson(`${baseUrl}/api/available_model`, { headers }, timeoutMs),
+    fetchJson(`${baseUrl}/api/user_group_map`, { headers }, timeoutMs),
   ]);
 
   return normalizeOneHubPricingPayload(availablePayload, groupPayload);
@@ -428,13 +428,13 @@ function syncRoutingReferenceCostCache(
   });
 }
 
-async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingData | null> {
+async function fetchPricingData(input: EstimateProxyCostInput, timeoutMs?: number): Promise<PricingData | null> {
   const baseUrl = stripTrailingSlashes(input.site.url);
   const tokenCandidates = buildTokenCandidates(input);
 
   const fetcher = input.site.platform === 'one-hub' || input.site.platform === 'done-hub'
-    ? (baseUrl: string, token?: string) => fetchOneHubPricing(baseUrl, token)
-    : (baseUrl: string, token?: string) => fetchCommonPricing(baseUrl, token, input.site.platform);
+    ? (baseUrl: string, token?: string) => fetchOneHubPricing(baseUrl, token, timeoutMs)
+    : (baseUrl: string, token?: string) => fetchCommonPricing(baseUrl, token, input.site.platform, timeoutMs);
 
   for (const token of tokenCandidates) {
     try {
@@ -456,7 +456,7 @@ async function fetchPricingData(input: EstimateProxyCostInput): Promise<PricingD
   return null;
 }
 
-async function getPricingDataCached(input: EstimateProxyCostInput): Promise<PricingData | null> {
+async function getPricingDataCached(input: EstimateProxyCostInput, timeoutMs?: number): Promise<PricingData | null> {
   const key = getCacheKey(input);
   const now = Date.now();
   const cached = pricingCache.get(key);
@@ -467,7 +467,7 @@ async function getPricingDataCached(input: EstimateProxyCostInput): Promise<Pric
     return cached.data;
   }
 
-  const data = await fetchPricingData(input);
+  const data = await fetchPricingData(input, timeoutMs);
   const ttlMs = data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS;
   pricingCache.set(key, {
     fetchedAt: now,
@@ -754,8 +754,16 @@ export function getCachedModelPricingCatalog(input: EstimateProxyCostInput): Mod
   return data ? buildModelPricingCatalogFromData(data) : null;
 }
 
-export async function fetchModelPricingCatalog(input: EstimateProxyCostInput): Promise<ModelPricingCatalog | null> {
-  const pricingData = await getPricingDataCached(input);
+export type FetchModelPricingCatalogOptions = {
+  /** 单次上游请求超时；默认沿用计费链路的 8 秒。列表类调用可以放宽，避免慢代理下永远拉不到目录。 */
+  timeoutMs?: number;
+};
+
+export async function fetchModelPricingCatalog(
+  input: EstimateProxyCostInput,
+  options?: FetchModelPricingCatalogOptions,
+): Promise<ModelPricingCatalog | null> {
+  const pricingData = await getPricingDataCached(input, options?.timeoutMs);
   if (!pricingData) return null;
   return buildModelPricingCatalogFromData(pricingData);
 }
