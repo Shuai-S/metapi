@@ -17,6 +17,11 @@ import {
 } from './accountExtraConfig.js';
 import { getAccountTokenGroupSnapshotView } from './accountTokenGroupService.js';
 import { fetchModelPricingCatalog, getCachedModelPricingCatalog } from './modelPricingService.js';
+import {
+  TOKEN_MODEL_PROBE_GROUP,
+  probeTokenModelsByTokenId,
+  supportsTokenModelProbe,
+} from './accountTokenModelProbeService.js';
 import { mapWithConcurrency } from '../shared/async.js';
 import type { ApiTokenGroupInfo } from './platforms/base.js';
 
@@ -718,7 +723,12 @@ const ACCOUNT_TOKEN_CATALOG_FETCH_CONCURRENCY = 6;
 function buildCatalogInput(row: AccountTokenPageRowSource) {
   return {
     site: { id: row.sites.id, url: row.sites.url, platform: row.sites.platform },
-    account: { id: row.accounts.id, accessToken: row.accounts.accessToken },
+    // apikey 连接没有 accessToken，凭证在 apiToken 上；两个都传，缺少任意一个都可能拉不到目录。
+    account: {
+      id: row.accounts.id,
+      accessToken: row.accounts.accessToken,
+      apiToken: row.accounts.apiToken,
+    },
     modelName: '',
   };
 }
@@ -752,7 +762,55 @@ async function resolveTokenModelCatalogs(rows: AccountTokenPageRowSource[]) {
   return catalogs;
 }
 
-/** 每页只做两次批量读取：分组快照 + 定价目录（缓存命中或按需拉取），绝不逐行请求。 */
+/**
+ * 没有定价目录的平台（例如 sub2api）改用逐个令牌探测：拿令牌自己的 key 问上游
+ * 「这个 key 能用哪些模型」。只对目录缺失的行探测，且并发受限、结果带 TTL 缓存。
+ */
+async function resolveProbedTokenModels(
+  rows: AccountTokenPageRowSource[],
+  catalogByAccount: Map<number, ReturnType<typeof getCachedModelPricingCatalog>>,
+) {
+  const candidates: Array<Parameters<typeof probeTokenModelsByTokenId>[0][number]> = [];
+  for (const row of rows) {
+    if (catalogByAccount.get(row.accounts.id)) continue;
+    if (!supportsTokenModelProbe(row.sites.platform)) continue;
+    candidates.push({
+      tokenId: row.account_tokens.id,
+      platform: row.sites.platform,
+      siteUrl: row.sites.url,
+      token: row.account_tokens.token,
+    });
+  }
+  if (candidates.length === 0) return new Map<number, string[] | null>();
+  return probeTokenModelsByTokenId(candidates);
+}
+
+function resolveAvailableModelsForRow(
+  row: AccountTokenPageRowSource,
+  input: {
+    catalog: ReturnType<typeof getCachedModelPricingCatalog>;
+    groupInfo: ApiTokenGroupInfo | null;
+    tokenGroup: string;
+    probedModels: string[] | null | undefined;
+  },
+): string[] {
+  // 探测结果本身已按该令牌所属分组裁剪过，直接套允许清单即可。
+  if (input.probedModels && input.probedModels.length > 0) {
+    return resolveAccountTokenAvailableModels({
+      allowlist: row.account_tokens.modelAllowlist,
+      groupValue: TOKEN_MODEL_PROBE_GROUP,
+      models: input.probedModels.map((modelName) => ({ modelName, enableGroups: [TOKEN_MODEL_PROBE_GROUP] })),
+    });
+  }
+  return resolveAccountTokenAvailableModels({
+    allowlist: row.account_tokens.modelAllowlist,
+    groupValue: input.tokenGroup,
+    groupAliases: [input.groupInfo?.value, input.groupInfo?.name],
+    models: input.catalog ? input.catalog.models : null,
+  });
+}
+
+/** 每页只做批量读取：分组快照 + 定价目录（缓存命中或按需拉取）；仅无定价接口的平台逐个令牌探测。 */
 async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
   if (rows.length === 0) return [];
 
@@ -764,6 +822,7 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
   const staleAccountIds = new Set(snapshotView.staleAccountIds);
 
   const catalogByAccount = await resolveTokenModelCatalogs(rows);
+  const probedByTokenId = await resolveProbedTokenModels(rows, catalogByAccount);
 
   return rows.map((row) => {
     const { token, ...tokenMeta } = row.account_tokens;
@@ -774,11 +833,11 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
       || (group.name || '').trim() === tokenGroup) ?? null;
     const allowlistPolicy = parseAccountTokenModelAllowlist(tokenMeta.modelAllowlist);
     const catalog = catalogByAccount.get(accountId) ?? null;
-    const availableModels = resolveAccountTokenAvailableModels({
-      allowlist: tokenMeta.modelAllowlist,
-      groupValue: tokenGroup,
-      groupAliases: [groupInfo?.value, groupInfo?.name],
-      models: catalog ? catalog.models : null,
+    const availableModels = resolveAvailableModelsForRow(row, {
+      catalog,
+      groupInfo,
+      tokenGroup,
+      probedModels: probedByTokenId.get(tokenMeta.id),
     });
 
     return {
@@ -879,11 +938,12 @@ export async function listAccountTokenModelsPage(tokenId: number, input: Account
     || (group.name || '').trim() === tokenGroup) ?? null;
   const catalogs = await resolveTokenModelCatalogs([row]);
   const catalog = catalogs.get(row.accounts.id) ?? null;
-  const availableModels = resolveAccountTokenAvailableModels({
-    allowlist: row.account_tokens.modelAllowlist,
-    groupValue: tokenGroup,
-    groupAliases: [groupInfo?.value, groupInfo?.name],
-    models: catalog ? catalog.models : null,
+  const probedByTokenId = await resolveProbedTokenModels([row], catalogs);
+  const availableModels = resolveAvailableModelsForRow(row, {
+    catalog,
+    groupInfo,
+    tokenGroup,
+    probedModels: probedByTokenId.get(row.account_tokens.id),
   }).slice().sort((left, right) => left.localeCompare(right));
 
   const q = typeof input.q === 'string' ? input.q.trim().toLowerCase() : '';

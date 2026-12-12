@@ -2,10 +2,11 @@ import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { catalogByAccount, fetchCatalogByAccount, fetchCatalogCalls } = vi.hoisted(() => ({
+const { catalogByAccount, fetchCatalogByAccount, fetchCatalogCalls, fetchCatalogAccounts } = vi.hoisted(() => ({
   catalogByAccount: new Map<number, unknown>(),
   fetchCatalogByAccount: new Map<number, unknown>(),
   fetchCatalogCalls: [] as number[],
+  fetchCatalogAccounts: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('../../services/modelPricingService.js', async (importOriginal) => {
@@ -15,6 +16,7 @@ vi.mock('../../services/modelPricingService.js', async (importOriginal) => {
     getCachedModelPricingCatalog: vi.fn((input: { account: { id: number } }) => catalogByAccount.get(input.account.id) ?? null),
     fetchModelPricingCatalog: vi.fn(async (input: { account: { id: number } }) => {
       fetchCatalogCalls.push(input.account.id);
+      fetchCatalogAccounts.push({ ...input.account });
       return fetchCatalogByAccount.get(input.account.id) ?? null;
     }),
   };
@@ -118,6 +120,7 @@ describe('account token paged route', () => {
     catalogByAccount.clear();
     fetchCatalogByAccount.clear();
     fetchCatalogCalls.length = 0;
+    fetchCatalogAccounts.length = 0;
     catalogByAccount.set(1, buildCatalog([
       { modelName: 'claude-3', enableGroups: ['default'] },
       { modelName: 'gpt-4o', enableGroups: ['default', 'vip'] },
@@ -259,6 +262,10 @@ describe('account token paged route', () => {
     expect(vipItem?.modelCount).toBe(1);
     expect(vipItem?.modelsPreview).toEqual(['gpt-4o']);
     expect(fetchCatalogCalls).toContain(1);
+    // apikey 连接的凭证在 apiToken 上，accessToken 为空；两者都必须透传给目录拉取。
+    const fetchedAccount = fetchCatalogAccounts.find((account) => account.id === 1);
+    expect(fetchedAccount).toBeDefined();
+    expect(Object.keys(fetchedAccount ?? {})).toEqual(expect.arrayContaining(['accessToken', 'apiToken']));
   });
 
   it('serves the page from the warm cache without touching the upstream', async () => {
