@@ -38,6 +38,7 @@ const accountUpdatePayloadSchema = z.object({
   status: z.string().optional(),
   checkinEnabled: z.boolean().optional(),
   unitCost: z.union([z.number(), z.null()]).optional(),
+  credentialMode: accountCredentialModeSchema.optional(),
   extraConfig: z.union([z.string(), z.record(z.string(), z.unknown()), z.null()]).optional(),
   refreshToken: z.union([z.string(), z.null()]).optional(),
   tokenExpiresAt: z.union([z.number(), z.string(), z.null()]).optional(),

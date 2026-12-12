@@ -49,6 +49,29 @@ describe('repo drift check', () => {
     ]);
   });
 
+  it('检查分页工具只能定义在共享 hook 里', () => {
+    write('src/web/components/usePagination.ts', [
+      'export const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;',
+      'export function clampPage(page: number) { return page; }',
+      'export function usePagination() { return {}; }',
+    ].join('\n'));
+    write('src/web/pages/Logs.tsx', [
+      'const clampPage = (page: number) => page;',
+      'const PAGE_SIZE_OPTIONS = [10, 20];',
+      'export function usePagination() { return {}; }',
+    ].join('\n'));
+    write('src/web/pages/Ok.tsx', "import { clampPage, PAGE_SIZE_OPTIONS } from '../components/usePagination.js';\n// const PAGE_SIZE_OPTIONS = [10];\nclampPage(1, 20, 0);");
+
+    const { violations } = runRepoDriftCheck({ root });
+    expect(violations.map(({ ruleId, file, line }) => [ruleId, file, line])).toEqual([
+      ['web-pagination-helper-owner', 'src/web/pages/Logs.tsx', 1],
+      ['web-pagination-helper-owner', 'src/web/pages/Logs.tsx', 2],
+      ['web-pagination-helper-owner', 'src/web/pages/Logs.tsx', 3],
+    ]);
+    expect(violations[1].excerpt).toBe('const PAGE_SIZE_OPTIONS = [10, 20];');
+    expect(violations[0].message).toContain('src/web/components/usePagination.ts');
+  });
+
   it('separates violations from tracked debt and renders their locations', () => {
     write('src/server/transformers/demo.ts', "import '../../routes/proxy/router.js';");
     write('src/server/proxy-core/surfaces/chatSurface.ts', 'const payload = await upstream.text();');

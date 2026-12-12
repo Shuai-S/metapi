@@ -1,14 +1,22 @@
-import { isAccountTokenCurrentIdentity, readAccountTokenModelAllowlist } from './accountTokenModelPolicy.js';
-import { and, eq, ne } from 'drizzle-orm';
+import {
+  isAccountTokenCurrentIdentity,
+  parseAccountTokenModelAllowlist,
+  readAccountTokenModelAllowlist,
+  resolveAccountTokenAvailableModels,
+} from './accountTokenModelPolicy.js';
+import { and, asc, desc, eq, ne, or, sql, type SQL } from 'drizzle-orm';
 import { withAccountIdentityTransaction as withTokenOwnerTransaction } from './accountIdentityTransaction.js';
 import { db, schema } from '../db/index.js';
 import { getInsertedRowId } from '../db/insertHelpers.js';
+import { parsePositiveInteger } from '../shared/numbers.js';
 import {
   buildStoredAccountTokenGroups,
   mergeAccountExtraConfig,
   resolveAccountTokenGroupInfo,
   isApiKeyConnection,
 } from './accountExtraConfig.js';
+import { getAccountTokenGroupSnapshotView } from './accountTokenGroupService.js';
+import { getCachedModelPricingCatalog } from './modelPricingService.js';
 import type { ApiTokenGroupInfo } from './platforms/base.js';
 
 type UpstreamApiToken = {
@@ -571,6 +579,306 @@ export async function listTokensWithRelations(accountId?: number) {
     });
 }
 
+export const ACCOUNT_TOKEN_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
+export const ACCOUNT_TOKEN_PAGE_DEFAULT_PAGE_SIZE = 20;
+export const ACCOUNT_TOKEN_PAGE_SORT_FIELDS = ['name', 'tokenGroup', 'createdAt', 'enabled'] as const;
+/** 模型预览只回传前 5 个模型名，完整清单留给详情弹窗按需拉取。 */
+const ACCOUNT_TOKEN_PAGE_MODELS_PREVIEW_LIMIT = 5;
+/** LIKE 转义符统一用 '!'：MySQL 字符串字面量里反斜杠本身也是转义符，跨方言不安全。 */
+const ACCOUNT_TOKEN_PAGE_LIKE_ESCAPE = '!';
+
+export type AccountTokenPageSortField = (typeof ACCOUNT_TOKEN_PAGE_SORT_FIELDS)[number];
+export type AccountTokenPageOrder = 'asc' | 'desc';
+
+export type AccountTokenPageQuery = {
+  page?: unknown;
+  pageSize?: unknown;
+  q?: unknown;
+  accountId?: unknown;
+  tokenGroup?: unknown;
+  enabled?: unknown;
+  sort?: unknown;
+  order?: unknown;
+};
+
+type NormalizedAccountTokenPageQuery = {
+  page: number;
+  pageSize: number;
+  q: string;
+  accountId?: number;
+  tokenGroup?: string;
+  enabled?: boolean;
+  sort: AccountTokenPageSortField;
+  order: AccountTokenPageOrder;
+};
+
+type AccountTokenPageRowSource = {
+  account_tokens: AccountTokenRow;
+  accounts: typeof schema.accounts.$inferSelect;
+  sites: typeof schema.sites.$inferSelect;
+};
+
+function escapeAccountTokenLikePattern(value: string): string {
+  return value.replace(/[!%_]/g, (character) => ACCOUNT_TOKEN_PAGE_LIKE_ESCAPE + character);
+}
+
+function normalizeAccountTokenPageSize(value: unknown): number {
+  const parsed = parsePositiveInteger(value);
+  if (parsed !== undefined && (ACCOUNT_TOKEN_PAGE_SIZE_OPTIONS as readonly number[]).includes(parsed)) return parsed;
+  return ACCOUNT_TOKEN_PAGE_DEFAULT_PAGE_SIZE;
+}
+
+function normalizeAccountTokenPageEnabled(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value;
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  return undefined;
+}
+
+/** 排序字段只承认真实列；模型数、倍率、健康度都是每页附带计算，进不了 SQL 白名单。 */
+function normalizeAccountTokenPageSort(value: unknown): AccountTokenPageSortField {
+  const normalized = typeof value === 'string' ? value.trim() : '';
+  return ACCOUNT_TOKEN_PAGE_SORT_FIELDS.find((field) => field === normalized) ?? 'createdAt';
+}
+
+function normalizeAccountTokenPageOrder(value: unknown): AccountTokenPageOrder {
+  const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return normalized === 'asc' ? 'asc' : 'desc';
+}
+
+function normalizeAccountTokenPageQuery(input: AccountTokenPageQuery): NormalizedAccountTokenPageQuery {
+  const normalized: NormalizedAccountTokenPageQuery = {
+    page: parsePositiveInteger(input.page) ?? 1,
+    pageSize: normalizeAccountTokenPageSize(input.pageSize),
+    q: typeof input.q === 'string' ? input.q.trim() : '',
+    sort: normalizeAccountTokenPageSort(input.sort),
+    order: normalizeAccountTokenPageOrder(input.order),
+  };
+  const accountId = parsePositiveInteger(input.accountId);
+  if (accountId !== undefined) normalized.accountId = accountId;
+  const tokenGroup = typeof input.tokenGroup === 'string' ? input.tokenGroup.trim() : '';
+  if (tokenGroup) normalized.tokenGroup = tokenGroup;
+  const enabled = normalizeAccountTokenPageEnabled(input.enabled);
+  if (enabled !== undefined) normalized.enabled = enabled;
+  return normalized;
+}
+
+/**
+ * API Key 连接的令牌没有 session 令牌语义，必须在 SQL 里排除，
+ * 否则 count(*) 会把它们算进 total，分页每页也会缺行。判定口径与
+ * accountExtraConfig.isApiKeyConnection 保持一致：session 连接恒为 session，
+ * auto 连接看 access_token 是否为空。
+ */
+function buildAccountTokenPageWhere(query: NormalizedAccountTokenPageQuery): SQL | undefined {
+  const conditions: SQL[] = [
+    sql`(${schema.accounts.credentialMode} = 'session' or (${schema.accounts.credentialMode} = 'auto' and trim(${schema.accounts.accessToken}) <> ''))`,
+  ];
+  if (query.accountId !== undefined) {
+    conditions.push(eq(schema.accountTokens.accountId, query.accountId));
+  }
+  if (query.tokenGroup !== undefined) {
+    conditions.push(sql`lower(coalesce(nullif(trim(${schema.accountTokens.tokenGroup}), ''), 'default')) = ${query.tokenGroup.toLowerCase()}`);
+  }
+  if (query.enabled !== undefined) {
+    conditions.push(eq(schema.accountTokens.enabled, query.enabled));
+  }
+  if (query.q) {
+    const pattern = `%${escapeAccountTokenLikePattern(query.q.toLowerCase())}%`;
+    const search = or(
+      sql`lower(${schema.accountTokens.name}) like ${pattern} escape '!'`,
+      sql`lower(coalesce(${schema.accountTokens.tokenGroup}, '')) like ${pattern} escape '!'`,
+      sql`lower(${schema.accounts.username}) like ${pattern} escape '!'`,
+      sql`lower(${schema.sites.name}) like ${pattern} escape '!'`,
+    );
+    if (search) conditions.push(search);
+  }
+  return and(...conditions);
+}
+
+/** 真实列排序 + id 兜底，保证同一时间戳下翻页顺序稳定。 */
+function resolveAccountTokenPageOrderBy(query: NormalizedAccountTokenPageQuery) {
+  const direction = query.order === 'asc' ? asc : desc;
+  switch (query.sort) {
+    case 'name':
+      return [direction(schema.accountTokens.name), direction(schema.accountTokens.id)];
+    case 'tokenGroup':
+      return [direction(schema.accountTokens.tokenGroup), direction(schema.accountTokens.id)];
+    case 'enabled':
+      return [direction(schema.accountTokens.enabled), direction(schema.accountTokens.id)];
+    default:
+      return [direction(schema.accountTokens.createdAt), direction(schema.accountTokens.id)];
+  }
+}
+
+/** 每页只做两次批量读取：分组快照 + 内存里的定价目录缓存，绝不逐行请求。 */
+async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
+  if (rows.length === 0) return [];
+
+  const snapshotView = await getAccountTokenGroupSnapshotView();
+  const groupsByAccount = new Map<number, ApiTokenGroupInfo[]>();
+  for (const snapshot of snapshotView.snapshots) {
+    groupsByAccount.set(snapshot.accountId, snapshot.groups);
+  }
+  const staleAccountIds = new Set(snapshotView.staleAccountIds);
+
+  const catalogByAccount = new Map<number, ReturnType<typeof getCachedModelPricingCatalog>>();
+  for (const row of rows) {
+    if (catalogByAccount.has(row.accounts.id)) continue;
+    catalogByAccount.set(row.accounts.id, getCachedModelPricingCatalog({
+      site: { id: row.sites.id, url: row.sites.url, platform: row.sites.platform },
+      account: { id: row.accounts.id, accessToken: row.accounts.accessToken },
+      modelName: '',
+    }));
+  }
+
+  return rows.map((row) => {
+    const { token, ...tokenMeta } = row.account_tokens;
+    const accountId = row.accounts.id;
+    const tokenGroup = (tokenMeta.tokenGroup || '').trim() || 'default';
+    const groups = groupsByAccount.get(accountId) ?? [];
+    const groupInfo = groups.find((group) => (group.value || '').trim() === tokenGroup
+      || (group.name || '').trim() === tokenGroup) ?? null;
+    const allowlistPolicy = parseAccountTokenModelAllowlist(tokenMeta.modelAllowlist);
+    const catalog = catalogByAccount.get(accountId) ?? null;
+    const availableModels = resolveAccountTokenAvailableModels({
+      allowlist: tokenMeta.modelAllowlist,
+      groupValue: tokenGroup,
+      models: catalog ? catalog.models : null,
+    });
+
+    return {
+      ...tokenMeta,
+      tokenGroupDisplayName: groupInfo?.name || resolveTokenGroupDisplay({
+        tokenGroup: row.account_tokens.tokenGroup,
+        accountExtraConfig: row.accounts.extraConfig,
+      }).tokenGroupDisplayName,
+      groupRatio: groupInfo?.rateMultiplier ?? null,
+      stale: staleAccountIds.has(accountId) || groups.length === 0,
+      modelAllowlist: allowlistPolicy.models,
+      allowlistInvalid: allowlistPolicy.invalid,
+      modelCount: availableModels.length,
+      modelsPreview: availableModels.slice(0, ACCOUNT_TOKEN_PAGE_MODELS_PREVIEW_LIMIT),
+      valueStatus: resolveAccountTokenValueStatus(row.account_tokens),
+      tokenMasked: maskToken(token, row.sites.platform),
+      account: {
+        id: accountId,
+        username: row.accounts.username,
+        status: row.accounts.status,
+      },
+      site: {
+        id: row.sites.id,
+        name: row.sites.name,
+        url: row.sites.url,
+        platform: row.sites.platform,
+      },
+    };
+  });
+}
+
+export async function listAccountTokensPage(input: AccountTokenPageQuery = {}) {
+  const query = normalizeAccountTokenPageQuery(input);
+  const where = buildAccountTokenPageWhere(query);
+  const countRow = await db.select({ total: sql<number>`count(*)` })
+    .from(schema.accountTokens)
+    .innerJoin(schema.accounts, eq(schema.accountTokens.accountId, schema.accounts.id))
+    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+    .where(where)
+    .get();
+  const total = Number(countRow?.total ?? 0);
+  const pageCount = total > 0 ? Math.ceil(total / query.pageSize) : 1;
+  const page = Math.min(query.page, pageCount);
+  const offset = (page - 1) * query.pageSize;
+
+  const rows: AccountTokenPageRowSource[] = total === 0 ? [] : await db.select()
+    .from(schema.accountTokens)
+    .innerJoin(schema.accounts, eq(schema.accountTokens.accountId, schema.accounts.id))
+    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+    .where(where)
+    .orderBy(...resolveAccountTokenPageOrderBy(query))
+    .limit(query.pageSize)
+    .offset(offset)
+    .all();
+
+  const items = await buildAccountTokenPageItems(rows);
+
+  return {
+    items,
+    total,
+    page,
+    pageSize: query.pageSize,
+    hasMore: offset + items.length < total,
+  };
+}
+
+export const ACCOUNT_TOKEN_MODEL_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
+export const ACCOUNT_TOKEN_MODEL_DEFAULT_PAGE_SIZE = 20;
+
+export type AccountTokenModelPageQuery = {
+  q?: unknown;
+  page?: unknown;
+  pageSize?: unknown;
+};
+
+function normalizeAccountTokenModelPageSize(value: unknown): number {
+  const parsed = parsePositiveInteger(value);
+  if (parsed !== undefined && (ACCOUNT_TOKEN_MODEL_PAGE_SIZE_OPTIONS as readonly number[]).includes(parsed)) return parsed;
+  return ACCOUNT_TOKEN_MODEL_DEFAULT_PAGE_SIZE;
+}
+
+/** 令牌可用模型详情：与列表的 modelCount 共用同一解析口径，只在这里分页与搜索。 */
+export async function listAccountTokenModelsPage(tokenId: number, input: AccountTokenModelPageQuery = {}) {
+  const id = parsePositiveInteger(tokenId);
+  if (id === undefined) return null;
+  const row: AccountTokenPageRowSource | undefined = await db.select()
+    .from(schema.accountTokens)
+    .innerJoin(schema.accounts, eq(schema.accountTokens.accountId, schema.accounts.id))
+    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+    .where(eq(schema.accountTokens.id, id))
+    .get();
+  if (!row) return null;
+
+  const tokenGroup = (row.account_tokens.tokenGroup || '').trim() || 'default';
+  const snapshotView = await getAccountTokenGroupSnapshotView();
+  const groups = snapshotView.snapshots.find((snapshot) => snapshot.accountId === row.accounts.id)?.groups ?? [];
+  const groupInfo = groups.find((group) => (group.value || '').trim() === tokenGroup
+    || (group.name || '').trim() === tokenGroup) ?? null;
+  const catalog = getCachedModelPricingCatalog({
+    site: { id: row.sites.id, url: row.sites.url, platform: row.sites.platform },
+    account: { id: row.accounts.id, accessToken: row.accounts.accessToken },
+    modelName: '',
+  });
+  const availableModels = resolveAccountTokenAvailableModels({
+    allowlist: row.account_tokens.modelAllowlist,
+    groupValue: tokenGroup,
+    models: catalog ? catalog.models : null,
+  }).slice().sort((left, right) => left.localeCompare(right));
+
+  const q = typeof input.q === 'string' ? input.q.trim().toLowerCase() : '';
+  const matched = q ? availableModels.filter((name) => name.toLowerCase().includes(q)) : availableModels;
+  const pageSize = normalizeAccountTokenModelPageSize(input.pageSize);
+  const requestedPage = parsePositiveInteger(input.page) ?? 1;
+  const pageCount = matched.length > 0 ? Math.ceil(matched.length / pageSize) : 1;
+  const page = Math.min(requestedPage, pageCount);
+  const offset = (page - 1) * pageSize;
+  const items = matched.slice(offset, offset + pageSize);
+  const allowlistPolicy = parseAccountTokenModelAllowlist(row.account_tokens.modelAllowlist);
+
+  return {
+    tokenId: row.account_tokens.id,
+    tokenName: row.account_tokens.name,
+    tokenGroup,
+    groupRatio: groupInfo?.rateMultiplier ?? null,
+    stale: snapshotView.staleAccountIds.includes(row.accounts.id) || groups.length === 0,
+    allowlistInvalid: allowlistPolicy.invalid,
+    items,
+    total: matched.length,
+    page,
+    pageSize,
+    hasMore: offset + items.length < matched.length,
+  };
+}
 export { withTokenOwnerTransaction };
 
 export function ensureDefaultTokenForAccount(accountId: number, tokenValue: string, options?: { name?: string; source?: string; enabled?: boolean; tokenGroup?: string | null; expectedIdentityRevision?: number }): Promise<number | null> {

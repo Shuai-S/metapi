@@ -49,6 +49,7 @@ type HelperOwnerRule = {
   scope: string;
   owners: Map<string, string>;
   replacements: Map<string, string>;
+  constants: Map<string, string>;
   namePattern: RegExp;
 };
 
@@ -62,13 +63,15 @@ function helperOwnerRule(
   scope: string,
   owners: [string, string][],
   replacements: [string, string][],
+  constants: [string, string][] = [],
 ): HelperOwnerRule {
-  const names = [...owners, ...replacements].map(([name]) => name);
+  const names = [...owners, ...replacements, ...constants].map(([name]) => name);
   return {
     id,
     scope,
     owners: new Map(owners),
     replacements: new Map(replacements),
+    constants: new Map(constants),
     namePattern: new RegExp(`\\b(?:${names.join('|')})\\b`),
   };
 }
@@ -110,6 +113,19 @@ const HELPER_OWNER_RULES = [
       ['normalizeRouteMode', 'src/shared/tokenRouteContract.js'],
     ],
   ),
+  // 分页工具函数只能定义在共享 hook 里，页面不得各自复制一套。
+  // DEFAULT_PAGE_SIZE 未登记：ProxyLogs 等页面各有自己的默认值，属于配置而非共享工具。
+  helperOwnerRule(
+    'web-pagination-helper-owner',
+    'src/web/',
+    [
+      ...ownedBy('src/web/components/usePagination.ts', ['clampPage', 'usePagination']),
+    ],
+    [],
+    [
+      ...ownedBy('src/web/components/usePagination.ts', ['PAGE_SIZE_OPTIONS']),
+    ],
+  ),
 ];
 
 function isFunctionInitializer(initializer?: ts.Expression): boolean {
@@ -121,11 +137,23 @@ function isFunctionInitializer(initializer?: ts.Expression): boolean {
 }
 
 function checkHelperDefinitions(rule: HelperOwnerRule, file: string, source: string): DriftFinding[] {
-  const { id, owners, replacements } = rule;
+  const { id, owners, replacements, constants } = rule;
   if (!rule.namePattern.test(source)) return [];
 
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false);
   const findings: DriftFinding[] = [];
+  function report(node: ts.Node, owner: string, start: number = node.getStart(ast)): void {
+    const { line } = ast.getLineAndCharacterOfPosition(start);
+    const newline = source.indexOf('\n', start);
+    findings.push({
+      ruleId: id,
+      severity: 'violation',
+      file,
+      line: line + 1,
+      message: `请使用 ${owner} 中的共享实现`,
+      excerpt: source.slice(start, newline < 0 ? node.end : newline).trim(),
+    });
+  }
   function visit(node: ts.Node): void {
     if (
       ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.body)
@@ -137,18 +165,16 @@ function checkHelperDefinitions(rule: HelperOwnerRule, file: string, source: str
         const name = ts.isPrivateIdentifier(identifier) ? identifier.text.slice(1) : identifier.text;
         const owner = replacements.get(name) ?? owners.get(name);
         if (owner && (owner !== file || replacements.has(name))) {
-          const start = node.getStart(ast);
-          const { line } = ast.getLineAndCharacterOfPosition(start);
-          const newline = source.indexOf('\n', start);
-          findings.push({
-            ruleId: id,
-            severity: 'violation',
-            file,
-            line: line + 1,
-            message: `请使用 ${owner} 中的共享实现`,
-            excerpt: source.slice(start, newline < 0 ? node.end : newline).trim(),
-          });
+          report(node, owner);
         }
+      }
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      // 共享常量：同名常量只能定义在归属文件里。
+      const name = node.name.text;
+      const owner = constants.get(name);
+      if (owner && owner !== file && !owners.has(name) && !replacements.has(name)) {
+        const start = node.getStart(ast);
+        report(node, owner, source.lastIndexOf('\n', start - 1) + 1);
       }
     }
     ts.forEachChild(node, visit);

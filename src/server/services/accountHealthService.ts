@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import {
-  getCredentialModeFromExtraConfig,
+  resolveAccountCredentialMode,
   hasOauthProvider,
   mergeAccountExtraConfig,
 } from './accountExtraConfig.js';
@@ -12,6 +12,21 @@ export type RuntimeHealthState = 'healthy' | 'unhealthy' | 'degraded' | 'unknown
 
 export type RuntimeHealthInfo = {
   state: RuntimeHealthState;
+  reason: string;
+  source: string;
+  checkedAt: string | null;
+};
+
+/**
+ * Model discovery is an availability probe, not credential health: an
+ * upstream that denies one model (quota, region, plan) is still a working
+ * connection. It therefore lives in its own runtime slot so the list can show
+ * a red dot on the model button without flipping the connection to 异常.
+ */
+export type ModelProbeState = 'success' | 'failed' | 'unknown';
+
+export type ModelProbeInfo = {
+  state: ModelProbeState;
   reason: string;
   source: string;
   checkedAt: string | null;
@@ -77,6 +92,29 @@ export function extractRuntimeHealth(extraConfig?: string | Record<string, unkno
   return normalizeRuntimeHealthRecord(parsed.runtimeHealth);
 }
 
+const VALID_MODEL_PROBE_STATES = new Set<ModelProbeState>(['success', 'failed', 'unknown']);
+
+function normalizeModelProbeRecord(raw: unknown): ModelProbeInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const source = raw as Record<string, unknown>;
+  if (typeof source.state !== 'string') return null;
+  const state = source.state.trim().toLowerCase() as ModelProbeState;
+  if (!VALID_MODEL_PROBE_STATES.has(state)) return null;
+  const reason = typeof source.reason === 'string' ? source.reason.trim().slice(0, 500) : '';
+  const checkedAt = typeof source.checkedAt === 'string' && source.checkedAt.trim()
+    ? source.checkedAt.trim()
+    : null;
+  const eventSource = typeof source.source === 'string' && source.source.trim()
+    ? source.source.trim().slice(0, 64)
+    : 'model-discovery';
+  return { state, reason, source: eventSource, checkedAt };
+}
+
+export function extractModelProbe(extraConfig?: string | Record<string, unknown> | null): ModelProbeInfo | null {
+  const parsed = parseRecordOrEmpty(extraConfig);
+  return normalizeModelProbeRecord(parsed.modelProbe);
+}
+
 function isProxyOnlyAuthFailure(
   health: RuntimeHealthInfo | null,
   sessionCapable?: boolean,
@@ -89,6 +127,7 @@ function isProxyOnlyAuthFailure(
 export function buildRuntimeHealthForAccount(input: {
   accountStatus?: string | null;
   siteStatus?: string | null;
+  credentialMode?: string | null;
   extraConfig?: string | Record<string, unknown> | null;
   sessionCapable?: boolean;
   hasDiscoveredModels?: boolean;
@@ -106,7 +145,7 @@ export function buildRuntimeHealthForAccount(input: {
   }
 
   if (accountStatus === 'expired') {
-    const credentialMode = getCredentialModeFromExtraConfig(input.extraConfig);
+    const credentialMode = resolveAccountCredentialMode({ credentialMode: input.credentialMode, extraConfig: input.extraConfig });
     const usesOauthCredential = hasOauthProvider({ extraConfig: input.extraConfig });
     return {
       state: 'unhealthy',
@@ -255,6 +294,56 @@ export async function setAccountRuntimeHealth(
     return saved.changes === 1 ? health : null;
   } catch (error) {
     console.warn(`[AccountHealth] 记录账号 #${accountId} 的运行状态失败`, error instanceof Error ? error.name : typeof error);
+    return null;
+  }
+}
+
+function buildModelProbePatch(input: {
+  state: ModelProbeState;
+  reason?: string | null;
+  source?: string | null;
+  checkedAt?: string | null;
+}): ModelProbeInfo {
+  const reason = (input.reason || '').trim().slice(0, 500);
+  const source = (input.source || '').trim().slice(0, 64) || 'model-discovery';
+  const checkedAt = (input.checkedAt || '').trim() || new Date().toISOString();
+  return { state: input.state, reason, source, checkedAt };
+}
+
+/**
+ * Record the latest model-discovery outcome without touching connection health.
+ * Failures must not mark the connection unhealthy: a dead credential already
+ * surfaces through the balance/auth paths, and a model-level refusal is not a
+ * connection fault.
+ */
+export async function setAccountModelProbe(
+  accountId: number,
+  input: {
+    state: ModelProbeState;
+    reason?: string | null;
+    source?: string | null;
+    checkedAt?: string | null;
+    expectedIdentityRevision?: number;
+  },
+): Promise<ModelProbeInfo | null> {
+  try {
+    const account = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
+    if (!account) return null;
+    if (input.expectedIdentityRevision !== undefined && input.expectedIdentityRevision !== account.identityRevision) return null;
+
+    const probe = buildModelProbePatch(input);
+    const nextExtraConfig = mergeAccountExtraConfig(account.extraConfig, { modelProbe: probe });
+    const saved = await db.update(schema.accounts)
+      .set({ extraConfig: nextExtraConfig, updatedAt: new Date().toISOString() })
+      .where(and(
+        eq(schema.accounts.id, accountId),
+        eq(schema.accounts.identityRevision, account.identityRevision),
+        exactTextMatch(schema.accounts.extraConfig, account.extraConfig, runtimeDbDialect),
+      ))
+      .run();
+    return saved.changes === 1 ? probe : null;
+  } catch (error) {
+    console.warn(`[AccountHealth] 记录账号 #${accountId} 的模型探测结果失败`, error instanceof Error ? error.name : typeof error);
     return null;
   }
 }

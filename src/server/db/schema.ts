@@ -68,6 +68,8 @@ export const accounts = sqliteTable('accounts', {
   remark: text('remark'),
   accessToken: text('access_token').notNull(),
   apiToken: text('api_token'),
+  // 'auto' | 'session' | 'apikey'；auto = 按 accessToken 是否为空推断（旧行为）
+  credentialMode: text('credential_mode').notNull().default('auto'),
   balance: real('balance').default(0),
   balanceUsed: real('balance_used').default(0),
   quota: real('quota').default(0),
@@ -88,6 +90,7 @@ export const accounts = sqliteTable('accounts', {
 }, (table) => ({
   siteIdIdx: index('accounts_site_id_idx').on(table.siteId),
   statusIdx: index('accounts_status_idx').on(table.status),
+  credentialModeIdx: index('accounts_credential_mode_idx').on(table.credentialMode),
   siteStatusIdx: index('accounts_site_status_idx').on(table.siteId, table.status),
   oauthProviderIdx: index('accounts_oauth_provider_idx').on(table.oauthProvider),
   oauthIdentityIdx: index('accounts_oauth_identity_idx').on(table.oauthProvider, table.oauthAccountKey, table.oauthProjectId),

@@ -1394,27 +1394,25 @@ describe('backupService', () => {
       expect(managedAccount?.accessToken).toBe('managed-session-token');
       expect(managedAccount?.apiToken).toBeNull();
       expect(managedAccount?.checkinEnabled).toBe(true);
+      expect(managedAccount?.credentialMode).toBe('session');
       expect(JSON.parse(managedAccount?.extraConfig || '{}')).toMatchObject({
-        credentialMode: 'session',
         platformUserId: 7788,
       });
 
       expect(cookieAccount?.accessToken).toBe('sid=cookie-session');
       expect(cookieAccount?.checkinEnabled).toBe(false);
-      expect(JSON.parse(cookieAccount?.extraConfig || '{}')).toMatchObject({
-        credentialMode: 'session',
-      });
+      expect(cookieAccount?.credentialMode).toBe('session');
+      expect(JSON.parse(cookieAccount?.extraConfig || '{}')).not.toHaveProperty('credentialMode');
 
       expect(openAiAccount?.accessToken).toBe('');
       expect(openAiAccount?.apiToken).toBe('sk-openai-account');
       expect(openAiAccount?.checkinEnabled).toBe(false);
-      expect(JSON.parse(openAiAccount?.extraConfig || '{}')).toMatchObject({
-        credentialMode: 'apikey',
-      });
+      expect(openAiAccount?.credentialMode).toBe('apikey');
+      expect(JSON.parse(openAiAccount?.extraConfig || '{}')).not.toHaveProperty('credentialMode');
 
       expect(sub2apiAccount?.accessToken).toBe('sub2-session-token');
+      expect(sub2apiAccount?.credentialMode).toBe('session');
       expect(JSON.parse(sub2apiAccount?.extraConfig || '{}')).toMatchObject({
-        credentialMode: 'session',
         platformUserId: 99,
         sub2apiAuth: {
           refreshToken: 'sub2-refresh-token',
@@ -1431,9 +1429,7 @@ describe('backupService', () => {
 
       expect(openAiProfileAccount?.accessToken).toBe('');
       expect(openAiProfileAccount?.apiToken).toBe('sk-profile-openai');
-      expect(JSON.parse(openAiProfileAccount?.extraConfig || '{}')).toMatchObject({
-        credentialMode: 'apikey',
-      });
+      expect(openAiProfileAccount?.credentialMode).toBe('apikey');
       expect(claudeProfileAccount?.apiToken).toBe('sk-profile-claude');
       expect(geminiProfileAccount?.apiToken).toBe('gemini-profile-key');
       expect(compatProfileAccount?.apiToken).toBe('sk-compat-profile');

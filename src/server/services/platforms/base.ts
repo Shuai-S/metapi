@@ -234,6 +234,8 @@ export interface PlatformAdapter {
    * do not pile up against the site's concurrent-session limit.
    */
   revokeOtherSessions?(baseUrl: string, accessToken: string): Promise<number | null>;
+  /** False when getBalance() can only return placeholder zeros. */
+  readonly supportsBalance: boolean;
   getUserInfo(baseUrl: string, accessToken: string, platformUserId?: number): Promise<UserInfo | null>;
   verifyToken(baseUrl: string, token: string, platformUserId?: number): Promise<TokenVerifyResult>;
   checkin(baseUrl: string, accessToken: string, platformUserId?: number): Promise<CheckinResult>;
@@ -252,6 +254,12 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   abstract readonly platformName: string;
   readonly supportsCheckinPresets: boolean = false;
   readonly supportsCheckin: boolean = false;
+  /**
+   * Whether getBalance() observes a real upstream balance. Adapters that can
+   * only return emptyBalance() set this to false so callers do not read the
+   * placeholder zeros as "balance is 0" or "balance is unsupported upstream".
+   */
+  readonly supportsBalance: boolean = true;
 
   abstract detect(url: string, context?: PlatformDetectionContext): Promise<boolean>;
   abstract checkin(baseUrl: string, accessToken: string): Promise<CheckinResult>;

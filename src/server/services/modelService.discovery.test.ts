@@ -563,7 +563,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     expect(tokenRows.map((row) => row.modelName)).toEqual(['gpt-5-nano']);
   });
 
-  it('marks runtime health unhealthy when model discovery fails', async () => {
+  it('records a failed model probe when model discovery fails', async () => {
     getApiTokenMock.mockResolvedValue(null);
     getModelsMock.mockRejectedValue(new Error('HTTP 401: invalid token'));
 
@@ -599,10 +599,11 @@ describe('refreshModelsForAccount credential discovery', () => {
       .where(eq(schema.accounts.id, account.id))
       .get();
     const parsed = JSON.parse(latest!.extraConfig || '{}');
-    expect(parsed.runtimeHealth?.state).toBe('unhealthy');
-    expect(parsed.runtimeHealth?.source).toBe('model-discovery');
-    expect(parsed.runtimeHealth?.reason).toBe('模型获取失败，API Key 已无效');
-    expect(parsed.runtimeHealth?.checkedAt).toMatch(/\d{4}-\d{2}-\d{2}T/);
+    expect(parsed.modelProbe?.state).toBe('failed');
+    expect(parsed.modelProbe?.source).toBe('model-discovery');
+    expect(parsed.modelProbe?.reason).toBe('模型获取失败，API Key 已无效');
+    expect(parsed.modelProbe?.checkedAt).toMatch(/\d{4}-\d{2}-\d{2}T/);
+    expect(parsed.runtimeHealth).toBeUndefined();
   });
 
   it('clears stale context lengths when a failed refresh discards availability', async () => {
@@ -668,7 +669,8 @@ describe('refreshModelsForAccount credential discovery', () => {
       .where(eq(schema.accounts.id, account.id))
       .get();
     const parsed = JSON.parse(latest!.extraConfig || '{}');
-    expect(parsed.runtimeHealth?.reason).toBe('模型获取失败：站点返回了防护页面，请在目标站点创建 API Key 后再同步模型');
+    expect(parsed.modelProbe?.state).toBe('failed');
+    expect(parsed.modelProbe?.reason).toBe('模型获取失败：站点返回了防护页面，请在目标站点创建 API Key 后再同步模型');
   });
 
   it('keeps shield guidance when challenge html arrives with http 403 discovery failure', async () => {
@@ -1792,7 +1794,7 @@ describe('refreshModelsForAccount credential discovery', () => {
     expect(parsed.oauth).not.toHaveProperty('provider');
     expect(parsed.oauth.lastModelSyncError).toContain('HTTP 403');
     expect(parsed.oauth.lastModelSyncAt).toMatch(/\d{4}-\d{2}-\d{2}T/);
-    expect(parsed.runtimeHealth?.state).toBe('unhealthy');
+    expect(parsed.modelProbe?.state).toBe('failed');
   });
 
   it('applies account proxy override to codex oauth cloud discovery requests', async () => {

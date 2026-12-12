@@ -62,20 +62,30 @@ describe('Accounts create intent handling', () => {
       expect(rendered).not.toContain('添加 API Token 连接');
 
       const selects = root.root.findAllByType(ModernSelect);
-      expect(selects[1]?.props.value).toBe('10');
+      expect(
+        selects.find((node) => node.props['data-testid'] === 'add-connection-mode-select')?.props.value,
+      ).toBe('session');
+      expect(
+        selects.find((node) => node.props.placeholder === '选择站点')?.props.value,
+      ).toBe('10');
     } finally {
       root?.unmount();
     }
   });
 
   it('opens the apikey add modal and preselects the site for apikey create intent', async () => {
-    const root = await renderAccounts('/accounts?segment=apikey&create=1&siteId=10');
+    const root = await renderAccounts('/accounts?create=1&siteId=10&credentialMode=apikey');
     try {
       const rendered = JSON.stringify(root.toJSON());
       expect(rendered).toContain('添加 API Token 连接');
 
       const selects = root.root.findAllByType(ModernSelect);
-      expect(selects[1]?.props.value).toBe('10');
+      expect(
+        selects.find((node) => node.props['data-testid'] === 'add-connection-mode-select')?.props.value,
+      ).toBe('apikey');
+      expect(
+        selects.find((node) => node.props.placeholder === '选择站点')?.props.value,
+      ).toBe('10');
     } finally {
       root?.unmount();
     }
@@ -100,9 +110,10 @@ describe('Accounts create intent handling', () => {
       await flushMicrotasks();
 
       const selects = root.root.findAllByType(ModernSelect);
-      expect(selects[1]?.props.searchable).toBe(true);
-      expect(selects[1]?.props.searchPlaceholder).toBe('筛选站点（名称 / 平台 / URL）');
-      expect(selects[1]?.props.options).toEqual(
+      const siteSelect = selects.find((node) => node.props.placeholder === '选择站点');
+      expect(siteSelect?.props.searchable).toBe(true);
+      expect(siteSelect?.props.searchPlaceholder).toBe('筛选站点（名称 / 平台 / URL）');
+      expect(siteSelect?.props.options).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
             value: '11',
@@ -117,7 +128,7 @@ describe('Accounts create intent handling', () => {
   });
 
   it('ignores create intent in the tokens segment', async () => {
-    const root = await renderAccounts('/accounts?segment=tokens&create=1&siteId=10');
+    const root = await renderAccounts('/accounts?tab=tokens&create=1&siteId=10');
     try {
       const rendered = JSON.stringify(root.toJSON());
       expect(rendered).not.toContain('添加 Session 连接');

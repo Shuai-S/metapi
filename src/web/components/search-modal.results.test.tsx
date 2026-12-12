@@ -50,7 +50,7 @@ describe('SearchModal results', () => {
     vi.clearAllMocks();
   });
 
-  it('renders account token results and navigates API key accounts to the apikey segment', async () => {
+  it('renders account token results and keeps API key accounts reachable from search', async () => {
     apiMock.search.mockResolvedValue({
       models: [],
       sites: [],
@@ -110,7 +110,7 @@ describe('SearchModal results', () => {
         accountButton!.props.onClick();
       });
       const locationAfterAccountClick = root.root.find((node) => node.props?.id === 'location-probe');
-      expect(collectText(locationAfterAccountClick)).toBe('/accounts?segment=apikey&focusAccountId=8');
+      expect(collectText(locationAfterAccountClick)).toBe('/accounts?focusAccountId=8');
     } finally {
       root?.unmount();
     }

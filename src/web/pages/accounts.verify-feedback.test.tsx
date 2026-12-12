@@ -68,10 +68,11 @@ describe('Accounts verify feedback', () => {
       await flushMicrotasks();
 
       const selects = root.root.findAllByType(ModernSelect);
-      expect(selects.length).toBeGreaterThan(1);
+      const siteSelect = selects.find((node) => node.props.placeholder === '选择站点');
+      expect(siteSelect).toBeTruthy();
 
       await act(async () => {
-        selects[1]!.props.onChange('10');
+        siteSelect!.props.onChange('10');
       });
 
       const tokenInput = root.root.find((node) => (

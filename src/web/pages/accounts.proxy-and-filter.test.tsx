@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { collectText } from '../test-utils/renderer.js';
+import { flushMicrotasks, collectText } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import Accounts from './Accounts.js';
 import ModernSelect from '../components/ModernSelect.js';
 import EnabledOnlyToggle from '../components/EnabledOnlyToggle.js';
 import AccountProxyField from './accounts/AccountProxyField.js';
+import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock, toastMock } = vi.hoisted(() => ({
   apiMock: {
@@ -32,6 +33,7 @@ async function renderPage(entry = '/accounts?create=1&siteId=10') {
 describe('Accounts connection proxy and enabled filter', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    installAccountsSnapshotCompat(apiMock);
     const storage = new Map<string, string>();
     vi.stubGlobal('localStorage', {
       getItem: (key: string) => storage.get(key) ?? null,
@@ -49,7 +51,7 @@ describe('Accounts connection proxy and enabled filter', () => {
 
   it.each(['session', 'apikey'])('sends the same proxy when verifying and saving a %s connection', async (mode) => {
     apiMock.verifyToken.mockResolvedValue({ success: true, tokenType: mode, modelCount: 1 });
-    const root = await renderPage(`/accounts?create=1&siteId=10&segment=${mode}`);
+    const root = await renderPage(`/accounts?create=1&siteId=10&credentialMode=${mode}`);
     try {
       await act(async () => {
         root.root.findByProps({ placeholder: mode === 'apikey' ? '粘贴 API Token' : '粘贴 Session Access Token 或浏览器 Cookie' }).props.onChange({ target: { value: 'fixture-token' } });
@@ -97,7 +99,7 @@ describe('Accounts connection proxy and enabled filter', () => {
     } finally { act(() => root.unmount()); }
   });
 
-  it('persists disabled filtering while keeping expired connections visible and clearing hidden selections', async () => {
+  it('persists disabled filtering while keeping expired connections visible and retaining selections', async () => {
     const site = { id: 10, name: 'Demo', platform: 'new-api', status: 'active' };
     apiMock.getAccountsSnapshot.mockResolvedValue({ sites: [site], accounts: [
       { id: 1, username: 'active-user', accessToken: 'fixture', status: 'active', site },
@@ -108,12 +110,15 @@ describe('Accounts connection proxy and enabled filter', () => {
     let root = await renderPage('/accounts');
     try {
       act(() => root.root.findByProps({ 'data-testid': 'account-select-2' }).props.onChange({ target: { checked: true } }));
-      act(() => root.root.findByType(EnabledOnlyToggle).props.onChange(true));
+      await act(async () => { root.root.findByType(EnabledOnlyToggle).props.onChange(true); });
+      await flushMicrotasks();
       expect(collectText(root.root)).toContain('active-user');
       expect(collectText(root.root)).toContain('expired-user');
       expect(collectText(root.root)).not.toContain('disabled-user');
       expect(collectText(root.root)).not.toContain('disabled-site-user');
-      expect(root.root.findAllByProps({ 'data-testid': 'accounts-batch-refresh-balance' })).toHaveLength(0);
+      // 选择集按 id 跨页/跨筛选保留：隐藏行不会清空已选。
+      expect(collectText(root.root)).toContain('已选 1 项');
+      expect(root.root.findAllByProps({ 'data-testid': 'accounts-batch-refresh-balance' })).toHaveLength(1);
       act(() => root.unmount());
       root = await renderPage('/accounts');
       expect(root.root.findByType(EnabledOnlyToggle).props.checked).toBe(true);

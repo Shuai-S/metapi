@@ -222,7 +222,7 @@ async function createManualAccountWithProxy({
 
   const resolvedPlatformUserId = resolveVerifiedPlatformUserId(verifiedPlatformUserId, body.platformUserId, username);
   const resolvedCredentialMode: AccountCredentialMode = tokenType === 'apikey' ? 'apikey' : 'session';
-  const extraConfigPatch: Record<string, unknown> = { credentialMode: resolvedCredentialMode, proxyUrl: proxyUrl ?? undefined };
+  const extraConfigPatch: Record<string, unknown> = { proxyUrl: proxyUrl ?? undefined };
   if (resolvedPlatformUserId) {
     extraConfigPatch.platformUserId = resolvedPlatformUserId;
   }
@@ -249,6 +249,7 @@ async function createManualAccountWithProxy({
       remark: normalizeOptionalRemark(body.remark),
       accessToken,
       apiToken: apiToken || undefined,
+      credentialMode: resolvedCredentialMode,
       checkinEnabled: tokenType === 'session' ? (body.checkinEnabled ?? true) : false,
       extraConfig,
       isPinned: body.isPinned ?? false,

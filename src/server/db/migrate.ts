@@ -9,6 +9,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveRuntimeAssetPath } from './runtimeAssetPaths.js';
+import { runSqliteAccountCredentialModeBackfill } from './accountCredentialModeBackfill.js';
 
 type MigrationJournalEntry = {
   tag: string;
@@ -684,6 +685,8 @@ export function runSqliteMigrations(): void {
     deduplicateLegacySitesForUniqueIndex: () => deduplicateLegacySitesForUniqueIndex(sqlite),
     closeSqlite: () => sqlite.close(),
   });
+
+  runSqliteAccountCredentialModeBackfill(sqlite);
 
   sqlite.close();
   console.log('Migration complete.');

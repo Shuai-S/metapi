@@ -1,4 +1,14 @@
-export type SortMode = 'custom' | 'balance-desc' | 'balance-asc';
+/**
+ * 页内列表排序模式：custom = 手动顺序，其余 = 排序键 + 方向。
+ * connectivity / balanceStatus 是连接列表服务端分页投影出来的两列（见
+ * connectionListQuery），方向固定 asc = 最差在前。
+ */
+export type SortMode =
+  | 'custom'
+  | 'balance-desc'
+  | 'balance-asc'
+  | 'connectivity-asc'
+  | 'balanceStatus-asc';
 
 type SortableBase = {
   id: number;
@@ -23,7 +33,8 @@ export function sortItemsForDisplay<T extends SortableBase>(
     return a.id - b.id;
   };
 
-  if (mode === 'custom') {
+  // 客户端的金额排序只认 balance-*；其它模式（如服务端排序键）保持手动顺序。
+  if (mode !== 'balance-desc' && mode !== 'balance-asc') {
     return list.sort(customComparator);
   }
 

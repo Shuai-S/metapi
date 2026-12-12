@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import type { MarketplaceAccount, MarketplaceModel } from '../shared/modelsMarketplace.js';
 import {
-  getCredentialModeFromExtraConfig,
+  resolveAccountCredentialMode,
   supportsDirectAccountRoutingConnection,
 } from './accountExtraConfig.js';
 import { isUsableAccountToken } from './accountTokenService.js';
@@ -93,7 +93,7 @@ export async function getKnownModelsMarketplace(
       platform: site.platform,
       status: account.status ?? 'unknown',
       siteStatus: site.status ?? 'unknown',
-      credentialMode: getCredentialModeFromExtraConfig(account.extraConfig) ?? 'auto',
+      credentialMode: resolveAccountCredentialMode(account),
       oauthProvider: getOauthInfoFromAccount(account)?.provider ?? null,
       username: account.username,
       latency,

@@ -30,6 +30,7 @@ export function extractAntigravityModelIds(payload: unknown): string[] {
 
 export class AntigravityAdapter extends BasePlatformAdapter {
   readonly platformName = 'antigravity';
+  override readonly supportsBalance = false;
 
   async detect(url: string): Promise<boolean> {
     const normalized = url.toLowerCase();

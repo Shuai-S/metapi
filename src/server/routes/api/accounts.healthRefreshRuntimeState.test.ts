@@ -226,9 +226,8 @@ describe('accounts health refresh runtime state', () => {
       username: null,
       accessToken: 'api-key-token',
       status: 'expired',
-      extraConfig: JSON.stringify({
-        credentialMode: 'apikey',
-      }),
+      credentialMode: 'apikey',
+      extraConfig: JSON.stringify({}),
     }).returning().get();
 
     const response = await app.inject({

@@ -127,8 +127,9 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
     const accountTokens = await db.select().from(schema.accountTokens).all();
     expect(accountTokens).toHaveLength(0);
 
+    expect(accounts[0]?.credentialMode).toBe('apikey');
     const parsedExtra = JSON.parse(accounts[0]?.extraConfig || '{}') as { credentialMode?: string };
-    expect(parsedExtra.credentialMode).toBe('apikey');
+    expect(parsedExtra.credentialMode).toBeUndefined();
   });
 
   it('rejects malformed verify-token payloads at the route boundary', async () => {
@@ -387,7 +388,8 @@ describe('accounts credential mode', { timeout: 15_000 }, () => {
         tokenExpiresAt?: number;
       };
     };
-    expect(parsedExtra.credentialMode).toBe('session');
+    expect(created?.credentialMode).toBe('session');
+    expect(parsedExtra.credentialMode).toBeUndefined();
     expect(parsedExtra.sub2apiAuth?.refreshToken).toBe('jwt-refresh-token');
     expect(parsedExtra.sub2apiAuth?.tokenExpiresAt).toBe(FUTURE_TOKEN_EXPIRES_AT);
   });

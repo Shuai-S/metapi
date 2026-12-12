@@ -48,7 +48,7 @@ describe('Accounts CodingPlan initialization', () => {
     try {
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts?segment=apikey&create=1&siteId=10&initPreset=codingplan-openai']}>
+          <MemoryRouter initialEntries={['/accounts?create=1&siteId=10&credentialMode=apikey&initPreset=codingplan-openai']}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>
@@ -118,7 +118,7 @@ describe('Accounts CodingPlan initialization', () => {
     try {
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts?segment=apikey&create=1&siteId=11&initPreset=deepseek-openai']}>
+          <MemoryRouter initialEntries={['/accounts?create=1&siteId=11&credentialMode=apikey&initPreset=deepseek-openai']}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>

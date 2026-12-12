@@ -79,13 +79,14 @@ describe('Accounts segmented connections view', () => {
       });
       await flushMicrotasks();
 
+      // 余额金额与余额状态徽标同处一行，金额自身是 span。
       const lowBalance = root.root.findAll(
-        (node) => node.type === 'div'
+        (node) => node.type === 'span'
           && node.props.style?.fontWeight === 600
           && collectText(node) === '$0.42',
       );
       const healthyBalance = root.root.findAll(
-        (node) => node.type === 'div'
+        (node) => node.type === 'span'
           && node.props.style?.fontWeight === 600
           && collectText(node) === '$1.42',
       );
@@ -99,7 +100,7 @@ describe('Accounts segmented connections view', () => {
     }
   });
 
-  it('shows only apikey connections in the apikey segment and labels unnamed ones as API Token 连接', async () => {
+  it('shows session and apikey connections together with API Key badge and unsupported balance', async () => {
     apiMock.getAccounts.mockResolvedValue([
       {
         id: 1,
@@ -132,7 +133,7 @@ describe('Accounts segmented connections view', () => {
     try {
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts?segment=apikey']}>
+          <MemoryRouter initialEntries={['/accounts']}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>
@@ -143,20 +144,22 @@ describe('Accounts segmented connections view', () => {
 
       const rendered = JSON.stringify(root.toJSON());
       expect(rendered).toContain('连接管理');
-      expect(rendered).toContain('账号管理');
-      expect(rendered).toContain('API Token管理');
       expect(rendered).toContain('账号令牌管理');
-      expect(rendered).toContain('用于签到、余额、状态维护');
-      expect(rendered).toContain('只有 Base URL + Key 时使用，只负责代理调用');
+      expect(rendered).toContain('分组查询');
+      expect(rendered).toContain('全部连接，含仅 API Key 的连接');
       expect(rendered).toContain('从账号同步或手动维护，供路由实际调用');
+      expect(rendered).toContain('查看所有账号可用的令牌分组');
+      // 连接段不再按 credentialMode 互斥：会话连接与仅 API Key 连接同屏。
+      expect(rendered).toContain('session-user');
       expect(rendered).toContain('Key Site');
-      expect(rendered).not.toContain('仅代理');
-      expect(rendered).not.toContain('session-user');
+      expect(rendered).toContain('API Key');
+      expect(rendered).toContain('不支持');
+      expect(rendered).not.toContain('账号管理');
 
       const segmentButtons = root.root.findAll((node) => {
         if (node.type !== 'button') return false;
         const text = collectText(node);
-        return text === '账号管理' || text === 'API Token管理' || text === '账号令牌管理';
+        return text === '连接' || text === '账号令牌管理' || text === '分组查询';
       });
       expect(segmentButtons).toHaveLength(3);
       expect(segmentButtons[0]?.props['data-tooltip-side']).toBe('bottom');
@@ -171,6 +174,84 @@ describe('Accounts segmented connections view', () => {
       );
       expect(siteLinks).toHaveLength(1);
       expect(siteLinks[0]?.props.target).toBe('_blank');
+
+      // apikey 行的签到开关置灰（disabled）。
+      const apikeyRow = root.root.findByProps({ 'data-testid': 'account-row-2' });
+      const disabledCheckin = apikeyRow.findAll((node) => (
+        node.type === 'button'
+        && node.props.disabled === true
+        && collectText(node) === '不支持'
+      ));
+      expect(disabledCheckin).toHaveLength(1);
+    } finally {
+      root?.unmount();
+    }
+  });
+
+  it('switches segments through the tab bar without reloading the page', async () => {
+    apiMock.getAccounts.mockResolvedValue([
+      {
+        id: 1,
+        username: 'tab-switch-user',
+        accessToken: 'token-1',
+        status: 'active',
+        credentialMode: 'session',
+        capabilities: { canCheckin: true, canRefreshBalance: true, proxyOnly: false },
+        site: { id: 10, name: 'Tab Site', platform: 'new-api', status: 'active', url: 'https://tab.example.com' },
+      },
+    ]);
+    apiMock.getSites.mockResolvedValue([
+      { id: 10, name: 'Tab Site', platform: 'new-api', status: 'active' },
+    ]);
+    apiMock.getAccountTokens.mockResolvedValue([]);
+    apiMock.getAccountTokenGroupSnapshots.mockResolvedValue({
+      success: true,
+      generatedAt: '2026-12-10T12:00:00.000Z',
+      ttlMs: 900_000,
+      refreshing: false,
+      lastRefreshAt: Date.parse('2026-12-10T12:00:00.000Z'),
+      snapshots: [],
+      failures: [],
+      staleAccountIds: [],
+      eligibleAccountIds: [1],
+    });
+
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(
+          <MemoryRouter initialEntries={['/accounts']}>
+            <ToastProvider>
+              <Accounts />
+            </ToastProvider>
+          </MemoryRouter>,
+        );
+      });
+      await flushMicrotasks();
+
+      const findSegmentButton = (label: string) => root.root.find(
+        (node) => node.type === 'button' && collectText(node) === label,
+      );
+      const connectionsView = JSON.stringify(root.toJSON());
+      expect(connectionsView).toContain('连接管理');
+      expect(apiMock.getAccountTokenGroupSnapshots).not.toHaveBeenCalled();
+
+      await act(async () => {
+        findSegmentButton('分组查询').props.onClick?.();
+      });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      expect(apiMock.getAccountTokenGroupSnapshots).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(root.toJSON())).toContain('服务端定时刷新');
+
+      await act(async () => {
+        findSegmentButton('连接').props.onClick?.();
+      });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      const backToConnections = JSON.stringify(root.toJSON());
+      expect(backToConnections).toContain('连接管理');
+      expect(backToConnections).not.toContain('服务端定时刷新');
     } finally {
       root?.unmount();
     }
@@ -197,8 +278,8 @@ describe('Accounts segmented connections view', () => {
       await flushMicrotasks();
 
       const rendered = JSON.stringify(root.toJSON());
-      expect(rendered).toContain('暂无 Session 连接');
-      expect(rendered).toContain('请为现有站点添加 Session 连接');
+      expect(rendered).toContain('暂无连接');
+      expect(rendered).toContain('请为现有站点添加连接（会话登录或仅 API Key）');
       expect(rendered).not.toContain('请先添加站点');
     } finally {
       root?.unmount();
@@ -319,7 +400,7 @@ describe('Accounts segmented connections view', () => {
     try {
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts?segment=groups']}>
+          <MemoryRouter initialEntries={['/accounts?tab=groups']}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>
@@ -388,7 +469,7 @@ describe('Accounts segmented connections view', () => {
     try {
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts?segment=groups']}>
+          <MemoryRouter initialEntries={['/accounts?tab=groups']}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>

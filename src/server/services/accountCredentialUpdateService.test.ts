@@ -30,7 +30,7 @@ beforeEach(async () => {
 async function fixture(mode = 'session') {
   const { db, schema } = database;
   const site = await db.insert(schema.sites).values({ name: 'local', url: 'https://credential.example', platform: 'new-api' }).returning().get();
-  const account = await db.insert(schema.accounts).values({ siteId: site.id, username: 'alice', accessToken: mode === 'session' ? 'old-session' : '', apiToken: 'sk-old', extraConfig: JSON.stringify({ credentialMode: mode, platformUserId: 7, note: 'keep', autoRelogin: { passwordCipher: 'old-secret' } }) }).returning().get();
+  const account = await db.insert(schema.accounts).values({ siteId: site.id, username: 'alice', accessToken: mode === 'session' ? 'old-session' : '', apiToken: 'sk-old', credentialMode: mode, extraConfig: JSON.stringify({ platformUserId: 7, note: 'keep', autoRelogin: { passwordCipher: 'old-secret' } }) }).returning().get();
   const token = await db.insert(schema.accountTokens).values({ accountId: account.id, name: 'restricted', token: 'sk-old', isDefault: true, modelAllowlist: '["only-model"]' }).returning().get();
   const route = await db.insert(schema.tokenRoutes).values({ modelPattern: 'only-model' }).returning().get();
   const channel = await db.insert(schema.routeChannels).values({ routeId: route.id, accountId: account.id, tokenId: token.id }).returning().get();
@@ -53,8 +53,8 @@ describe('manual credential generation and ownership', () => {
     const { account, site, token, channel } = await fixture();
     mocks.verify.mockResolvedValueOnce({ tokenType: 'session', platformUserId: 8, userInfo: { username: 'bob' } });
     const result = await credentials.updateAccountSessionCredentials(account, site, { accessToken: 'bob-session' });
-    expect(result.account).toMatchObject({ username: 'bob', apiToken: null, identityRevision: 2 });
-    expect(JSON.parse(result.account.extraConfig)).toEqual({ credentialMode: 'session', platformUserId: 8, displayName: '', note: 'keep' });
+    expect(result.account).toMatchObject({ username: 'bob', apiToken: null, identityRevision: 2, credentialMode: 'session' });
+    expect(JSON.parse(result.account.extraConfig)).toEqual({ platformUserId: 8, displayName: '', note: 'keep' });
     expect(await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get()).toMatchObject({ enabled: false, isDefault: false, identityStatus: 'quarantined' });
     expect(await database.db.select().from(database.schema.routeChannels).where(eq(database.schema.routeChannels.id, channel.id)).get()).toMatchObject({ enabled: false, tokenId: token.id });
   });

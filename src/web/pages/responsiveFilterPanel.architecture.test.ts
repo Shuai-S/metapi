@@ -14,6 +14,7 @@ vi.mock('../api.js', () => ({
   api: {
     getAccountsSnapshot: async () => ({ accounts: [], sites: [] }),
     getAccountTokens: async () => [],
+    getAccountTokensPage: async () => ({ items: [], total: 0, page: 1, pageSize: 20, hasMore: false }),
     getDownstreamApiKeysSummary: async () => ({ items: [] }),
     getDownstreamApiKeys: async () => ({ items: [] }),
     getRoutesLite: async () => [],
@@ -22,6 +23,7 @@ vi.mock('../api.js', () => ({
     getSites: async () => [],
     getRoutesSummary: async () => [],
     getModelTokenCandidates: async () => ({ models: {} }),
+    getOperationsSettings: async () => ({ notifyBalanceThresholdUsd: 1 }),
   },
 }));
 

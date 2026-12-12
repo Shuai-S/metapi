@@ -2,7 +2,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { checkinDetectionLabels, type CheckinDetection } from '../../shared/checkinDetection.js';
 import { detectCheckinPreset, parseCheckinDetection } from './checkinPresets/index.js';
-import { getCredentialModeFromExtraConfig, getSub2ApiAuthFromExtraConfig, resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
+import { getSub2ApiAuthFromExtraConfig, resolveAccountCredentialMode, resolveProxyUrlFromExtraConfig } from './accountExtraConfig.js';
 import { getAdapter } from './platforms/index.js';
 import { sendNotification } from './notifyService.js';
 import { saveSiteCheckinDetection } from './siteConfigurationService.js';
@@ -20,8 +20,8 @@ const inFlight = new Map<string, DetectionTask>();
 const siteQueue = new Map<number, Promise<DetectionResult>>();
 
 /** A preset requires a session credential, not a proxy API key. */
-export function hasCheckinSession(account: { accessToken: string; extraConfig: string | null }): boolean {
-  return getCredentialModeFromExtraConfig(account.extraConfig) !== 'apikey' && !!account.accessToken.trim();
+export function hasCheckinSession(account: { accessToken: string; credentialMode?: string | null; extraConfig: string | null }): boolean {
+  return resolveAccountCredentialMode(account) !== 'apikey' && !!account.accessToken.trim();
 }
 
 /** Expired accounts are only eligible for their own managed check-in, never for management. */

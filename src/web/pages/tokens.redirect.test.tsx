@@ -22,7 +22,7 @@ function LocationProbe() {
 }
 
 describe('Tokens legacy route redirect', () => {
-  it('redirects /tokens to the merged accounts tokens segment', async () => {
+  it('redirects /tokens to the merged accounts tokens tab', async () => {
     let root!: WebTestRenderer;
     await act(async () => {
       root = create(
@@ -39,7 +39,8 @@ describe('Tokens legacy route redirect', () => {
 
     const rendered = JSON.stringify(root?.toJSON());
     expect(rendered).toContain('/accounts?');
-    expect(rendered).toContain('segment=tokens');
+    expect(rendered).toContain('tab=tokens');
+    expect(rendered).not.toContain('segment=');
     expect(rendered).toContain('create=1');
     expect(rendered).toContain('accountId=23');
     expect(rendered).toContain('model=gpt-4.1');

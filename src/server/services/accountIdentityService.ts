@@ -3,7 +3,7 @@ import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import type { AccountIdentityChangeInput, TokenReassignInput } from '../contracts/resourceIdentityPayloads.js';
 import { getAdapter } from './platforms/index.js';
-import { getAccountDisplayMetadata, getCredentialModeFromExtraConfig, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, hasOauthProvider, isApiKeyConnection, mergeAccountExtraConfig, resolveVerifiedPlatformUserId } from './accountExtraConfig.js';
+import { getAccountDisplayMetadata, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, hasOauthProvider, isApiKeyConnection, mergeAccountExtraConfig, resolveAccountCredentialMode, resolveVerifiedPlatformUserId } from './accountExtraConfig.js';
 import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
 import { runWithSiteApiEndpointPool } from './siteApiEndpointService.js';
 import { isMaskedTokenValue, normalizeTokenForDisplay, repairDefaultTokenForDatabase } from './accountTokenService.js';
@@ -32,7 +32,7 @@ async function readOperation(operationKey: string, resourceType: string, resourc
 }
 
 function accountIdentity(account: typeof schema.accounts.$inferSelect) {
-  return { siteId: account.siteId, credentialMode: getCredentialModeFromExtraConfig(account.extraConfig), provider: account.oauthProvider, identityRevision: account.identityRevision };
+  return { siteId: account.siteId, credentialMode: resolveAccountCredentialMode(account), provider: account.oauthProvider, identityRevision: account.identityRevision };
 }
 
 export async function changeAccountIdentity(accountId: number, input: AccountIdentityChangeInput): Promise<IdentityResult> {
@@ -83,12 +83,13 @@ export async function commitVerifiedAccountIdentity(
   if (source.identityRevision !== input.expectedRevision) throw new ResourceIdentityError(409, '连接身份已变更，请重新读取并验证');
   const nextRevision = source.identityRevision + 1;
   const metadata = { ...getAccountDisplayMetadata(source.extraConfig), ...input.displayMetadata };
-  const extraConfig = mergeAccountExtraConfig(undefined, { ...metadata, credentialMode: input.credentialMode, platformUserId: input.platformUserId, proxyUrl: input.proxyUrl ?? undefined, ...(input.oauthState ? { oauth: input.oauthState } : {}), ...(input.sub2apiAuth ? { sub2apiAuth: input.sub2apiAuth } : {}) });
+  const extraConfig = mergeAccountExtraConfig(undefined, { ...metadata, platformUserId: input.platformUserId, proxyUrl: input.proxyUrl ?? undefined, ...(input.oauthState ? { oauth: input.oauthState } : {}), ...(input.sub2apiAuth ? { sub2apiAuth: input.sub2apiAuth } : {}) });
   const result = await db.transaction(async (tx) => {
     const targetNow = await tx.select().from(schema.sites).where(and(eq(schema.sites.id, target.id), exactTextMatch(schema.sites.url, target.url, runtimeDbDialect), eq(schema.sites.platform, target.platform), eq(schema.sites.status, 'active'))).get();
     if (!targetNow) throw new ResourceIdentityError(409, '验证期间目标站点已变更');
     const update = await tx.update(schema.accounts).set({
       siteId: target.id, username: input.username, accessToken: input.accessToken, apiToken: input.apiToken,
+      credentialMode: input.credentialMode,
       ...(input.status ? { status: input.status } : {}),
       identityRevision: nextRevision, extraConfig, oauthProvider: input.oauthProvider ?? null, oauthAccountKey: input.oauthAccountKey ?? null, oauthProjectId: input.oauthProjectId ?? null,
       balance: 0, balanceUsed: 0, quota: 0, lastBalanceRefresh: null, lastCheckinAt: null,

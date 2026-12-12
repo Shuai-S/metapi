@@ -207,7 +207,6 @@ export default function SearchModal({ open, onClose }: { open: boolean; onClose:
                   className="search-result-item"
                   onClick={() => goTo(buildAccountFocusPath(a.id, {
                     openRebind: a.status === 'expired',
-                    segment: a.segment,
                   }))}
                 >
                   <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">

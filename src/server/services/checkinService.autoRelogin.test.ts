@@ -536,7 +536,7 @@ describe('checkinService auto relogin', () => {
     expect(notifyMock).not.toHaveBeenCalled();
   });
 
-  it('only records runtime health when unsupported checkin leaves account state unchanged', async () => {
+  it('records an unsupported checkin as skipped without touching runtime health', async () => {
     selectAllMock.mockReturnValue([
       {
         accounts: {
@@ -565,11 +565,9 @@ describe('checkinService auto relogin', () => {
 
     expect(result.success).toBe(true);
     expect(result.status).toBe('skipped');
-    expect(updateSetMock).toHaveBeenCalledOnce();
-    expect(updateSetMock).toHaveBeenCalledWith({
-      extraConfig: expect.stringContaining('站点不支持签到接口'),
-      updatedAt: expect.any(String),
-    });
+    expect(updateSetMock).not.toHaveBeenCalledWith(expect.objectContaining({
+      extraConfig: expect.stringContaining('runtimeHealth'),
+    }));
     const firstInsertPayload = insertValuesMock.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(firstInsertPayload?.status).toBe('skipped');
   });
@@ -688,8 +686,8 @@ describe('checkinService auto relogin', () => {
     expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({
       title: 'checkin skipped', level: 'info', createdAt: '2026-01-01 12:00:00',
     }));
-    expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({
-      extraConfig: expect.stringContaining('"state":"disabled"'),
+    expect(updateSetMock).not.toHaveBeenCalledWith(expect.objectContaining({
+      extraConfig: expect.stringContaining('runtimeHealth'),
     }));
     expect(adapterMock.checkin).not.toHaveBeenCalled();
     expect(refreshBalanceMock).not.toHaveBeenCalled();
@@ -716,8 +714,8 @@ describe('checkinService auto relogin', () => {
       status: 'skipped',
       message: '今日已签到',
     }));
-    expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({
-      extraConfig: expect.stringContaining('"reason":"站点不支持签到接口"'),
+    expect(updateSetMock).not.toHaveBeenCalledWith(expect.objectContaining({
+      extraConfig: expect.stringContaining('runtimeHealth'),
     }));
     expect(refreshBalanceMock).toHaveBeenCalledWith(24, undefined);
     expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ lastCheckinAt: expect.any(String) }));
@@ -795,8 +793,8 @@ describe('checkinService auto relogin', () => {
     }));
     expect(refreshBalanceMock).not.toHaveBeenCalled();
     expect(notifyMock).not.toHaveBeenCalled();
-    expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({
-      extraConfig: expect.stringContaining('"state":"degraded"'),
+    expect(updateSetMock).not.toHaveBeenCalledWith(expect.objectContaining({
+      extraConfig: expect.stringContaining('runtimeHealth'),
     }));
   });
 });

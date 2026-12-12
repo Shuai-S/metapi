@@ -43,7 +43,7 @@ export async function migrateSiteApiKeysToAccounts(): Promise<SiteApiKeyMigratio
 
     let targetAccount = accounts.find((account) => (
       account.siteId === site.id
-      && isApiKeyConnection({ extraConfig: account.extraConfig, accessToken: asTrimmedString(account.accessToken) })
+      && isApiKeyConnection({ credentialMode: account.credentialMode, extraConfig: account.extraConfig, accessToken: asTrimmedString(account.accessToken) })
       && asTrimmedString(account.apiToken) === siteApiKey
     )) || null;
 
@@ -58,9 +58,10 @@ export async function migrateSiteApiKeysToAccounts(): Promise<SiteApiKeyMigratio
           username: null,
           accessToken: '',
           apiToken: siteApiKey,
+          credentialMode: 'apikey',
           checkinEnabled: false,
           status: 'active',
-          extraConfig: mergeAccountExtraConfig(undefined, { credentialMode: 'apikey' }),
+          extraConfig: mergeAccountExtraConfig(undefined, {}),
           isPinned: false,
           sortOrder: nextSortOrder,
         },

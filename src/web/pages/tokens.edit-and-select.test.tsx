@@ -27,7 +27,7 @@ vi.mock('../api.js', () => ({
 
 function buildRoot() {
   return create(
-    <MemoryRouter initialEntries={['/accounts?segment=tokens']}>
+    <MemoryRouter initialEntries={['/accounts?tab=tokens']}>
       <ToastProvider>
         <Accounts />
       </ToastProvider>
@@ -47,7 +47,7 @@ function buildRoot() {
 
 function buildTokensRoot() {
   return create(
-    <MemoryRouter initialEntries={['/accounts?segment=tokens']}>
+    <MemoryRouter initialEntries={['/accounts?tab=tokens']}>
       <ToastProvider>
         <TokensPanel />
       </ToastProvider>

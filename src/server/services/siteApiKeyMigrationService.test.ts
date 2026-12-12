@@ -95,7 +95,8 @@ describe('siteApiKeyMigrationService', () => {
     expect(accounts[0]?.apiToken).toBe('sk-new-site-token');
     expect(accounts[0]?.accessToken).toBe('');
     expect(accounts[0]?.status).toBe('active');
-    expect(JSON.parse(accounts[0]?.extraConfig || '{}')).toMatchObject({ credentialMode: 'apikey' });
+    expect(accounts[0]?.credentialMode).toBe('apikey');
+    expect(JSON.parse(accounts[0]?.extraConfig || '{}')).not.toHaveProperty('credentialMode');
   });
 
   it('warns and keeps token rows intact when an apikey connection has multiple child tokens', async () => {

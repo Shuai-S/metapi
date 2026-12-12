@@ -189,9 +189,10 @@ describe('Accounts edit panel', () => {
         accessToken: '',
         apiToken: 'sk-converted',
         checkinEnabled: false,
+        credentialMode: 'apikey',
       });
       const extraConfig = JSON.parse(payload.extraConfig);
-      expect(extraConfig.credentialMode).toBe('apikey');
+      expect(extraConfig.credentialMode).toBeUndefined();
       expect(extraConfig.autoRelogin).toBeUndefined();
     } finally {
       root?.unmount();
@@ -219,7 +220,7 @@ describe('Accounts edit panel', () => {
     try {
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts?segment=apikey']}>
+          <MemoryRouter initialEntries={['/accounts']}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>
@@ -288,7 +289,7 @@ describe('Accounts edit panel', () => {
     try {
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts?segment=apikey']}>
+          <MemoryRouter initialEntries={['/accounts']}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>
@@ -335,8 +336,9 @@ describe('Accounts edit panel', () => {
       });
       expect(payload).not.toHaveProperty('accessToken');
       expect(payload).not.toHaveProperty('apiToken');
+      expect(payload).toMatchObject({ credentialMode: 'session' });
       const extraConfig = JSON.parse(payload.extraConfig);
-      expect(extraConfig.credentialMode).toBe('session');
+      expect(extraConfig.credentialMode).toBeUndefined();
     } finally {
       root?.unmount();
     }

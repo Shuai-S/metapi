@@ -20,8 +20,9 @@ import {
   getManagedSessionFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
 } from './accountExtraConfig.js';
-import { extractRuntimeHealth, setAccountRuntimeHealth, type RuntimeHealthInfo } from './accountHealthService.js';
+import { setAccountRuntimeHealth } from './accountHealthService.js';
 import { autoReloginAccountWithStoredPasswordSingleflight } from './accountSessionReloginService.js';
+import { recordBalanceRefreshHeartbeat } from './balanceGate.js';
 import { updateTodayIncomeSnapshot } from './todayIncomeRewardService.js';
 import type { BalanceInfo } from './platforms/base.js';
 import { withAccountProxyOverride, withSiteProxyRequestInit } from './siteProxy.js';
@@ -54,18 +55,6 @@ function shouldAttemptAutoRelogin(message?: string | null): boolean {
 function shouldReportExpired(message?: string | null): boolean {
   if (!message) return false;
   return isTokenExpiredError({ message });
-}
-
-function isUnsupportedCheckinRuntimeHealth(health: RuntimeHealthInfo): boolean {
-  if (health.state !== 'degraded') return false;
-  if (health.source.toLowerCase() === 'checkin') return true;
-  const reason = health.reason.toLowerCase();
-  return (
-    reason.includes('checkin endpoint not found') ||
-    reason.includes('invalid url (post /api/user/checkin)') ||
-    (reason.includes('http 404') && reason.includes('/api/user/checkin')) ||
-    reason.includes('unsupported checkin endpoint')
-  );
 }
 
 const INCOME_LOG_TYPES = [1, 4] as const;
@@ -250,6 +239,18 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
       quota: account.quota ?? 0,
       skipped: true,
       reason: 'proxy_only',
+    };
+  }
+
+  // Platforms that cannot observe a real balance would otherwise overwrite the
+  // stored value with placeholder zeros on every refresh.
+  if (adapter.supportsBalance === false) {
+    return {
+      balance: account.balance ?? 0,
+      used: account.balanceUsed ?? 0,
+      quota: account.quota ?? 0,
+      skipped: true,
+      reason: 'balance_unsupported',
     };
   }
 
@@ -463,13 +464,11 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   if (!saved) {
     return { skipped: true, reason: 'identity_changed', balance: account.balance ?? 0, used: account.balanceUsed ?? 0, quota: account.quota ?? 0 };
   }
-  const health = extractRuntimeHealth(saved.extraConfig);
-  const preserveCheckin = health && isUnsupportedCheckinRuntimeHealth(health);
   await setAccountRuntimeHealth(account.id, {
     expectedIdentityRevision: account.identityRevision,
-    state: preserveCheckin ? 'degraded' : 'healthy',
-    reason: preserveCheckin ? health.reason : '余额刷新成功',
-    source: preserveCheckin ? health.source : 'balance',
+    state: 'healthy',
+    reason: '余额刷新成功',
+    source: 'balance',
   });
   await observeAccountBalance(saved, site.name, observedBalance);
 
@@ -477,6 +476,8 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
 }
 
 export async function refreshAllBalances() {
+  // 心跳取本轮开始时刻：本轮落库的 lastBalanceRefresh 都 >= 它，长轮次里的早期刷新不会被判成未知。
+  const passStartedAt = new Date().toISOString();
   const rows = (await db.select().from(schema.accounts).all()).filter((account) => (
     account.status === 'active'
     || (account.status === 'expired' && !!getAutoReloginConfig(account.extraConfig))
@@ -495,6 +496,14 @@ export async function refreshAllBalances() {
       }
     }),
   );
+
+  // 成功跑完一轮才写心跳（余额新鲜度的唯一真源，见 services/balanceGate.ts）。
+  // 手动单账号刷新（refreshBalance）不写心跳，避免制造「全库刚刚刷新过」的新鲜假象。
+  try {
+    await recordBalanceRefreshHeartbeat(passStartedAt);
+  } catch (error) {
+    console.warn('[Balance] 写入余额刷新心跳失败', error instanceof Error ? error.name : typeof error);
+  }
 
   return results;
 }

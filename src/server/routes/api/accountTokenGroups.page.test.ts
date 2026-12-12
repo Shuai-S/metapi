@@ -1,0 +1,140 @@
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+type DbModule = typeof import('../../db/index.js');
+
+type GroupPageBody = {
+  items: Array<{
+    accountId: number;
+    accountName: string;
+    siteName: string;
+    group: string;
+    groupName: string;
+    rateMultiplier: number | null;
+    status: string;
+  }>;
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+};
+
+function storedGroups(groups: Array<{ value: string; name?: string; rateMultiplier?: number }>): string {
+  return JSON.stringify({
+    accountTokenGroups: {
+      updatedAt: Date.now(),
+      groups,
+    },
+  });
+}
+
+describe('account token group page endpoint', { timeout: 20_000 }, () => {
+  let app: FastifyInstance;
+  let db: DbModule['db'];
+  let schema: DbModule['schema'];
+
+  beforeAll(async () => {
+    ({ db, schema } = await migrateTestDb());
+    const routesModule = await import('./accountTokenGroups.js');
+    app = await createRouteApp(routesModule.accountTokenGroupsRoutes);
+  });
+
+  beforeEach(async () => {
+    await db.delete(schema.accounts).run();
+    await db.delete(schema.sites).run();
+  });
+
+  async function seedSite(name = 'Group Site') {
+    return db.insert(schema.sites).values({
+      name,
+      url: `https://${name.replace(/\s+/g, '-').toLowerCase()}.example.com`,
+      platform: 'sub2api',
+    }).returning().get();
+  }
+
+  it('flattens one row per account and group without aggregating equal group names', async () => {
+    const site = await seedSite();
+    const first = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'alpha',
+      accessToken: 'alpha-token',
+      credentialMode: 'session',
+      status: 'active',
+      extraConfig: storedGroups([
+        { value: 'vip', name: 'VIP', rateMultiplier: 1.5 },
+        { value: 'default', name: '默认', rateMultiplier: 1 },
+      ]),
+    }).returning().get();
+    const second = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'beta',
+      accessToken: 'beta-token',
+      credentialMode: 'session',
+      status: 'active',
+      extraConfig: storedGroups([{ value: 'vip', name: 'VIP', rateMultiplier: 2 }]),
+    }).returning().get();
+
+    const response = await app.inject({ method: 'GET', url: '/api/account-token-groups/page?pageSize=50' });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as GroupPageBody;
+    expect(body.total).toBe(3);
+    const vipRows = body.items.filter((row) => row.group === 'vip');
+    expect(vipRows).toHaveLength(2);
+    expect(vipRows.map((row) => row.accountId).sort()).toEqual([first.id, second.id].sort());
+    expect(vipRows.map((row) => row.rateMultiplier).sort()).toEqual([1.5, 2]);
+    expect(vipRows.every((row) => row.status === 'ready')).toBe(true);
+  });
+
+  it('excludes API key connections and reports accounts without a snapshot as missing', async () => {
+    const site = await seedSite();
+    await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'proxy-only',
+      accessToken: '',
+      apiToken: 'sk-proxy',
+      credentialMode: 'apikey',
+      status: 'active',
+      extraConfig: storedGroups([{ value: 'vip' }]),
+    }).returning().get();
+    const pending = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'pending',
+      accessToken: 'pending-token',
+      credentialMode: 'session',
+      status: 'active',
+    }).returning().get();
+
+    const response = await app.inject({ method: 'GET', url: '/api/account-token-groups/page' });
+    const body = response.json() as GroupPageBody;
+    expect(body.total).toBe(1);
+    expect(body.items[0].accountId).toBe(pending.id);
+    expect(body.items[0].status).toBe('missing');
+  });
+
+  it('sorts by multiplier, searches by account or group, and clamps pages', async () => {
+    const site = await seedSite();
+    for (const [username, multiplier] of [['cheap', 0.8], ['pricey', 3]] as const) {
+      await db.insert(schema.accounts).values({
+        siteId: site.id,
+        username,
+        accessToken: `${username}-token`,
+        credentialMode: 'session',
+        status: 'active',
+        extraConfig: storedGroups([{ value: `${username}-group`, name: username.toUpperCase(), rateMultiplier: multiplier }]),
+      }).returning().get();
+    }
+
+    const sorted = await app.inject({ method: 'GET', url: '/api/account-token-groups/page?sort=rateMultiplier&order=desc' });
+    const sortedBody = sorted.json() as GroupPageBody;
+    expect(sortedBody.items.map((row) => row.rateMultiplier)).toEqual([3, 0.8]);
+
+    const searched = await app.inject({ method: 'GET', url: '/api/account-token-groups/page?q=pricey' });
+    expect((searched.json() as GroupPageBody).total).toBe(1);
+
+    const clamped = await app.inject({ method: 'GET', url: '/api/account-token-groups/page?page=99&pageSize=7' });
+    const clampedBody = clamped.json() as GroupPageBody;
+    expect(clampedBody.pageSize).toBe(20);
+    expect(clampedBody.page).toBe(1);
+  });
+});

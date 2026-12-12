@@ -30,7 +30,6 @@ import {
   resolvePlatformUserId,
   getAutoReloginConfig,
 } from './accountExtraConfig.js';
-import { setAccountRuntimeHealth, type RuntimeHealthState } from './accountHealthService.js';
 import { autoReloginAccountWithStoredPasswordSingleflight } from './accountSessionReloginService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { withAccountProxyOverride } from './siteProxy.js';
@@ -38,7 +37,6 @@ import { withAccountProxyOverride } from './siteProxy.js';
 type CheckinOutcome = {
   result: CheckinResult;
   logMessage: string;
-  health: { state: RuntimeHealthState; reason: string };
   presetLog?: Pick<typeof schema.checkinLogs.$inferInsert, 'presetId' | 'rewardKind' | 'verificationState'>;
   refreshedBalance?: number;
 } & (
@@ -66,7 +64,6 @@ function disabledCheckinOutcome(): CheckinOutcome {
     status: 'skipped',
     result: { success: true, message },
     logMessage: message,
-    health: { state: 'disabled', reason: '站点已禁用' },
   };
 }
 
@@ -116,28 +113,23 @@ function classifyLegacyCheckin(
       status: 'failed',
       result,
       logMessage: message,
-      health: { state: 'unhealthy', reason: message || '签到失败' },
       cloudflare,
       tokenExpired: isTokenExpiredError({ message }),
     };
   }
 
   // Legacy messages can match multiple signals. Skip reasons take priority
-  // for status and health, but must not change the old timing/reward rules.
+  // for status, but must not change the old timing/reward rules.
   const kind = unsupported ? 'unsupported'
     : manual ? 'manual_verification_required'
       : alreadyClaimed ? 'already_claimed' : 'claimed';
   const directClaim = result.success && !alreadyClaimed && !unsupported;
   const skipped = unsupported || manual;
-  const healthReason = unsupported ? '站点不支持签到接口'
-    : manual ? MANUAL_CHECKIN_MESSAGE
-      : alreadyClaimed ? '今日已签到' : (message || '签到成功');
   return {
     kind,
     status: skipped ? 'skipped' : 'success',
     result,
     logMessage: manual && !alreadyClaimed ? MANUAL_CHECKIN_MESSAGE : (alreadyClaimed ? '今日已签到' : message),
-    health: { state: skipped ? 'degraded' : 'healthy', reason: healthReason },
     refreshBalance: result.success || alreadyClaimed,
     advanceLastCheckinAt: directClaim || (alreadyClaimed && scheduleMode !== 'interval'),
     inferReward: directClaim,
@@ -363,7 +355,6 @@ async function resolvePresetOutcome(
       status: 'failed',
       result: { success: false, message, ...('failureCode' in execution && execution.failureCode ? { reason: execution.failureCode } : {}) },
       logMessage: message,
-      health: { state: 'unhealthy', reason: message },
       cloudflare: false,
       tokenExpired: false,
       detectionBlocked,
@@ -377,8 +368,6 @@ async function resolvePresetOutcome(
     status: success ? 'success' : 'skipped',
     result: { success: true, message, ...(execution.kind === 'claimed' ? { reward: String(execution.reward) } : {}) },
     logMessage: message,
-    health: { state: presetLog?.verificationState === 'unverified' ? 'degraded' : success ? 'healthy' : 'degraded',
-      reason: presetLog?.verificationState === 'unverified' ? '奖励未验证' : success ? '签到正常' : message },
     presetLog,
     refreshedBalance: 'refreshedBalance' in execution ? execution.refreshedBalance : undefined,
     // Preset balance reads are origin-pinned; do not use legacy refresh or reward heuristics.
@@ -421,7 +410,6 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
         status: 'skipped',
         result: { success: true, message },
         logMessage: message,
-        health: { state: 'degraded', reason: message },
         refreshBalance: false,
         advanceLastCheckinAt: false,
         inferReward: false,
@@ -433,12 +421,9 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   }
 
   const { result, logMessage, status } = outcome;
-  // Keep the legacy timestamp for disabled sites: capture it before the health update.
+  // Keep the legacy timestamp for disabled sites: capture it before the follow-up writes.
   const disabledCreatedAt = outcome.kind === 'disabled' ? formatUtcSqlDateTime(new Date()) : undefined;
   let logReward = result.reward;
-  if (outcome.kind !== 'failed') {
-    await setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin', expectedIdentityRevision: account.identityRevision });
-  }
 
   if (outcome.kind !== 'failed' && outcome.kind !== 'disabled') {
     const latest = await db.select().from(schema.accounts)
@@ -524,7 +509,6 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   }
 
   if (outcome.kind === 'failed') {
-    await setAccountRuntimeHealth(account.id, { ...outcome.health, source: 'checkin', expectedIdentityRevision: account.identityRevision });
     if (outcome.tokenExpired) {
       await reportTokenExpired({
         accountId: account.id,

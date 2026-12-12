@@ -50,7 +50,7 @@ describe('Accounts tokens embedded header', () => {
     try {
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts?segment=tokens']}>
+          <MemoryRouter initialEntries={['/accounts?tab=tokens']}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>

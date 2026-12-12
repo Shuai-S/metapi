@@ -8,6 +8,8 @@ import CenteredModal from '../components/CenteredModal.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
 import ResponsiveFormGrid from '../components/ResponsiveFormGrid.js';
 import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
+import { PaginationBar } from '../components/PaginationBar.js';
+import { DEFAULT_PAGE_SIZE, usePagination } from '../components/usePagination.js';
 import { useToast } from '../components/Toast.js';
 import { formatDateTimeLocal } from './helpers/checkinLogTime.js';
 import {
@@ -194,6 +196,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   };
 
   const [tokens, setTokens] = useState<any[]>([]);
+  const [tokenTotal, setTokenTotal] = useState(0);
   const [accounts, setAccounts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
@@ -219,6 +222,12 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     tokenName?: string;
     count?: number;
   }>(null);
+  const [modelDetailTarget, setModelDetailTarget] = useState<{ id: number; name: string } | null>(null);
+  const [modelDetailQuery, setModelDetailQuery] = useState('');
+  const [modelDetailPage, setModelDetailPage] = useState(1);
+  const [modelDetailPageSize, setModelDetailPageSize] = useState(20);
+  const [modelDetailLoading, setModelDetailLoading] = useState(false);
+  const [modelDetail, setModelDetail] = useState<any | null>(null);
   const [form, setForm] = useState(initialCreateForm);
   const [editForm, setEditForm] = useState({
     name: '',
@@ -235,16 +244,41 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editingTokenIdRef = useRef<number | null>(null);
   const toast = useToast();
+  // 深链（?page=2）首次渲染时 total 尚未回来，usePagination 会把页码收敛到 1；
+  // 先用 URL 里的初始页码算出一个临时 total 下限，等真实 total 到位后自然接管。
+  const initialPaginationRef = useRef<{ page: number; pageSize: number } | null>(null);
+  if (initialPaginationRef.current === null) {
+    const params = new URLSearchParams(embedded ? '' : location.search);
+    const rawPage = Math.trunc(Number(params.get('page') ?? ''));
+    const rawPageSize = Math.trunc(Number(params.get('pageSize') ?? ''));
+    initialPaginationRef.current = {
+      page: Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1,
+      pageSize: Number.isFinite(rawPageSize) && rawPageSize >= 1 ? rawPageSize : DEFAULT_PAGE_SIZE,
+    };
+  }
+  const initialPageFloor = initialPaginationRef.current.page > 1
+    ? initialPaginationRef.current.page * initialPaginationRef.current.pageSize
+    : 0;
+  // 第一次响应落地后就改用真实 total，否则深链的越界页码（例如 ?page=99）永远收敛不到末页；
+  // 首响应之前仍用 page*pageSize 作下限，避免 ?page=2 在 total 未返回时被压回第 1 页。
+  const [initialTotalSettled, setInitialTotalSettled] = useState(false);
+  const pagination = usePagination({
+    total: initialTotalSettled ? tokenTotal : Math.max(tokenTotal, initialPageFloor),
+    urlSync: !embedded,
+  });
+  const tokenPage = pagination.page;
+  const tokenPageSize = pagination.pageSize;
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [tokenRows, accountSnapshot] = await Promise.all([
-        api.getAccountTokens(),
+      const [tokenPageResult, accountSnapshot] = await Promise.all([
+        api.getAccountTokensPage({ page: tokenPage, pageSize: tokenPageSize }),
         api.getAccountsSnapshot(),
       ]);
-      const nextTokens = tokenRows || [];
+      const nextTokens = Array.isArray(tokenPageResult?.items) ? tokenPageResult.items : [];
       setTokens(nextTokens);
+      setTokenTotal(Number(tokenPageResult?.total) || 0);
       setSelectedTokenIds((current) => current.filter((id) => nextTokens.some((token: any) => token.id === id)));
       const latestAccounts: SyncableAccount[] = accountSnapshot.accounts;
       setAccounts(latestAccounts);
@@ -266,12 +300,46 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
       };
     } finally {
       setLoading(false);
+      setInitialTotalSettled(true);
     }
-  }, [syncingAccountId, toast]);
+  }, [syncingAccountId, toast, tokenPage, tokenPageSize]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 模型详情按令牌 id 拉取，搜索做 250ms 防抖；关闭弹窗即丢弃在途结果。
+  useEffect(() => {
+    if (!modelDetailTarget) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      setModelDetailLoading(true);
+      void api.getAccountTokenModelsPage(modelDetailTarget.id, {
+        q: modelDetailQuery.trim() || undefined,
+        page: modelDetailPage,
+        pageSize: modelDetailPageSize,
+      }).then((result) => {
+        if (!cancelled) setModelDetail(result);
+      }).catch((error: any) => {
+        if (cancelled) return;
+        setModelDetail(null);
+        toast.error(error?.message || '加载令牌模型失败');
+      }).finally(() => {
+        if (!cancelled) setModelDetailLoading(false);
+      });
+    }, modelDetailQuery.trim() ? 250 : 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [modelDetailTarget, modelDetailQuery, modelDetailPage, modelDetailPageSize, toast]);
+
+  const openModelDetail = useCallback((token: any) => {
+    setModelDetailTarget({ id: Number(token.id), name: String(token.name || '') });
+    setModelDetailQuery('');
+    setModelDetailPage(1);
+    setModelDetail(null);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -368,23 +436,10 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
     };
   }, [editingToken?.id, editingToken?.accountId, loadGroupOptionsForAccount]);
 
-  const accountClusteredTokens = useMemo(() => {
-    const accountLabel = (token: any) => String(token?.account?.username || `account-${token?.accountId || 0}`).toLowerCase();
-    const siteLabel = (token: any) => String(token?.site?.name || '').toLowerCase();
-    const tokenName = (token: any) => String(token?.name || '').toLowerCase();
-
-    return [...tokens].sort((left, right) => {
-      const accountCmp = accountLabel(left).localeCompare(accountLabel(right));
-      if (accountCmp !== 0) return accountCmp;
-      const siteCmp = siteLabel(left).localeCompare(siteLabel(right));
-      if (siteCmp !== 0) return siteCmp;
-      const nameCmp = tokenName(left).localeCompare(tokenName(right));
-      if (nameCmp !== 0) return nameCmp;
-      return Number(left?.id || 0) - Number(right?.id || 0);
-    });
-  }, [tokens]);
-  const allVisibleTokensSelected = accountClusteredTokens.length > 0
-    && accountClusteredTokens.every((token) => selectedTokenIds.includes(token.id));
+  // 服务端已按排序规则分页返回当前页数据，这里保持服务端顺序，只对当前页做全选。
+  const visibleTokens = tokens;
+  const allVisibleTokensSelected = visibleTokens.length > 0
+    && visibleTokens.every((token) => selectedTokenIds.includes(token.id));
 
   const activeAccounts = useMemo(() => accounts.filter(isAccountSyncable), [accounts]);
   const activeAccountSelectOptions = useMemo(() => (
@@ -479,7 +534,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
   };
 
   const selectVisibleTokens = (checked: boolean) => {
-    const visibleIds = accountClusteredTokens.map((token) => token.id);
+    const visibleIds = visibleTokens.map((token) => token.id);
     setSelectedTokenIds((current) => toggleSelectAllVisible(current, visibleIds, checked));
   };
 
@@ -1229,13 +1284,13 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
         ) : tokens.length > 0 ? (
           isMobile ? (
             <div className="mobile-card-list">
-              {accountClusteredTokens.map((token: any) => {
+              {visibleTokens.map((token: any) => {
                 const loadingPrefix = `token-${token.id}`;
                 const isPending = isMaskedPendingToken(token);
                 const isExpanded = expandedTokenIds.includes(token.id);
                 const groupLabel = resolveTokenGroupLabel(token);
                 const groupValue = resolveTokenGroupValue(token);
-                const groupRate = formatGroupRateMultiplier(token.tokenGroupRateMultiplier);
+                const groupRate = formatGroupRateMultiplier(token.groupRatio ?? token.tokenGroupRateMultiplier);
                 return (
                   <MobileCard
                     key={token.id}
@@ -1281,7 +1336,32 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                       label="分组"
                       value={groupValue && groupValue !== groupLabel ? `${groupLabel} (ID ${groupValue})` : groupLabel}
                     />
-                    <MobileField label="倍率" value={groupRate} />
+                    <MobileField
+                      label="允许清单"
+                      value={token.allowlistInvalid
+                        ? <span className="badge badge-warning" style={{ fontSize: 11 }}>允许清单无效</span>
+                        : '-'}
+                    />
+                    <MobileField
+                      label="倍率"
+                      value={token.stale ? `${groupRate}（快照待刷新）` : groupRate}
+                    />
+                    <MobileField
+                      label="模型数"
+                      value={(
+                        <button
+                          type="button"
+                          className="btn btn-link btn-link-info"
+                          data-testid={`token-models-mobile-${token.id}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            openModelDetail(token);
+                          }}
+                        >
+                          {Number(token.modelCount) || 0} 个
+                        </button>
+                      )}
+                    />
                     <MobileField
                       label="状态"
                       value={(
@@ -1379,6 +1459,7 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                 <th>账号</th>
                 <th>分组</th>
                 <th>倍率</th>
+                <th>模型数</th>
                 <th>状态</th>
                 <th>默认</th>
                 <th>更新时间</th>
@@ -1386,12 +1467,12 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
               </tr>
             </thead>
             <tbody>
-              {accountClusteredTokens.map((token: any, i: number) => {
+              {visibleTokens.map((token: any, i: number) => {
                 const loadingPrefix = `token-${token.id}`;
                 const isPending = isMaskedPendingToken(token);
                 const groupLabel = resolveTokenGroupLabel(token);
                 const groupValue = resolveTokenGroupValue(token);
-                const groupRate = formatGroupRateMultiplier(token.tokenGroupRateMultiplier);
+                const groupRate = formatGroupRateMultiplier(token.groupRatio ?? token.tokenGroupRateMultiplier);
                 return (
                   <tr
                     key={token.id}
@@ -1441,8 +1522,33 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
                           ID {groupValue}
                         </div>
                       ) : null}
+                      {token.allowlistInvalid ? (
+                        <div style={{ marginTop: 4 }}>
+                          <span
+                            className="badge badge-warning"
+                            style={{ fontSize: 11 }}
+                            title="模型允许清单不是合法的 JSON 字符串数组，该令牌按全部模型拒绝处理"
+                          >
+                            允许清单无效
+                          </span>
+                        </div>
+                      ) : null}
                     </td>
-                    <td>{groupRate}</td>
+                    <td title={token.stale ? '分组快照待刷新' : undefined}>{groupRate}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-link btn-link-info token-table-action-btn"
+                        data-testid={`token-models-${token.id}`}
+                        title={(token.modelsPreview?.length ? `前 ${token.modelsPreview.length} 个：${token.modelsPreview.join('、')}` : '查看该令牌可用模型')}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          openModelDetail(token);
+                        }}
+                      >
+                        {Number(token.modelCount) || 0} 个
+                      </button>
+                    </td>
                     <td>
                       {isPending ? (
                         <span className="badge badge-warning" style={{ fontSize: 11 }}>待补全</span>
@@ -1521,14 +1627,96 @@ export function TokensPanel({ embedded = false, onEmbeddedActionsChange }: Token
           </div>
         )}
       </div>
+
+      <CenteredModal
+        open={Boolean(modelDetailTarget)}
+        onClose={() => setModelDetailTarget(null)}
+        title={`模型详情${modelDetailTarget?.name ? ` · ${modelDetailTarget.name}` : ''}`}
+        maxWidth={640}
+        bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+      >
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className="badge badge-muted" style={{ fontSize: 11 }}>
+            分组 {modelDetail?.tokenGroup || '-'}
+          </span>
+          <span className="badge badge-muted" style={{ fontSize: 11 }}>
+            倍率 {formatGroupRateMultiplier(modelDetail?.groupRatio)}
+          </span>
+          {modelDetail?.stale ? (
+            <span className="badge badge-warning" style={{ fontSize: 11 }}>快照待刷新</span>
+          ) : null}
+          {modelDetail?.allowlistInvalid ? (
+            <span className="badge badge-warning" style={{ fontSize: 11 }}>允许清单无效</span>
+          ) : null}
+          <span style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--color-text-muted)' }}>
+            共 {modelDetail?.total ?? 0} 个模型
+          </span>
+        </div>
+        <input
+          className="input"
+          type="search"
+          placeholder="搜索模型名称"
+          value={modelDetailQuery}
+          data-testid="token-model-search"
+          onChange={(event) => {
+            setModelDetailQuery(event.target.value);
+            setModelDetailPage(1);
+          }}
+        />
+        <div style={{ minHeight: 120, maxHeight: 360, overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
+          {modelDetailLoading ? (
+            <div style={{ padding: 24, textAlign: 'center' }}><span className="spinner spinner-sm" /></div>
+          ) : (modelDetail?.items?.length ? (
+            <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+              {modelDetail.items.map((modelName: string) => (
+                <li
+                  key={modelName}
+                  style={{ padding: '8px 12px', borderBottom: '1px solid var(--color-border)', fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                >
+                  {modelName}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div style={{ padding: 24, textAlign: 'center', fontSize: 12, color: 'var(--color-text-muted)' }}>
+              {modelDetailQuery.trim() ? '没有匹配的模型' : '该令牌当前没有可用模型'}
+            </div>
+          ))}
+        </div>
+        {modelDetail && modelDetail.total > 0 ? (
+          <PaginationBar
+            page={modelDetail.page}
+            pageSize={modelDetail.pageSize}
+            total={modelDetail.total}
+            onPageChange={(nextPage) => setModelDetailPage(nextPage)}
+            onPageSizeChange={(nextPageSize) => {
+              setModelDetailPageSize(nextPageSize);
+              setModelDetailPage(1);
+            }}
+            disabled={modelDetailLoading}
+          />
+        ) : null}
+      </CenteredModal>
+      {tokenTotal > 0 ? (
+        <PaginationBar
+          page={pagination.page}
+          pageSize={pagination.pageSize}
+          total={tokenTotal}
+          onPageChange={pagination.setPage}
+          onPageSizeChange={pagination.setPageSize}
+          disabled={loading}
+        />
+      ) : null}
     </div>
   );
 }
 
 export default function Tokens() {
   const location = useLocation();
+  // 分段合并后页签状态走 ?tab=tokens，旧 ?segment= 不再映射。
   const params = new URLSearchParams(location.search);
-  params.set('segment', 'tokens');
+  params.delete('segment');
+  params.set('tab', 'tokens');
   const nextSearch = params.toString();
   return <Navigate to={`/accounts${nextSearch ? `?${nextSearch}` : ''}`} replace />;
 }

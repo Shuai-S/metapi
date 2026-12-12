@@ -31,6 +31,7 @@ export function resolveVersionedModelsUrl(baseUrl: string): string {
 }
 
 export abstract class StandardApiProviderAdapterBase extends BasePlatformAdapter {
+  override readonly supportsBalance = false;
   protected loginUnsupportedMessage = 'login endpoint not supported';
   protected checkinUnsupportedMessage = 'checkin endpoint not supported';
 

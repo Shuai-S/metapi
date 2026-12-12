@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { asFiniteNumber } from '../shared/numbers.js';
 import { isRecord } from '../shared/values.js';
 import { isExplicitGroupRoute } from './routeGroupSources.js';
@@ -26,6 +26,7 @@ import {
 } from './routeRoutingStrategy.js';
 import { type DownstreamRoutingPolicy, EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { isUsableAccountToken } from './accountTokenService.js';
+import { getBalanceRefreshHeartbeatAt, resolveBalanceInsufficientReason } from './balanceGate.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { parseCodexQuotaResetHint } from './oauth/quota.js';
 import {
@@ -3237,6 +3238,13 @@ export class TokenRouter {
       reasonParts.push(`账号状态=${memberCandidate.account.status}`);
     }
 
+    // 余额门槛按成员账号判：池成员否则会绕过余额门槛（reasonParts 与「冷却中」并列、互不覆盖）。
+    const balanceReason = resolveBalanceInsufficientReason(memberCandidate.account, {
+      heartbeatAt: getBalanceRefreshHeartbeatAt(),
+      platform: memberCandidate.site.platform,
+    });
+    if (balanceReason) reasonParts.push(balanceReason);
+
     if (isSiteDisabled(memberCandidate.site.status)) {
       reasonParts.push(`站点状态=${memberCandidate.site.status || 'disabled'}`);
     }
@@ -3454,6 +3462,17 @@ export class TokenRouter {
     }
 
     if (!candidate.channel.enabled) reasonParts.push('通道禁用');
+
+    // 余额门槛（按 account）：必须放在 route-unit 早退分支之前，否则池候选会整池绕过判定。
+    // route-unit 候选的 outer account 只是站点代表账号，真实出流账号在成员里，故池候选的余额由
+    // getRouteUnitMemberEligibilityReasons 逐成员判定；这里按代表账号判会把整个池误杀。
+    if (!isOauthRouteUnitCandidate(candidate)) {
+      const balanceReason = resolveBalanceInsufficientReason(candidate.account, {
+        heartbeatAt: getBalanceRefreshHeartbeatAt(),
+        platform: candidate.site.platform,
+      });
+      if (balanceReason) reasonParts.push(balanceReason);
+    }
 
     if (isOauthRouteUnitCandidate(candidate)) {
       if (excludeChannelIds.includes(candidate.channel.id)) {

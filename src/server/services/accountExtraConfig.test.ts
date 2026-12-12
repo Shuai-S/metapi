@@ -4,7 +4,7 @@ import {
   buildStoredAccountTokenGroups,
   buildStoredSub2ApiGroups,
   buildStoredSub2ApiSubscriptionSummary,
-  getCredentialModeFromExtraConfig,
+  resolveAccountCredentialMode,
   hasOauthProvider,
   getAccountTokenGroupsFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
@@ -68,7 +68,7 @@ describe('accountExtraConfig', () => {
     const merged = mergeAccountExtraConfig(
       {
         foo: 'bar',
-        credentialMode: 'session',
+        note: 'legacy-note',
         autoRelogin: { username: 'demo', passwordCipher: 'cipher' },
       },
       { platformUserId: 9001 },
@@ -76,7 +76,7 @@ describe('accountExtraConfig', () => {
 
     expect(JSON.parse(merged)).toEqual(expect.objectContaining({
       foo: 'bar',
-      credentialMode: 'session',
+      note: 'legacy-note',
       platformUserId: 9001,
       autoRelogin: expect.objectContaining({
         username: 'demo',
@@ -85,11 +85,13 @@ describe('accountExtraConfig', () => {
     }));
   });
 
-  it('parses credential mode from extra config', () => {
-    expect(getCredentialModeFromExtraConfig(JSON.stringify({ credentialMode: 'apikey' }))).toBe('apikey');
-    expect(getCredentialModeFromExtraConfig(JSON.stringify({ credentialMode: 'session' }))).toBe('session');
-    expect(getCredentialModeFromExtraConfig(JSON.stringify({ credentialMode: 'AUTO' }))).toBe('auto');
-    expect(getCredentialModeFromExtraConfig(JSON.stringify({ credentialMode: 'unknown' }))).toBeUndefined();
+  it('resolves credential mode from the column, falling back to legacy JSON', () => {
+    expect(resolveAccountCredentialMode({ credentialMode: 'apikey' })).toBe('apikey');
+    expect(resolveAccountCredentialMode({ credentialMode: 'apikey', extraConfig: JSON.stringify({ credentialMode: 'session' }) })).toBe('apikey');
+    expect(resolveAccountCredentialMode({ credentialMode: 'AUTO' })).toBe('auto');
+    expect(resolveAccountCredentialMode({ extraConfig: JSON.stringify({ credentialMode: 'session' }) })).toBe('session');
+    expect(resolveAccountCredentialMode({ extraConfig: JSON.stringify({ credentialMode: 'unknown' }) })).toBe('auto');
+    expect(resolveAccountCredentialMode({})).toBe('auto');
   });
 
   it('normalizes credential mode input', () => {

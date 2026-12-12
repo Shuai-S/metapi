@@ -136,14 +136,14 @@ describe('Sites create redirect', () => {
     const rendered = await createSiteAndClickModalChoice({ id: 21, name: 'Demo Site', platform: 'new-api' }, 'session');
 
     expect(rendered).toContain('/accounts?create=1&siteId=21');
-    expect(rendered).not.toContain('segment=apikey');
+    expect(rendered).not.toContain('credentialMode=apikey');
   });
 
   it('shows modal after creating a site and navigates to API key when user chooses it', async () => {
     const rendered = await createSiteAndClickModalChoice({ id: 22, name: 'Demo Site', platform: 'openai' }, 'apikey');
 
     expect(rendered).toContain('/accounts?');
-    expect(rendered).toContain('segment=apikey');
+    expect(rendered).toContain('credentialMode=apikey');
     expect(rendered).toContain('create=1');
     expect(rendered).toContain('siteId=22');
   });
@@ -157,7 +157,7 @@ describe('Sites create redirect', () => {
     }, 'apikey');
 
     expect(rendered).toContain('/accounts?');
-    expect(rendered).toContain('segment=apikey');
+    expect(rendered).toContain('credentialMode=apikey');
     expect(rendered).toContain('siteId=25');
     expect(rendered).toContain('initPreset=codingplan-openai');
   });
@@ -211,7 +211,7 @@ describe('Sites create redirect', () => {
       });
       await flushMicrotasks();
 
-      expect(JSON.stringify(root.toJSON())).toContain('/accounts?create=1&siteId=51&segment=apikey');
+      expect(JSON.stringify(root.toJSON())).toContain('/accounts?create=1&siteId=51&credentialMode=apikey');
     } finally {
       root?.unmount();
     }

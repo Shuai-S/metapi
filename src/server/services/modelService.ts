@@ -28,7 +28,7 @@ import {
 import { invalidateTokenRouterCache, normalizeModelAlias } from './tokenRouter.js';
 import { getBlockedBrandRules, isModelBlockedByBrand } from './brandMatcher.js';
 import { config } from '../config.js';
-import { setAccountRuntimeHealth } from './accountHealthService.js';
+import { setAccountModelProbe, setAccountRuntimeHealth } from './accountHealthService.js';
 import { clearAllRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
 import {
   syncPatternRouteChannelsAfterAffectedRouteChanges,
@@ -558,9 +558,9 @@ export async function probeSiteModels(
     const reason = unsupportedModels.length === 1
       ? `手动探测失败：模型 ${unsupportedModels[0]} 不可用`
       : `手动探测失败：${unsupportedModels.length} 个模型不可用（${unsupportedModels.slice(0, 3).join('、')}${unsupportedModels.length > 3 ? '…' : ''}）`;
-    await setAccountRuntimeHealth(account.id, {
+    await setAccountModelProbe(account.id, {
       expectedIdentityRevision: account.identityRevision,
-      state: 'unhealthy', reason, source: 'manual-probe', checkedAt,
+      state: 'failed', reason, source: 'manual-probe', checkedAt,
     });
     rebuildTokenRoutesFromAvailability().catch((err) => {
       console.warn('[probe-site-now] route rebuild failed', err);
@@ -627,9 +627,9 @@ async function runPostRefreshProbeIfEnabled(params: {
     const reason = unsupportedModels.length === 1
       ? `刷新后探测失败：模型 ${unsupportedModels[0]} 不可用`
       : `刷新后探测失败：${unsupportedModels.length} 个模型不可用（${unsupportedModels.slice(0, 3).join('、')}${unsupportedModels.length > 3 ? '…' : ''}）`;
-    await setAccountRuntimeHealth(params.account.id, {
+    await setAccountModelProbe(params.account.id, {
       expectedIdentityRevision: params.account.identityRevision,
-      state: 'unhealthy',
+      state: 'failed',
       reason,
       source: 'post-refresh-probe',
       checkedAt,
@@ -828,6 +828,13 @@ async function refreshAccountModelAvailability(
         source: 'model-discovery',
         checkedAt,
       });
+      await setAccountModelProbe(accountId, {
+        expectedIdentityRevision: account.identityRevision,
+        state: 'success',
+        reason: 'Codex 云端模型探测成功',
+        source: 'model-discovery',
+        checkedAt,
+      });
       const codexPostProbeResult = await runPostRefreshProbeIfEnabled({
         account: discoveryAccount,
         site,
@@ -854,9 +861,9 @@ async function refreshAccountModelAvailability(
         lastModelSyncError: errorMessage,
         lastDiscoveredModels: [],
       });
-      await setAccountRuntimeHealth(account.id, {
+      await setAccountModelProbe(account.id, {
         expectedIdentityRevision: account.identityRevision,
-        state: 'unhealthy',
+        state: 'failed',
         reason: errorMessage,
         source: 'model-discovery',
         checkedAt,
@@ -905,6 +912,13 @@ async function refreshAccountModelAvailability(
         source: 'model-discovery',
         checkedAt,
       });
+      await setAccountModelProbe(accountId, {
+        expectedIdentityRevision: account.identityRevision,
+        state: 'success',
+        reason: 'Claude OAuth 模型探测成功',
+        source: 'model-discovery',
+        checkedAt,
+      });
       const claudePostProbeResult = await runPostRefreshProbeIfEnabled({
         account: discoveryAccount,
         site,
@@ -931,9 +945,9 @@ async function refreshAccountModelAvailability(
         lastModelSyncError: errorMessage,
         lastDiscoveredModels: [],
       });
-      await setAccountRuntimeHealth(account.id, {
+      await setAccountModelProbe(account.id, {
         expectedIdentityRevision: account.identityRevision,
-        state: 'unhealthy',
+        state: 'failed',
         reason: errorMessage,
         source: 'model-discovery',
         checkedAt,
@@ -996,6 +1010,13 @@ async function refreshAccountModelAvailability(
         source: 'model-discovery',
         checkedAt,
       });
+      await setAccountModelProbe(accountId, {
+        expectedIdentityRevision: account.identityRevision,
+        state: 'success',
+        reason: 'Gemini CLI OAuth 健康探测成功',
+        source: 'model-discovery',
+        checkedAt,
+      });
       const geminiPostProbeResult = await runPostRefreshProbeIfEnabled({
         account: discoveryAccount,
         site,
@@ -1021,9 +1042,9 @@ async function refreshAccountModelAvailability(
         lastModelSyncError: errorMessage,
         lastDiscoveredModels: [],
       });
-      await setAccountRuntimeHealth(account.id, {
+      await setAccountModelProbe(account.id, {
         expectedIdentityRevision: account.identityRevision,
-        state: 'unhealthy',
+        state: 'failed',
         reason: errorMessage,
         source: 'model-discovery',
         checkedAt,
@@ -1073,6 +1094,13 @@ async function refreshAccountModelAvailability(
         source: 'model-discovery',
         checkedAt,
       });
+      await setAccountModelProbe(accountId, {
+        expectedIdentityRevision: account.identityRevision,
+        state: 'success',
+        reason: 'Antigravity OAuth 健康探测成功',
+        source: 'model-discovery',
+        checkedAt,
+      });
       const antigravityPostProbeResult = await runPostRefreshProbeIfEnabled({
         account: discoveryAccount,
         site,
@@ -1099,9 +1127,9 @@ async function refreshAccountModelAvailability(
         lastModelSyncError: errorMessage,
         lastDiscoveredModels: [],
       });
-      await setAccountRuntimeHealth(account.id, {
+      await setAccountModelProbe(account.id, {
         expectedIdentityRevision: account.identityRevision,
-        state: 'unhealthy',
+        state: 'failed',
         reason: errorMessage,
         source: 'model-discovery',
         checkedAt,
@@ -1167,9 +1195,9 @@ async function refreshAccountModelAvailability(
     const rawMessage = getErrorMessage(err, '模型获取失败');
     const errorCode = classifyModelDiscoveryError(rawMessage);
     const errorMessage = rawMessage;
-    await setAccountRuntimeHealth(account.id, {
+    await setAccountModelProbe(account.id, {
       expectedIdentityRevision: account.identityRevision,
-      state: 'unhealthy',
+      state: 'failed',
       reason: errorMessage,
       source: 'model-discovery',
       checkedAt: new Date().toISOString(),
@@ -1317,9 +1345,9 @@ async function refreshAccountModelAvailability(
     const firstMessage = selectModelFailureMessage(failureMessages);
     const errorCode = firstMessage ? classifyModelDiscoveryError(firstMessage) : 'empty_models';
     const errorMessage = buildModelFailureMessage(errorCode, firstMessage, site.platform);
-    await setAccountRuntimeHealth(account.id, {
+    await setAccountModelProbe(account.id, {
       expectedIdentityRevision: account.identityRevision,
-      state: 'unhealthy',
+      state: 'failed',
       reason: errorMessage,
       source: 'model-discovery',
       checkedAt: new Date().toISOString(),
@@ -1346,6 +1374,13 @@ async function refreshAccountModelAvailability(
   await setAccountRuntimeHealth(account.id, {
     expectedIdentityRevision: account.identityRevision,
     state: 'healthy',
+    reason: '模型探测成功',
+    source: 'model-discovery',
+    checkedAt,
+  });
+  await setAccountModelProbe(account.id, {
+    expectedIdentityRevision: account.identityRevision,
+    state: 'success',
     reason: '模型探测成功',
     source: 'model-discovery',
     checkedAt,

@@ -643,7 +643,7 @@ describe('balanceService auto relogin', () => {
     expect(setAccountRuntimeHealthMock).not.toHaveBeenCalled();
   });
 
-  it('keeps degraded health when checkin is unsupported but balance refresh succeeds', async () => {
+  it('writes healthy when balance refresh succeeds even if checkin was previously degraded', async () => {
     selectAllMock.mockReturnValue([
       {
         accounts: {
@@ -683,8 +683,9 @@ describe('balanceService auto relogin', () => {
     expect(setAccountRuntimeHealthMock).toHaveBeenCalledWith(
       3,
       expect.objectContaining({
-        state: 'degraded',
-        reason: 'checkin endpoint not found',
+        state: 'healthy',
+        reason: '余额刷新成功',
+        source: 'balance',
       }),
     );
   });

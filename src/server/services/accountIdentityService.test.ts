@@ -47,8 +47,8 @@ describe('resource identity operations', () => {
     expect(result).toMatchObject({ committed: true, resourceId: source.id, revision: 2, quarantinedTokens: 1, disabledChannels: 1, coverage: 'pending' });
     expect(mocks.verify).toHaveBeenCalledWith(targetSite.url, 'new-session-secret', undefined);
     const saved = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, source.id)).get();
-    expect(saved).toMatchObject({ siteId: targetSite.id, accessToken: 'new-session-secret', identityRevision: 2 });
-    expect(JSON.parse(saved.extraConfig)).toEqual({ displayName: 'Stable name', note: 'Keep note', credentialMode: 'session', platformUserId: 7 });
+    expect(saved).toMatchObject({ siteId: targetSite.id, accessToken: 'new-session-secret', identityRevision: 2, credentialMode: 'session' });
+    expect(JSON.parse(saved.extraConfig)).toEqual({ displayName: 'Stable name', note: 'Keep note', platformUserId: 7 });
     const isolated = await database.db.select().from(database.schema.accountTokens).where(eq(database.schema.accountTokens.id, token.id)).get();
     expect(isolated).toMatchObject({ identityStatus: 'quarantined', enabled: false, isDefault: false, modelAllowlist: '["gpt-old"]' });
     expect(isAccountTokenCurrentIdentity(isolated, saved)).toBe(false);

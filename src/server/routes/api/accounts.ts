@@ -14,7 +14,7 @@ import {
   rebuildRoutesBestEffort,
 } from "../../services/accountMutationWorkflow.js";
 import {
-  getCredentialModeFromExtraConfig,
+  resolveAccountCredentialMode,
   getAutoReloginConfig,
   getSub2ApiAuthFromExtraConfig,
   guessPlatformUserIdFromUsername,
@@ -41,6 +41,7 @@ import {
 } from "../../services/siteProxy.js";
 import { createRateLimitGuard } from "../../middleware/requestRateLimit.js";
 import {
+  getAccountsPage,
   getAccountsSnapshot,
   buildCapabilitiesForAccount,
   buildCapabilitiesFromCredentialMode,
@@ -252,7 +253,7 @@ async function refreshRuntimeHealthForRow(
   const accountId = row.accounts.id;
   const username = row.accounts.username;
   const siteName = row.sites.name;
-  const capabilities = buildCapabilitiesForAccount(row.accounts);
+  const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites.platform);
 
   if (
     (row.accounts.status || "active") === "disabled" ||
@@ -394,6 +395,30 @@ export async function accountsRoutes(app: FastifyInstance) {
       };
     },
   );
+
+  // Paginated connection list. Filters/sorting/slicing run on the 15s accounts
+  // snapshot, so derived columns (connectivity, balanceStatus) are sortable and
+  // filterable here without widening the SQL contract.
+  app.get<{
+    Querystring: {
+      page?: string;
+      pageSize?: string;
+      q?: string;
+      sort?: string;
+      order?: string;
+      siteId?: string;
+      credentialMode?: string;
+      hideDisabled?: string;
+      /** RuntimeHealthState value; 'all'/illegal are ignored. */
+      health?: string;
+      /** AccountBalanceStatus value; 'all'/illegal are ignored. */
+      balanceStatus?: string;
+    };
+  }>("/api/accounts/page", async (request, reply) => {
+    const payload = await getAccountsPage(request.query);
+    reply.header("Cache-Control", "no-store");
+    return payload;
+  });
 
   // Login to a site and auto-create account
   app.post<{ Body: unknown; Querystring: { view?: string } }>(
@@ -761,7 +786,7 @@ export async function accountsRoutes(app: FastifyInstance) {
           success: true,
           account: request.query.view === 'management' ? { id: saved.id, identityRevision: saved.identityRevision } : result.account,
           tokenType: "session", credentialMode: "session",
-          capabilities: buildCapabilitiesForAccount(result.account),
+          capabilities: buildCapabilitiesForAccount(result.account, site.platform),
           apiTokenFound: result.apiTokenFound, identityChanged: result.identityChanged,
           identityRevision: saved.identityRevision,
         };
@@ -892,7 +917,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         ...created.account,
         tokenType: created.tokenType,
         credentialMode: resolveStoredCredentialMode(created.account),
-        capabilities: buildCapabilitiesForAccount(created.account),
+        capabilities: buildCapabilitiesForAccount(created.account, site.platform),
         modelCount: created.modelCount,
         apiTokenFound: created.apiTokenFound,
         usernameDetected: created.usernameDetected,
@@ -943,6 +968,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         ...(body.status !== undefined ? { status: body.status } : {}),
         ...(body.checkinEnabled !== undefined ? { checkinEnabled: body.checkinEnabled } : {}),
         ...(body.unitCost !== undefined ? { unitCost: body.unitCost } : {}),
+        ...(body.credentialMode !== undefined ? { credentialMode: body.credentialMode } : {}),
         ...(body.extraConfig !== undefined ? { extraConfig: body.extraConfig !== null && typeof body.extraConfig !== 'string' ? JSON.stringify(body.extraConfig) : body.extraConfig } : {}),
       };
 
@@ -1034,7 +1060,6 @@ export async function accountsRoutes(app: FastifyInstance) {
             ? updates.extraConfig
             : account.extraConfig;
         const extraConfigPatch: Record<string, unknown> = {
-          credentialMode: "session",
           autoRelogin: {
             username: loginIdentifier,
             passwordCipher: encryptAccountPassword(requestedPassword),
@@ -1070,6 +1095,7 @@ export async function accountsRoutes(app: FastifyInstance) {
         }
 
         updates.accessToken = loginResult.accessToken;
+        updates.credentialMode = "session";
         if (!explicitUsername && hasSiteDisplayName) {
           updates.username = loginDisplayName;
         }
@@ -1197,8 +1223,13 @@ export async function accountsRoutes(app: FastifyInstance) {
         typeof updates.extraConfig === "string"
           ? updates.extraConfig
           : account.extraConfig;
-      const explicitNextMode =
-        getCredentialModeFromExtraConfig(nextExtraConfig);
+      const explicitNextMode = resolveAccountCredentialMode({
+        credentialMode:
+          typeof updates.credentialMode === "string"
+            ? updates.credentialMode
+            : account.credentialMode,
+        extraConfig: nextExtraConfig,
+      });
       const nextCredentialMode =
         explicitNextMode && explicitNextMode !== "auto"
           ? explicitNextMode

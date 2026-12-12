@@ -1007,7 +1007,7 @@ export default function Sites() {
       return;
     }
 
-    params.set('segment', 'apikey');
+    params.set('credentialMode', 'apikey');
     navigate(`/accounts?${params.toString()}`);
   };
 

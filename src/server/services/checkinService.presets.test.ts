@@ -112,7 +112,11 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   /** Return the public result and the recorded log/account effects for one run. */
-  async function runCheckin(checkinPreset = presetId, extraConfig?: string) {
+  async function runCheckin(
+    checkinPreset = presetId,
+    extraConfig?: string,
+    accountPatch: Record<string, unknown> = {},
+  ) {
     const { db, schema } = database;
     const site = await db.insert(schema.sites).values({
       name: 'fixture site', url: baseUrl, platform: 'sub2api', checkinPreset,
@@ -120,7 +124,8 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
     }).returning().get();
     const account = await db.insert(schema.accounts).values({
       siteId: site.id, accessToken: 'fixture-session', balance: 10, extraConfig,
-    }).returning().get();
+      ...accountPatch,
+    } as typeof schema.accounts.$inferInsert).returning().get();
     const result = await checkinAccount(account.id);
     const log = await db.select().from(schema.checkinLogs).where(eq(schema.checkinLogs.accountId, account.id)).get();
     const updated = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
@@ -285,7 +290,7 @@ describe('checkinAccount with a Sub2API check-in preset', { timeout: 15_000 }, (
   });
 
   it('does not send an API-key connection as a session credential', async () => {
-    const { result, updated } = await runCheckin(presetId, JSON.stringify({ credentialMode: 'apikey' }));
+    const { result, updated } = await runCheckin(presetId, undefined, { credentialMode: 'apikey' });
 
     expect(requests).toEqual([]);
     expect(result).toMatchObject({ success: true, status: 'skipped' });

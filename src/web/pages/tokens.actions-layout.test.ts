@@ -11,13 +11,21 @@ const stylesheet = readFileSync('src/web/index.css', 'utf8');
 vi.mock('../api.js', () => ({
   api: {
     getAccountsSnapshot: async () => ({ accounts: [], sites: [] }),
+    getOperationsSettings: async () => ({ notifyBalanceThresholdUsd: 1 }),
     getAccountTokens: async () => [{ id: 8, accountId: 1, name: '布局测试令牌', enabled: true }],
+    getAccountTokensPage: async () => ({
+      items: [{ id: 8, accountId: 1, name: '布局测试令牌', enabled: true }],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      hasMore: false,
+    }),
   },
 }));
 
 it('连接管理中的令牌工具栏靠右换行，表格行操作也可换行', async () => {
   installStylesheet(stylesheet);
-  const page = await renderPage(createElement(Accounts), '/accounts?segment=tokens');
+  const page = await renderPage(createElement(Accounts), '/accounts?tab=tokens');
   const header = page.querySelector('.page-header')!;
   const actions = buttonByText(header, '+ 新增令牌').parentElement!;
   expect(getComputedStyle(actions).justifyContent).toBe('flex-end');

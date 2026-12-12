@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
+import { resolveAccountCredentialMode } from './accountExtraConfig.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 
 const snapshotSchema = z
@@ -23,6 +23,7 @@ export function captureProxySourceSnapshot(input: {
   account: {
     id?: number;
     identityRevision?: number;
+    credentialMode?: string | null;
     extraConfig?: string | null;
     oauthProvider?: string | null;
     oauthAccountKey?: string | null;
@@ -40,7 +41,7 @@ export function captureProxySourceSnapshot(input: {
     siteName: input.site.name,
     credentialType: provider
       ? 'oauth'
-      : input.token || getCredentialModeFromExtraConfig(input.account.extraConfig) === 'apikey'
+      : input.token || resolveAccountCredentialMode(input.account) === 'apikey'
         ? 'apikey'
         : 'session',
     provider,

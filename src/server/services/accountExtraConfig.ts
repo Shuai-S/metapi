@@ -134,9 +134,20 @@ export function getPlatformUserIdFromExtraConfig(extraConfig?: ExtraConfigInput)
   return parsePositiveInteger(parsed.platformUserId);
 }
 
-export function getCredentialModeFromExtraConfig(extraConfig?: ExtraConfigInput): AccountCredentialMode | undefined {
-  const parsed: AccountExtraConfig = parseRecordOrEmpty(extraConfig);
-  return normalizeCredentialMode(parsed.credentialMode);
+export type AccountCredentialModeCarrier = {
+  credentialMode?: string | null;
+  extraConfig?: ExtraConfigInput;
+};
+
+/**
+ * 连接方式的唯一读点：优先读 accounts.credential_mode 列，列缺失时才回退旧 JSON 键。
+ * 回退只为「还没落列的旧备份包/内存对象」保留，收口后数据库行恒有列。
+ */
+export function resolveAccountCredentialMode(account: AccountCredentialModeCarrier): AccountCredentialMode {
+  const fromColumn = normalizeCredentialMode(account.credentialMode);
+  if (fromColumn) return fromColumn;
+  const parsed: AccountExtraConfig = parseRecordOrEmpty(account.extraConfig);
+  return normalizeCredentialMode(parsed.credentialMode) ?? 'auto';
 }
 
 export function getOauthProviderFromExtraConfig(extraConfig?: ExtraConfigInput): string | undefined {
@@ -159,12 +170,13 @@ export function hasOauthProvider(input?: OauthProviderInput): boolean {
 type DirectAccountRoutingInput = {
   accessToken?: string | null;
   apiToken?: string | null;
+  credentialMode?: string | null;
   extraConfig?: ExtraConfigInput;
   oauthProvider?: string | null;
 };
 
 export function supportsDirectAccountRoutingConnection(account: DirectAccountRoutingInput): boolean {
-  const credentialMode = getCredentialModeFromExtraConfig(account.extraConfig);
+  const credentialMode = resolveAccountCredentialMode(account);
   if (hasOauthProvider(account)) {
     return isNonEmptyString(account.accessToken) || isNonEmptyString(account.apiToken);
   }
@@ -179,7 +191,7 @@ export function supportsDirectAccountRoutingConnection(account: DirectAccountRou
 }
 
 export function requiresManagedAccountTokens(account: DirectAccountRoutingInput): boolean {
-  const credentialMode = getCredentialModeFromExtraConfig(account.extraConfig);
+  const credentialMode = resolveAccountCredentialMode(account);
   if (hasOauthProvider(account)) return false;
   if (credentialMode === 'apikey') return false;
   if (credentialMode === 'session') return true;
@@ -548,9 +560,14 @@ export function getAutoReloginConfig(extraConfig?: ExtraConfigInput): {
   return { username, passwordCipher };
 }
 
-export function isApiKeyConnection(account: { extraConfig: ExtraConfigInput; accessToken: string | null }): boolean {
-  const explicit = getCredentialModeFromExtraConfig(account.extraConfig);
-  if (explicit && explicit !== 'auto') return explicit === 'apikey';
+export function isApiKeyConnection(account: {
+  credentialMode?: string | null;
+  extraConfig: ExtraConfigInput;
+  accessToken: string | null;
+}): boolean {
+  const mode = resolveAccountCredentialMode(account);
+  if (mode === 'apikey') return true;
+  if (mode === 'session') return false;
   return !(account.accessToken || '').trim();
 }
 

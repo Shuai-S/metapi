@@ -69,7 +69,8 @@ describe('account creation proxy configuration', () => {
     expect(verification.json()).toMatchObject({ success: true, tokenType: credentialMode });
     const creation = await request('/api/accounts', payload);
     expect(creation.statusCode).toBe(200);
-    expect(JSON.parse(creation.json().extraConfig)).toMatchObject({ proxyUrl, credentialMode });
+    expect(JSON.parse(creation.json().extraConfig)).toMatchObject({ proxyUrl });
+    expect(creation.json().credentialMode).toBe(credentialMode);
     if (credentialMode === 'session') expect(JSON.parse(creation.json().extraConfig).platformUserId).toBe(5566);
 
     if (credentialMode === 'session') {

@@ -1,0 +1,208 @@
+import { migrateTestDb } from '../test-fixtures/tempDb.js';
+import { resetSnapshots } from '../test-fixtures/resetSnapshots.js';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+
+type DbModule = typeof import('../db/index.js');
+type AccountsOverviewModule = typeof import('./accountsOverviewService.js');
+
+/**
+ * 连接分页把「运行健康状态」拆成两列派生值后，投影 / 排序 / 筛选都必须有服务端契约：
+ * 路由只转发 querystring，判定全部落在 accountsOverviewService。
+ * 这里用真实 DB 快照驱动，避免只测比较函数而漏掉投影。
+ */
+describe('accounts page derived columns', () => {
+  let db: DbModule['db'];
+  let schema: DbModule['schema'];
+  let getAccountsPage: AccountsOverviewModule['getAccountsPage'];
+
+  // 心跳写在 30s 前，落在 BALANCE_HEARTBEAT_SLACK_MS（60s）容差内。
+  const HEARTBEAT_AT = new Date(Date.now() - 30_000).toISOString();
+
+  beforeAll(async () => {
+    ({ db, schema } = await migrateTestDb());
+    ({ getAccountsPage } = await import('./accountsOverviewService.js'));
+  });
+
+  beforeEach(async () => {
+    const { __resetBalanceGateForTests, recordBalanceRefreshHeartbeat } = await import('./balanceGate.js');
+    __resetBalanceGateForTests();
+    await db.delete(schema.settings).run();
+    await db.delete(schema.accounts).run();
+    await db.delete(schema.sites).run();
+    await resetSnapshots();
+    await recordBalanceRefreshHeartbeat(HEARTBEAT_AT);
+  });
+
+  type HealthSeed = { state: string; reason?: string };
+  type ProbeSeed = { state: string; reason?: string };
+  type ConnectionSeed = {
+    label: string;
+    balance?: number;
+    lastBalanceRefresh?: string | null;
+    health?: HealthSeed | null;
+    modelProbe?: ProbeSeed | null;
+    credentialMode?: 'session' | 'apikey';
+    accessToken?: string;
+    status?: 'active' | 'disabled' | 'expired';
+    isPinned?: boolean;
+  };
+
+  async function seedConnections(seeds: ConnectionSeed[]): Promise<void> {
+    const site = await db.insert(schema.sites)
+      .values({ name: 'Page Site', url: 'https://page.test', platform: 'new-api' })
+      .returning().get();
+    for (const seed of seeds) {
+      const extraConfig: Record<string, unknown> = {};
+      if (seed.health) {
+        extraConfig.runtimeHealth = {
+          state: seed.health.state,
+          reason: seed.health.reason ?? '',
+          source: 'health-check',
+          checkedAt: '2026-12-01T00:00:00.000Z',
+        };
+      }
+      if (seed.modelProbe) {
+        extraConfig.modelProbe = {
+          state: seed.modelProbe.state,
+          reason: seed.modelProbe.reason ?? '',
+          source: 'model-discovery',
+          checkedAt: '2026-12-01T00:00:00.000Z',
+        };
+      }
+      await db.insert(schema.accounts).values({
+        siteId: site.id,
+        username: seed.label,
+        accessToken: seed.accessToken ?? `session-${seed.label}`,
+        credentialMode: seed.credentialMode ?? 'session',
+        balance: seed.balance ?? 5,
+        lastBalanceRefresh: seed.lastBalanceRefresh === undefined ? HEARTBEAT_AT : seed.lastBalanceRefresh,
+        status: seed.status ?? 'active',
+        isPinned: seed.isPinned ?? false,
+        extraConfig: Object.keys(extraConfig).length > 0 ? JSON.stringify(extraConfig) : null,
+      }).run();
+    }
+  }
+
+  async function pageOf(options: Parameters<AccountsOverviewModule['getAccountsPage']>[0]) {
+    return getAccountsPage({ ...options, forceRefresh: true, pageSize: options?.pageSize ?? 50 });
+  }
+
+  it('projects balanceStatus for every state and modelProbe for the model button', async () => {
+    await seedConnections([
+      { label: 'ok', balance: 5, health: { state: 'healthy' } },
+      { label: 'low', balance: 0.5 },
+      { label: 'insufficient', balance: 0 },
+      { label: 'stale', balance: 5, lastBalanceRefresh: null },
+      { label: 'apikey', credentialMode: 'apikey', accessToken: '', balance: 0 },
+      { label: 'probe-fail', balance: 5, modelProbe: { state: 'failed', reason: '模型获取失败: 401' } },
+      { label: 'probe-ok', balance: 5, modelProbe: { state: 'success', reason: '拉取 12 个模型' } },
+    ]);
+
+    const payload = await pageOf({});
+    const byLabel = new Map(payload.items.map((item) => [item.username, item]));
+
+    expect(byLabel.get('ok')?.balanceStatus).toBe('ok');
+    expect(byLabel.get('low')?.balanceStatus).toBe('low');
+    expect(byLabel.get('insufficient')?.balanceStatus).toBe('insufficient');
+    expect(byLabel.get('stale')?.balanceStatus).toBe('unknown');
+    expect(byLabel.get('apikey')?.balanceStatus).toBe('unsupported');
+
+    expect(byLabel.get('ok')?.runtimeHealth?.state).toBe('healthy');
+    expect(byLabel.get('probe-fail')?.modelProbe).toMatchObject({ state: 'failed', reason: '模型获取失败: 401' });
+    expect(byLabel.get('probe-ok')?.modelProbe.state).toBe('success');
+    expect(byLabel.get('ok')?.modelProbe).toEqual({ state: 'unknown', reason: '', source: 'unknown', checkedAt: null });
+  });
+
+  it('sorts by connectivity from worst to best and keeps pinned rows first', async () => {
+    await seedConnections([
+      { label: 'healthy', health: { state: 'healthy' } },
+      { label: 'degraded', health: { state: 'degraded' } },
+      { label: 'disabled', status: 'disabled' },
+      { label: 'unknown', health: { state: 'unknown' } },
+      { label: 'unhealthy', health: { state: 'unhealthy' } },
+    ]);
+
+    const asc = await pageOf({ sort: 'connectivity', order: 'asc' });
+    expect(asc.items.map((item) => item.username)).toEqual([
+      'disabled', 'unhealthy', 'degraded', 'unknown', 'healthy',
+    ]);
+
+    const desc = await pageOf({ sort: 'connectivity', order: 'desc' });
+    expect(desc.items.map((item) => item.username)).toEqual([
+      'healthy', 'unknown', 'degraded', 'unhealthy', 'disabled',
+    ]);
+
+    await db.update(schema.accounts).set({ isPinned: true }).where(eq(schema.accounts.username, 'healthy')).run();
+    await resetSnapshots();
+    const pinned = await pageOf({ sort: 'connectivity', order: 'asc' });
+    expect(pinned.items.map((item) => item.username)).toEqual([
+      'healthy', 'disabled', 'unhealthy', 'degraded', 'unknown',
+    ]);
+  });
+
+  it('sorts by balanceStatus from worst to best', async () => {
+    await seedConnections([
+      { label: 'ok', balance: 5 },
+      { label: 'unsupported', credentialMode: 'apikey', accessToken: '', balance: 5 },
+      { label: 'unknown', balance: 5, lastBalanceRefresh: null },
+      { label: 'low', balance: 0.5 },
+      { label: 'insufficient', balance: 0 },
+    ]);
+
+    const asc = await pageOf({ sort: 'balanceStatus', order: 'asc' });
+    expect(asc.items.map((item) => item.username)).toEqual([
+      'insufficient', 'low', 'unknown', 'ok', 'unsupported',
+    ]);
+
+    const desc = await pageOf({ sort: 'balanceStatus', order: 'desc' });
+    expect(desc.items.map((item) => item.username)).toEqual([
+      'unsupported', 'ok', 'unknown', 'low', 'insufficient',
+    ]);
+  });
+
+  it('filters by health and balanceStatus, ignoring all and illegal values', async () => {
+    await seedConnections([
+      { label: 'healthy-ok', health: { state: 'healthy' }, balance: 5 },
+      { label: 'unhealthy-ok', health: { state: 'unhealthy' }, balance: 5 },
+      { label: 'healthy-insufficient', health: { state: 'healthy' }, balance: 0 },
+      { label: 'disabled-insufficient', status: 'disabled', balance: 0 },
+    ]);
+
+    const unhealthy = await pageOf({ health: 'unhealthy' });
+    expect(unhealthy.items.map((item) => item.username)).toEqual(['unhealthy-ok']);
+
+    const insufficient = await pageOf({ balanceStatus: 'insufficient' });
+    expect(insufficient.items.map((item) => item.username)).toEqual([
+      'healthy-insufficient', 'disabled-insufficient',
+    ]);
+
+    const combined = await pageOf({ health: 'healthy', balanceStatus: 'insufficient' });
+    expect(combined.items.map((item) => item.username)).toEqual(['healthy-insufficient']);
+
+    const hiddenDisabled = await pageOf({ balanceStatus: 'insufficient', hideDisabled: true });
+    expect(hiddenDisabled.items.map((item) => item.username)).toEqual(['healthy-insufficient']);
+
+    expect((await pageOf({ health: 'all', balanceStatus: 'all' })).total).toBe(4);
+    expect((await pageOf({ health: 'bogus', balanceStatus: 'nope' })).total).toBe(4);
+  });
+
+  it('reports the same total regardless of sort', async () => {
+    // pageSize 会按 ACCOUNT_PAGE_SIZE_OPTIONS 归一（最小 10），这里用 15 行验证切片。
+    await seedConnections(Array.from({ length: 15 }, (_, index) => ({
+      label: `row-${String(index).padStart(2, '0')}`,
+      health: { state: index % 2 === 0 ? 'healthy' : 'degraded' },
+      balance: index % 3 === 0 ? 0 : 5,
+    })));
+
+    const first = await pageOf({ sort: 'connectivity', order: 'asc', page: 1, pageSize: 10 });
+    const second = await pageOf({ sort: 'balanceStatus', order: 'desc', page: 2, pageSize: 10 });
+
+    expect(first.total).toBe(15);
+    expect(first.items).toHaveLength(10);
+    expect(first.hasMore).toBe(true);
+    expect(second.total).toBe(15);
+    expect(second.items).toHaveLength(5);
+    expect(second.hasMore).toBe(false);
+  });
+});

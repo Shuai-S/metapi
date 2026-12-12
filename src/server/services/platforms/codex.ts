@@ -3,6 +3,7 @@ import { BasePlatformAdapter, emptyBalance, type BalanceInfo, type CheckinResult
 
 export class CodexAdapter extends BasePlatformAdapter {
   readonly platformName = 'codex';
+  override readonly supportsBalance = false;
 
   async detect(url: string): Promise<boolean> {
     const normalized = stripTrailingSlashes(url.trim()).toLowerCase();

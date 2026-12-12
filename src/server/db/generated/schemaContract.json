@@ -239,6 +239,12 @@
           "notNull": true,
           "defaultValue": "1",
           "primaryKey": false
+        },
+        "credential_mode": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'auto'",
+          "primaryKey": false
         }
       }
     },
@@ -2798,6 +2804,14 @@
       "table": "account_tokens",
       "columns": [
         "enabled"
+      ],
+      "unique": false
+    },
+    {
+      "name": "accounts_credential_mode_idx",
+      "table": "accounts",
+      "columns": [
+        "credential_mode"
       ],
       "unique": false
     },

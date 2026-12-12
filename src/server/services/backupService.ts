@@ -6,7 +6,7 @@ import cron from 'node-cron';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
 import { advanceRestoredPostgresSequences } from '../db/schemaSql.js';
-import { mergeAccountExtraConfig } from './accountExtraConfig.js';
+import { mergeAccountExtraConfig, resolveAccountCredentialMode } from './accountExtraConfig.js';
 import type { ManagedSessionCredential } from './platforms/base.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { PLATFORM_ALIASES, detectPlatformByUrlHint } from '../../shared/platformIdentity.js';
@@ -896,7 +896,6 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
     const importedUsed = normalizeLegacyQuota(accountInfo.today_quota_consumption);
     const importedQuota = importedBalance + importedUsed;
     const extraConfigPatch: Record<string, unknown> = {
-      credentialMode,
       source: 'all-api-hub',
     };
     if (platformUserId > 0) {
@@ -922,6 +921,7 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
       remark: null,
       accessToken,
       apiToken,
+      credentialMode: credentialMode ?? 'auto',
       oauthProvider: null,
       oauthAccountKey: null,
       oauthProjectId: null,
@@ -992,8 +992,8 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
       checkinEnabled: false,
       lastCheckinAt: null,
       lastBalanceRefresh: null,
+      credentialMode: 'apikey',
       extraConfig: mergeAccountExtraConfig(undefined, {
-        credentialMode: 'apikey',
         source: 'all-api-hub-profile',
         importedProfileId: asString(profile.id) || undefined,
       }),
@@ -1119,6 +1119,7 @@ function buildAccountsSectionFromRefBackup(data: RawBackupData): AccountsBackupS
       remark: null,
       accessToken: accountAccessToken,
       apiToken,
+      credentialMode: apiToken ? 'apikey' : 'session',
       oauthProvider: null,
       oauthAccountKey: null,
       oauthProjectId: null,
@@ -1647,6 +1648,7 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         remark: row.remark ?? null,
         accessToken: row.accessToken,
         apiToken: row.apiToken,
+        credentialMode: row.credentialMode ?? resolveAccountCredentialMode({ extraConfig: row.extraConfig }),
         oauthProvider: oauthColumns.oauthProvider,
         oauthAccountKey: oauthColumns.oauthAccountKey,
         oauthProjectId: oauthColumns.oauthProjectId,

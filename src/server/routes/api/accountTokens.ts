@@ -17,6 +17,8 @@ import {
   isReadyAccountToken,
   isMaskedTokenValue,
   isUsableAccountToken,
+  listAccountTokenModelsPage,
+  listAccountTokensPage,
   listTokensWithRelations,
   normalizeTokenForDisplay,
   maskToken,
@@ -472,6 +474,19 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       throw error;
     }
   });
+  app.get<{ Querystring: Parameters<typeof listAccountTokensPage>[0] }>('/api/account-tokens/page', async (request) => {
+    return listAccountTokensPage(request.query);
+  });
+  app.get<{ Params: { id: string }; Querystring: { q?: string; page?: string; pageSize?: string } }>('/api/account-tokens/:id/models', async (request, reply) => {
+    const id = parsePositiveInteger(request.params.id);
+    const payload = id === undefined ? null : await listAccountTokenModelsPage(id, request.query);
+    if (!payload) {
+      return reply.code(404).send({ success: false, message: 'Token not found' });
+    }
+    reply.header('Cache-Control', 'no-store');
+    return payload;
+  });
+
   app.get<{ Querystring: { accountId?: string } }>('/api/account-tokens', async (request) => {
     const accountId = request.query.accountId ? Number.parseInt(request.query.accountId, 10) : undefined;
     return listTokensWithRelations(Number.isFinite(accountId as number) ? accountId : undefined);

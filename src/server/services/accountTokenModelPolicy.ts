@@ -9,21 +9,65 @@ export function serializeAccountTokenModelAllowlist(models: readonly string[] | 
   return normalized === null ? null : JSON.stringify(normalized);
 }
 
-/** Invalid persisted policy denies every model; only null means unrestricted. */
-export function readAccountTokenModelAllowlist(value: string | null | undefined): string[] | null {
-  if (value == null) return null;
+const DEFAULT_ACCOUNT_TOKEN_GROUP = 'default';
+
+export type AccountTokenModelAllowlistPolicy = {
+  /** null means unrestricted; an empty list denies every model. */
+  models: string[] | null;
+  /** true only when the persisted raw value cannot be parsed as a string array. */
+  invalid: boolean;
+};
+
+/** Parses a persisted allowlist once, reporting whether the stored JSON is unusable. */
+export function parseAccountTokenModelAllowlist(value: string | null | undefined): AccountTokenModelAllowlistPolicy {
+  if (value == null) return { models: null, invalid: false };
   try {
     const parsed: unknown = JSON.parse(value);
-    if (!Array.isArray(parsed) || !parsed.every((model): model is string => typeof model === 'string')) return [];
-    return [...new Set(parsed.map((model) => model.trim()).filter(Boolean))];
+    if (!Array.isArray(parsed) || !parsed.every((model): model is string => typeof model === 'string')) {
+      return { models: [], invalid: true };
+    }
+    return { models: [...new Set(parsed.map((model) => model.trim()).filter(Boolean))], invalid: false };
   } catch {
-    return [];
+    return { models: [], invalid: true };
   }
+}
+
+/** Invalid persisted policy denies every model; only null means unrestricted. */
+export function readAccountTokenModelAllowlist(value: string | null | undefined): string[] | null {
+  return parseAccountTokenModelAllowlist(value).models;
 }
 
 export function isAccountTokenModelAllowed(policy: string | null | undefined, resolvedUpstreamModel: string): boolean {
   const models = readAccountTokenModelAllowlist(policy);
   return models === null || models.includes(resolvedUpstreamModel.trim());
+}
+
+export type AccountTokenPricingModel = {
+  modelName: string;
+  enableGroups?: readonly string[];
+};
+
+/**
+ * Resolves the models a token can actually reach: pricing-catalog models whose
+ * enableGroups contain the token group, narrowed by the persisted allowlist.
+ * The allowlist comparison mirrors isAccountTokenModelAllowed exactly.
+ */
+export function resolveAccountTokenAvailableModels(input: {
+  allowlist: string | null | undefined;
+  groupValue?: string | null;
+  models: readonly AccountTokenPricingModel[] | null | undefined;
+}): string[] {
+  if (!input.models || input.models.length === 0) return [];
+  const groupValue = (input.groupValue ?? '').trim() || DEFAULT_ACCOUNT_TOKEN_GROUP;
+  const allowlist = readAccountTokenModelAllowlist(input.allowlist);
+  const available: string[] = [];
+  for (const model of input.models) {
+    const groups = model.enableGroups && model.enableGroups.length > 0 ? model.enableGroups : [DEFAULT_ACCOUNT_TOKEN_GROUP];
+    if (!groups.includes(groupValue)) continue;
+    if (allowlist !== null && !allowlist.includes(model.modelName.trim())) continue;
+    available.push(model.modelName);
+  }
+  return available;
 }
 
 export function isAccountTokenCurrentIdentity(

@@ -15,8 +15,11 @@ import { MobileCard, MobileField } from "../components/MobileCard.js";
 import { useIsMobile } from "../components/useIsMobile.js";
 import DeleteConfirmModal from "../components/DeleteConfirmModal.js";
 import SiteBadgeLink from "../components/SiteBadgeLink.js";
+import { PaginationBar } from "../components/PaginationBar.js";
+import { usePagination } from "../components/usePagination.js";
 import AccountModelsModal from "./accounts/AccountModelsModal.js";
 import AccountProxyField from "./accounts/AccountProxyField.js";
+import { isLowBalanceAmount, useLowBalanceThreshold } from "./accounts/balanceThreshold.js";
 import {
   buildAddAccountPrereqHint,
   buildVerifyFailureHint,
@@ -40,12 +43,26 @@ import {
   type SortMode,
 } from "./helpers/listSorting.js";
 import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from "./helpers/rowSelection.js";
+import {
+  buildAccountsPageRequest,
+  connectionListQueryKey,
+  connectionQueryToSortMode,
+  readConnectionListQuery,
+  readConnectionPagination,
+  readConnectionTab,
+  sortModeToConnectionQuery,
+  writeConnectionListQuery,
+  type ConnectionBalanceStatusFilter,
+  type ConnectionHealthFilter,
+  type ConnectionListQuery,
+  type ConnectionTab,
+} from "./helpers/connectionListQuery.js";
 import { SITE_DOCS_URL } from "../docsLink.js";
 import { getSiteInitializationPreset } from "../../shared/siteInitializationPresets.js";
 import { parseBatchApiKeys } from "../../shared/apiKeyBatch.js";
 import { formatMonthDayTimeLocal } from "./helpers/checkinLogTime.js";
 
-type ConnectionsSegment = "session" | "apikey" | "tokens" | "groups";
+type ConnectionsSegment = ConnectionTab;
 type EditableConnectionType = "session" | "apikey" | "password";
 type RebindMode = "session" | "password";
 
@@ -98,25 +115,18 @@ const ACCOUNT_SEGMENTS: Array<{
   tooltipAlign: "start" | "center" | "end";
 }> = [
   {
-    value: "session",
-    label: "账号管理",
-    tooltip: "用于签到、余额、状态维护",
+    value: "connections",
+    label: "连接",
+    tooltip: "全部连接，含仅 API Key 的连接",
     tooltipSide: "bottom",
     tooltipAlign: "start",
-  },
-  {
-    value: "apikey",
-    label: "API Token管理",
-    tooltip: "只有 Base URL + Key 时使用，只负责代理调用",
-    tooltipSide: "bottom",
-    tooltipAlign: "center",
   },
   {
     value: "tokens",
     label: "账号令牌管理",
     tooltip: "从账号同步或手动维护，供路由实际调用",
     tooltipSide: "bottom",
-    tooltipAlign: "end",
+    tooltipAlign: "center",
   },
   {
     value: "groups",
@@ -166,9 +176,7 @@ function createRebindForm(
 }
 
 function resolveConnectionsSegment(search: string): ConnectionsSegment {
-  const rawSegment = new URLSearchParams(search).get("segment");
-  if (rawSegment === "apikey" || rawSegment === "tokens" || rawSegment === "groups") return rawSegment;
-  return "session";
+  return readConnectionTab(search);
 }
 
 function normalizeGroupOption(raw: unknown): AccountGroupOption | null {
@@ -211,30 +219,9 @@ function normalizeGroupOption(raw: unknown): AccountGroupOption | null {
   };
 }
 
-function formatRuntimeHealthReason(account: any, reason: string): string {
-  const refreshedAt =
-    (typeof account?.lastBalanceRefresh === "string" &&
-      account.lastBalanceRefresh.trim()) ||
-    (account?.runtimeHealth?.source === "balance" &&
-      typeof account?.runtimeHealth?.checkedAt === "string" &&
-      account.runtimeHealth.checkedAt.trim()) ||
-    "";
-  if (!refreshedAt) return `${reason} · 余额未刷新`;
-
-  const refreshedTime = formatMonthDayTimeLocal(refreshedAt);
-  return account?.runtimeHealth?.source === "balance" && reason === "余额刷新成功"
-    ? `${reason} · ${refreshedTime}`
-    : `${reason} · 余额 ${refreshedTime}`;
-}
-
 function formatGroupRateMultiplier(value: number | null): string {
   if (value == null || !Number.isFinite(value)) return "-";
   return `${value.toFixed(2).replace(/\.?0+$/, "")}x`;
-}
-
-function isLowBalance(balance: unknown): boolean {
-  const numericBalance = Number(balance);
-  return !Number.isFinite(numericBalance) || numericBalance < 1;
 }
 
 function compareAccountGroupRows(left: AccountGroupRow, right: AccountGroupRow) {
@@ -249,6 +236,7 @@ function compareAccountGroupRows(left: AccountGroupRow, right: AccountGroupRow) 
 export default function Accounts() {
   const location = useLocation();
   const navigate = useNavigate();
+  const lowBalanceThreshold = useLowBalanceThreshold();
   const activeSegment = useMemo(
     () => resolveConnectionsSegment(location.search),
     [location.search],
@@ -256,14 +244,54 @@ export default function Accounts() {
   const [accounts, setAccounts] = useState<any[]>([]);
   const [sites, setSites] = useState<any[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [sortMode, setSortMode] = useState<SortMode>("custom");
-  const [accountSearch, setAccountSearch] = useState("");
+  /** 连接列表筛选/排序全部来自 URL：tab/q/sort/order/siteId/hideDisabled/page/pageSize。 */
+  const connectionsQuery = useMemo(
+    () => readConnectionListQuery(location.search),
+    [location.search],
+  );
+  const sortMode = useMemo(
+    () => connectionQueryToSortMode(connectionsQuery),
+    [connectionsQuery],
+  );
+  const accountSearch = connectionsQuery.q;
+  const initialPageRef = useRef(readConnectionPagination(location.search));
+  const [pageItems, setPageItems] = useState<any[]>([]);
+  const [pageTotal, setPageTotal] = useState(0);
+  const [pageLoading, setPageLoading] = useState(false);
+ const pageRequestSeqRef = useRef(0);
+  const skipInitialPageFetchRef = useRef(true);
+  // total 未到时先用 URL 里的页码占位，避免 usePagination 把深链 page 收敛成 1。
+  const paginationTotal =
+    pageTotal > 0
+      ? pageTotal
+      : initialPageRef.current.page * initialPageRef.current.pageSize;
+  const pagination = usePagination({
+    total: paginationTotal,
+    defaultPageSize: initialPageRef.current.pageSize,
+    resetKey: connectionListQueryKey(connectionsQuery),
+  });
   const [groupSearch, setGroupSearch] = useState("");
   const [accountGroupSnapshot, setAccountGroupSnapshot] =
     useState<AccountTokenGroupSnapshotView | null>(null);
   const [accountGroupsLoading, setAccountGroupsLoading] = useState(false);
   const [accountGroupsRefreshing, setAccountGroupsRefreshing] = useState(false);
-  const [enabledOnly, setEnabledOnly] = useStoredBoolean(ACCOUNTS_ENABLED_ONLY_STORAGE_KEY);
+  const [storedEnabledOnly, setStoredEnabledOnly] = useStoredBoolean(
+    ACCOUNTS_ENABLED_ONLY_STORAGE_KEY,
+  );
+  const hideDisabledParam = useMemo(
+    () => new URLSearchParams(location.search).get("hideDisabled"),
+    [location.search],
+  );
+  // URL 显式给出 hideDisabled 时以 URL 为准；否则沿用本地记住的偏好并在首屏回写 URL。
+  const enabledOnly =
+    hideDisabledParam === null ? storedEnabledOnly : connectionsQuery.hideDisabled;
+  const effectiveQuery = useMemo<ConnectionListQuery>(
+    () =>
+      connectionsQuery.hideDisabled === enabledOnly
+        ? connectionsQuery
+        : { ...connectionsQuery, hideDisabled: enabledOnly },
+    [connectionsQuery, enabledOnly],
+  );
   const [highlightAccountId, setHighlightAccountId] = useState<number | null>(
     null,
   );
@@ -357,13 +385,82 @@ export default function Accounts() {
   const groupLoadSeqRef = useRef(0);
   const rebindOperationRef = useRef(0);
   const tokenVerificationRequestRef = useRef(0);
+  const loadConnectionPageRef = useRef<() => void>(() => {});
   const toast = useToast();
   if (rebindTarget) lastRebindTargetRef.current = rebindTarget;
   const activeRebindTarget = rebindTarget || lastRebindTargetRef.current;
   const isRebindSub2Api =
     (activeRebindTarget?.site?.platform || "").toLowerCase() === "sub2api";
-  const isConnectionListSegment =
-    activeSegment === "session" || activeSegment === "apikey";
+  const isConnectionListSegment = activeSegment === "connections";
+
+  const updateConnectionQuery = (
+    patch: Partial<ConnectionListQuery>,
+    options: { replace?: boolean } = {},
+  ) => {
+    // 页码交给 usePagination：连接筛选指纹变化时它会重置到第 1 页并从 URL 移除 page。
+    // 这里保留 page 参数，避免和它的 URL 回写互相覆盖（否则会把本次筛选写回丢掉）。
+    const nextSearch = writeConnectionListQuery(location.search, patch, {
+      resetPage: false,
+    });
+    navigate(
+      { pathname: location.pathname, search: nextSearch ? `?${nextSearch}` : "" },
+      { replace: options.replace ?? true },
+    );
+  };
+  const handleAccountSearchChange = (next: string) => {
+    updateConnectionQuery({ q: next });
+  };
+  const handleSortModeChange = (nextValue: string) => {
+    updateConnectionQuery(sortModeToConnectionQuery(nextValue as SortMode));
+  };
+  const handleEnabledOnlyChange = (next: boolean) => {
+    setStoredEnabledOnly(next);
+    updateConnectionQuery({ hideDisabled: next });
+  };
+  const handleHealthFilterChange = (nextValue: string) => {
+    updateConnectionQuery({
+      health:
+        nextValue === "all" ? null : (nextValue as ConnectionHealthFilter),
+    });
+  };
+  const handleBalanceStatusFilterChange = (nextValue: string) => {
+    updateConnectionQuery({
+      balanceStatus:
+        nextValue === "all"
+          ? null
+          : (nextValue as ConnectionBalanceStatusFilter),
+    });
+  };
+  const clearAccountSearch = () => updateConnectionQuery({ q: "" });
+
+  /** 连接列表只请求当前页；筛选/排序全部由服务端处理。 */
+  const loadConnectionPage = async () => {
+    if (!isConnectionListSegment) return;
+    const requestId = ++pageRequestSeqRef.current;
+    setPageLoading(true);
+    try {
+      const result = await api.getAccountsPage(
+        buildAccountsPageRequest(effectiveQuery, {
+          page: pagination.page,
+          pageSize: pagination.pageSize,
+        }),
+      );
+      if (pageRequestSeqRef.current !== requestId) return;
+      setPageItems(result.items);
+      setPageTotal(result.total);
+      // 服务端会把越界页码收敛到末页（例如末页被删空），以服务端回写的 page 为准。
+      if (result.page !== pagination.page) pagination.setPage(result.page);
+    } catch (error: any) {
+      if (pageRequestSeqRef.current === requestId) {
+        toast.error(error?.message || "加载连接列表失败");
+      }
+    } finally {
+      if (pageRequestSeqRef.current === requestId) setPageLoading(false);
+    }
+  };
+  loadConnectionPageRef.current = () => {
+    void loadConnectionPage();
+  };
 
   const load = async (forceRefresh = false) => {
     try {
@@ -383,10 +480,35 @@ export default function Accounts() {
       toast.error(error?.message || "加载账号列表失败");
     } finally {
       setLoaded(true);
+      void loadConnectionPageRef.current();
     }
   };
   useEffect(() => {
     void load();
+  }, []);
+
+  // 页码/页宽/筛选/排序变化后重新请求当前页；末页被删空时由服务端回写 page 再触发一次。
+ useEffect(() => {
+   if (!isConnectionListSegment) return;
+    // 首屏由 load() 的 finally 触发一次，避免挂载时重复请求同一页。
+    if (skipInitialPageFetchRef.current) {
+      skipInitialPageFetchRef.current = false;
+      return;
+    }
+   void loadConnectionPageRef.current();
+ }, [
+    isConnectionListSegment,
+    effectiveQuery,
+    pagination.page,
+    pagination.pageSize,
+  ]);
+
+  // 本地记住的「隐藏已禁用」在首屏回写 URL，保证刷新/分享后回到同一筛选。
+  useEffect(() => {
+    if (hideDisabledParam !== null || !storedEnabledOnly) return;
+    updateConnectionQuery({ hideDisabled: true });
+    // 只在挂载时对齐一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -402,13 +524,13 @@ export default function Accounts() {
   );
   const parsedApiKeys = useMemo(
     () =>
-      activeSegment === "apikey"
+      tokenForm.credentialMode === "apikey"
         ? parseBatchApiKeys(tokenForm.accessToken)
         : [],
-    [activeSegment, tokenForm.accessToken],
+    [tokenForm.credentialMode, tokenForm.accessToken],
   );
   const isBatchApiKeyInput =
-    activeSegment === "apikey" && parsedApiKeys.length > 1;
+    tokenForm.credentialMode === "apikey" && parsedApiKeys.length > 1;
   const siteSelectOptions = useMemo(
     () => [
       { value: "0", label: "选择站点" },
@@ -423,15 +545,13 @@ export default function Accounts() {
   const isSub2ApiLoginSelected = sites.find((site: any) => site.id === loginForm.siteId)?.platform?.toLowerCase() === "sub2api";
   const isSub2ApiSelected =
     (selectedTokenSite?.platform || "").toLowerCase() === "sub2api";
-  const activeAddCredentialMode =
-    activeSegment === "apikey" ? "apikey" : "session";
   const createIntentPreset = useMemo(
     () => getSiteInitializationPreset(createIntentPresetId),
     [createIntentPresetId],
   );
 
   const resetAddForms = (
-    credentialMode: "session" | "apikey" = activeAddCredentialMode,
+    credentialMode: "session" | "apikey" = "session",
   ) => {
     setAddMode("token");
     setLoginForm(createLoginForm());
@@ -461,67 +581,15 @@ export default function Accounts() {
     () =>
       sortItemsForDisplay(
         accounts,
-        sortMode,
+        "custom",
         (account) => account.balance || 0,
       ),
-    [accounts, sortMode],
+    [accounts],
   );
   const visibleAccounts = useMemo(() => {
     if (!isConnectionListSegment) return [];
-    const normalizedQuery = accountSearch.trim().toLowerCase();
-    return sortedAccounts.filter(
-      (account) => resolveAccountCredentialMode(account) === activeSegment
-        && (!enabledOnly || (account.status !== "disabled" && account.site?.status !== "disabled")),
-    ).filter((account) => {
-      if (!normalizedQuery) return true;
-      const credentialMode = resolveAccountCredentialMode(account);
-      const connectionDisplay = resolveAccountConnectionDisplay(account);
-      const status = String(account?.status || "");
-      const site = account?.site || {};
-      const runtimeHealth = account?.runtimeHealth || {};
-      const fields = [
-        account?.id,
-        account?.siteId,
-        `#${account?.id}`,
-        resolveAccountDisplayName(account),
-        account?.username,
-        account?.remark,
-        credentialMode,
-        connectionDisplay.type,
-        connectionDisplay.label,
-        connectionDisplay.searchText,
-        status,
-        status === "expired" ? "已过期 过期" : "",
-        status === "disabled" ? "已禁用 禁用" : "",
-        status === "active" ? "active 启用 正常" : "",
-        site?.id,
-        site?.name,
-        site?.remark,
-        site?.platform,
-        site?.url,
-        site?.status,
-        runtimeHealth?.state,
-        runtimeHealth?.reason,
-        account?.checkinEnabled ? "签到开启" : "签到关闭",
-        account?.isPinned ? "置顶 pinned" : "",
-        account?.balance,
-        account?.balanceUsed,
-        account?.quota,
-        typeof account?.balance === "number" ? account.balance.toFixed(2) : "",
-        typeof account?.balanceUsed === "number" ? account.balanceUsed.toFixed(2) : "",
-        typeof account?.quota === "number" ? account.quota.toFixed(2) : "",
-      ];
-      return fields
-        .filter((field) => field !== undefined && field !== null && field !== "")
-        .some((field) => String(field).toLowerCase().includes(normalizedQuery));
-    });
-  }, [accountSearch, activeSegment, isConnectionListSegment, sortedAccounts, enabledOnly]);
-
-  useEffect(() => {
-    if (!enabledOnly) return;
-    setSelectedAccountIds((current) => current.filter((id) => accounts.some((account) => account.id === id
-      && account.status !== "disabled" && account.site?.status !== "disabled")));
-  }, [accounts, enabledOnly]);
+    return pageItems;
+  }, [isConnectionListSegment, pageItems]);
 
   const applyAccountGroupSnapshot = (
     view: AccountTokenGroupSnapshotView | null,
@@ -741,8 +809,9 @@ export default function Accounts() {
 
   const setSegment = (nextSegment: ConnectionsSegment) => {
     const params = new URLSearchParams(location.search);
-    if (nextSegment === "session") params.delete("segment");
-    else params.set("segment", nextSegment);
+    if (nextSegment === "connections") params.delete("tab");
+    else params.set("tab", nextSegment);
+    params.delete("page");
     const nextSearch = params.toString();
     navigate(
       {
@@ -772,7 +841,8 @@ export default function Accounts() {
     const requestedSiteId = parsePositiveInt(params.get("siteId"));
     if (!shouldOpenCreate || !requestedSiteId) return;
 
-    const credentialMode = activeSegment === "apikey" ? "apikey" : "session";
+    const credentialMode =
+      params.get("credentialMode") === "apikey" ? "apikey" : "session";
     const initializationPreset = getSiteInitializationPreset(
       params.get("initPreset"),
     );
@@ -796,6 +866,7 @@ export default function Accounts() {
     params.delete("siteId");
     params.delete("from");
     params.delete("initPreset");
+    params.delete("credentialMode");
     const nextSearch = params.toString();
     navigate(
       {
@@ -804,7 +875,7 @@ export default function Accounts() {
       },
       { replace: true },
     );
-  }, [activeSegment, isConnectionListSegment, loaded, location.pathname, location.search, navigate]);
+  }, [isConnectionListSegment, loaded, location.pathname, location.search, navigate]);
 
   useEffect(() => {
     return () => {
@@ -844,7 +915,8 @@ export default function Accounts() {
       );
       return;
     }
-    const credentialMode = activeSegment === "apikey" ? "apikey" : "session";
+    const credentialMode =
+      tokenForm.credentialMode === "apikey" ? "apikey" : "session";
     const requestId = ++tokenVerificationRequestRef.current;
     setVerifying(true);
     setVerifyResult(null);
@@ -894,7 +966,8 @@ export default function Accounts() {
       toast.error("请先验证 Token 成功后再添加账号");
       return;
     }
-    const credentialMode = activeSegment === "apikey" ? "apikey" : "session";
+    const credentialMode =
+      tokenForm.credentialMode === "apikey" ? "apikey" : "session";
     const initializationPreset = createIntentPreset;
     setSaving(true);
     try {
@@ -1195,7 +1268,7 @@ export default function Accounts() {
       return {
         ...runtimeHealthMap.unhealthy,
         label: "已过期",
-        reason: formatRuntimeHealthReason(account, reason),
+        reason,
       };
     }
     const capabilities = resolveAccountCapabilities(account);
@@ -1221,7 +1294,8 @@ export default function Accounts() {
       : undefined;
     return {
       state,
-      reason: formatRuntimeHealthReason(account, reason),
+      // 余额信息已经独立成第二枚徽标，这里只留连通性自己的原因。
+      reason,
       ...cfg,
       label: badgeLabel ?? cfg.label,
     };
@@ -1244,6 +1318,67 @@ export default function Accounts() {
       canRefreshBalance: hasSession,
       proxyOnly: !hasSession,
     };
+  };
+
+  /** 余额状态徽标：与后端 AccountBalanceStatus 一一对应，颜色沿用模块级 badge 类。 */
+  const balanceStatusMap: Record<
+    string,
+    { label: string; cls: string; title: string }
+  > = {
+    ok: { label: "正常", cls: "badge-success", title: "最近一次余额刷新正常" },
+    low: { label: "余额偏低", cls: "badge-warning", title: "余额低于提醒阈值" },
+    insufficient: {
+      label: "余额不足",
+      cls: "badge-error",
+      title: "最近一次刷新时余额已耗尽",
+    },
+    unknown: {
+      label: "余额未刷新",
+      cls: "badge-muted",
+      title: "最近一次余额刷新没有覆盖这个连接",
+    },
+    unsupported: {
+      label: "不支持",
+      cls: "badge-muted",
+      title: "这个连接或平台不支持余额查询",
+    },
+  };
+
+  const resolveBalanceBadge = (account: any) => {
+    const status =
+      typeof account?.balanceStatus === "string" ? account.balanceStatus : "";
+    const cfg = balanceStatusMap[status];
+    if (cfg) return { status, ...cfg };
+    // 服务端分页投影一定带 balanceStatus，只有尚未回填的乐观行才会走到回退。
+    const fallback =
+      resolveAccountCredentialMode(account) === "apikey" ? "unsupported" : "unknown";
+    return { status: fallback, ...balanceStatusMap[fallback] };
+  };
+
+  /** 模型探测失败只在「模型」按钮上打红点，不占列、也不改连通性。 */
+  const renderModelProbeDot = (account: any) => {
+    if (account?.modelProbe?.state !== "failed") return null;
+    const reason =
+      typeof account.modelProbe.reason === "string" &&
+      account.modelProbe.reason.trim()
+        ? account.modelProbe.reason
+        : "模型获取失败";
+    return (
+      <span
+        data-testid={`model-probe-dot-${account.id}`}
+        title={reason}
+        aria-label={reason}
+        style={{
+          position: "absolute",
+          right: 0,
+          bottom: 0,
+          width: 6,
+          height: 6,
+          borderRadius: "50%",
+          background: "var(--color-danger)",
+        }}
+      />
+    );
   };
 
   const handleRefreshRuntimeHealth = async () => {
@@ -1414,7 +1549,6 @@ export default function Accounts() {
 
     const nextExtraConfig: Record<string, any> = {
       ...existingExtraConfig,
-      credentialMode: connectionType === "apikey" ? "apikey" : "session",
     };
     const platformUserId = editForm.platformUserId.trim()
       ? Number.parseInt(editForm.platformUserId.trim(), 10)
@@ -1440,6 +1574,7 @@ export default function Accounts() {
           ? Number(editForm.unitCost.trim())
           : null,
         remark: editForm.remark.trim() || null,
+        credentialMode: connectionType === "apikey" ? "apikey" : "session",
         extraConfig: JSON.stringify(nextExtraConfig),
         isPinned: editForm.isPinned,
         proxyUrl: editForm.proxyUrl.trim() || null,
@@ -1498,15 +1633,44 @@ export default function Accounts() {
     skipDeleteConfirm = false,
   ) => {
     if (selectedAccountIds.length === 0) return;
+    // 仅代理（API Key）连接没有会话能力；余额不可用的连接也刷不出余额，两类都跳过并在提示里回报数量。
+    const selectedAccounts = selectedAccountIds
+      .map((id) => accounts.find((account) => account.id === id))
+      .filter((account): account is (typeof accounts)[number] => !!account);
+    const proxySkippedIds = selectedAccounts
+      .filter((account) => resolveAccountCredentialMode(account) === "apikey")
+      .map((account) => account.id);
+    const balanceSkippedIds =
+      action === "refreshBalance"
+        ? selectedAccounts
+            .filter(
+              (account) => resolveAccountCredentialMode(account) !== "apikey",
+            )
+            .filter(
+              (account) => !resolveAccountCapabilities(account).canRefreshBalance,
+            )
+            .map((account) => account.id)
+        : [];
+    const skippedIds = [...proxySkippedIds, ...balanceSkippedIds];
+    const actionableIds = selectedAccountIds.filter(
+      (id) => !skippedIds.includes(id),
+    );
+    if (proxySkippedIds.length > 0) {
+      toast.info(`已跳过 ${proxySkippedIds.length} 个仅代理账号`);
+    }
+    if (balanceSkippedIds.length > 0) {
+      toast.info(`已跳过 ${balanceSkippedIds.length} 个无余额不可刷新的账号`);
+    }
+    if (actionableIds.length === 0) return;
     if (action === "delete" && !skipDeleteConfirm) {
-      setDeleteConfirm({ mode: "batch", count: selectedAccountIds.length });
+      setDeleteConfirm({ mode: "batch", count: actionableIds.length });
       return;
     }
 
     setBatchActionLoading(true);
     try {
       const result = await api.batchUpdateAccounts({
-        ids: selectedAccountIds,
+        ids: actionableIds,
         action,
       });
       const successIds = Array.isArray(result?.successIds)
@@ -1802,11 +1966,13 @@ export default function Accounts() {
 
   const canAddVerifiedConnection = Boolean(
     verifyResult?.success &&
-    ((activeSegment === "apikey" && verifyResult.tokenType === "apikey") ||
-      (activeSegment === "session" && verifyResult.tokenType === "session")),
+    ((tokenForm.credentialMode === "apikey" &&
+      verifyResult.tokenType === "apikey") ||
+      (tokenForm.credentialMode !== "apikey" &&
+        verifyResult.tokenType === "session")),
   );
   const canSubmitApiKeyConnection =
-    activeSegment === "apikey"
+    tokenForm.credentialMode === "apikey"
       ? isBatchApiKeyInput ||
         canAddVerifiedConnection ||
         !!tokenForm.skipModelFetch
@@ -1818,7 +1984,7 @@ export default function Accounts() {
         <h2 className="page-title">{tr("连接管理")}</h2>
         {isConnectionListSegment && (
           <div className="page-actions accounts-page-actions">
-            {!isMobile && <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />}
+            {!isMobile && <EnabledOnlyToggle checked={enabledOnly} onChange={handleEnabledOnlyChange} />}
             {isMobile ? (
               <>
                 <button
@@ -1850,7 +2016,7 @@ export default function Accounts() {
                   <input
                     data-testid="accounts-search-input"
                     value={accountSearch}
-                    onChange={(event) => setAccountSearch(event.target.value)}
+                    onChange={(event) => handleAccountSearchChange(event.target.value)}
                     placeholder={ACCOUNT_SEARCH_PLACEHOLDER}
                     style={{
                       ...inputStyle,
@@ -1866,16 +2032,56 @@ export default function Accounts() {
                   <ModernSelect
                     size="sm"
                     value={sortMode}
-                    onChange={(nextValue) => setSortMode(nextValue as SortMode)}
+                    onChange={handleSortModeChange}
                     options={[
                       { value: "custom", label: "自定义排序" },
                       { value: "balance-desc", label: "余额高到低" },
                       { value: "balance-asc", label: "余额低到高" },
+                      { value: "connectivity-asc", label: "连通性" },
+                      { value: "balanceStatus-asc", label: "余额状态" },
                     ]}
                     placeholder="自定义排序"
                   />
                 </div>
-                {activeSegment === "session" && (
+                <div
+                  className="accounts-health-filter"
+                  style={{ minWidth: 128, position: "relative", zIndex: 20 }}
+                >
+                  <ModernSelect
+                    size="sm"
+                    value={connectionsQuery.health ?? "all"}
+                    onChange={handleHealthFilterChange}
+                    options={[
+                      { value: "all", label: "全部连通性" },
+                      { value: "healthy", label: "健康" },
+                      { value: "unhealthy", label: "异常" },
+                      { value: "degraded", label: "降级" },
+                      { value: "unknown", label: "未知" },
+                      { value: "disabled", label: "已禁用" },
+                    ]}
+                    placeholder="全部连通性"
+                  />
+                </div>
+                <div
+                  className="accounts-balance-status-filter"
+                  style={{ minWidth: 132, position: "relative", zIndex: 20 }}
+                >
+                  <ModernSelect
+                    size="sm"
+                    value={connectionsQuery.balanceStatus ?? "all"}
+                    onChange={handleBalanceStatusFilterChange}
+                    options={[
+                      { value: "all", label: "全部余额状态" },
+                      { value: "ok", label: "正常" },
+                      { value: "low", label: "偏低" },
+                      { value: "insufficient", label: "不足" },
+                      { value: "unknown", label: "未刷新" },
+                      { value: "unsupported", label: "不支持" },
+                    ]}
+                    placeholder="全部余额状态"
+                  />
+                </div>
+    {isConnectionListSegment && (
                   <button
                     onClick={() =>
                       withLoading(
@@ -1923,7 +2129,7 @@ export default function Accounts() {
                 setEditingAccount(null);
                 closeRebindPanel();
                 setShowAdd(true);
-                resetAddForms(activeAddCredentialMode);
+                resetAddForms();
               }}
               className="btn btn-primary"
             >
@@ -2035,7 +2241,7 @@ export default function Accounts() {
               </div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />
+                <EnabledOnlyToggle checked={enabledOnly} onChange={handleEnabledOnlyChange} />
                 <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                   <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
                     关键词查询
@@ -2043,7 +2249,7 @@ export default function Accounts() {
                   <input
                     data-testid="accounts-mobile-search-input"
                     value={accountSearch}
-                    onChange={(event) => setAccountSearch(event.target.value)}
+                    onChange={(event) => handleAccountSearchChange(event.target.value)}
                     placeholder={ACCOUNT_SEARCH_PLACEHOLDER}
                     style={inputStyle}
                   />
@@ -2054,16 +2260,54 @@ export default function Accounts() {
                   </div>
                   <ModernSelect
                     value={sortMode}
-                    onChange={(nextValue) => setSortMode(nextValue as SortMode)}
+                    onChange={handleSortModeChange}
                     options={[
                       { value: "custom", label: "自定义排序" },
                       { value: "balance-desc", label: "余额高到低" },
                       { value: "balance-asc", label: "余额低到高" },
+                      { value: "connectivity-asc", label: "连通性" },
+                      { value: "balanceStatus-asc", label: "余额状态" },
                     ]}
                     placeholder="自定义排序"
                   />
                 </div>
-                {activeSegment === "session" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
+                    连通性
+                  </div>
+                  <ModernSelect
+                    value={connectionsQuery.health ?? "all"}
+                    onChange={handleHealthFilterChange}
+                    options={[
+                      { value: "all", label: "全部连通性" },
+                      { value: "healthy", label: "健康" },
+                      { value: "unhealthy", label: "异常" },
+                      { value: "degraded", label: "降级" },
+                      { value: "unknown", label: "未知" },
+                      { value: "disabled", label: "已禁用" },
+                    ]}
+                    placeholder="全部连通性"
+                  />
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
+                    余额状态
+                  </div>
+                  <ModernSelect
+                    value={connectionsQuery.balanceStatus ?? "all"}
+                    onChange={handleBalanceStatusFilterChange}
+                    options={[
+                      { value: "all", label: "全部余额状态" },
+                      { value: "ok", label: "正常" },
+                      { value: "low", label: "偏低" },
+                      { value: "insufficient", label: "不足" },
+                      { value: "unknown", label: "未刷新" },
+                      { value: "unsupported", label: "不支持" },
+                    ]}
+                    placeholder="全部余额状态"
+                  />
+                </div>
+    {isConnectionListSegment && (
                   <button
                     onClick={async () => {
                       setShowMobileTools(false);
@@ -2221,6 +2465,13 @@ export default function Accounts() {
             className="btn btn-link btn-link-danger"
           >
             批量删除
+          </button>
+          <button
+            onClick={() => setSelectedAccountIds([])}
+            disabled={batchActionLoading}
+            className="btn btn-link"
+          >
+            清空选择
           </button>
         </ResponsiveBatchActionBar>
       )}
@@ -2497,7 +2748,7 @@ export default function Accounts() {
             open={showAdd}
             onClose={closeAddPanel}
             title={
-              activeSegment === "apikey"
+              tokenForm.credentialMode === "apikey"
                 ? "添加 API Token 连接"
                 : addMode === "login"
                   ? "账号密码登录"
@@ -2511,7 +2762,37 @@ export default function Accounts() {
               </button>
             }
           >
-            {activeSegment === "session" ? (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <span style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
+                连接方式
+              </span>
+              <div style={{ minWidth: 190 }}>
+                <ModernSelect
+                  size="sm"
+                  data-testid="add-connection-mode-select"
+                  value={tokenForm.credentialMode}
+                  onChange={(nextValue) =>
+                    setTokenForm((current) => ({
+                      ...current,
+                      credentialMode:
+                        nextValue === "apikey" ? "apikey" : "session",
+                    }))
+                  }
+                  options={[
+                    { value: "session", label: "账号密码" },
+                    { value: "apikey", label: "API Key" },
+                  ]}
+                />
+              </div>
+            </div>
+            {tokenForm.credentialMode !== "apikey" ? (
               <>
                 <div
                   style={{
@@ -3401,7 +3682,7 @@ export default function Accounts() {
             )}
           </CenteredModal>
 
-          {activeSegment === "session" && (
+    {isConnectionListSegment && (
             <CenteredModal
               open={Boolean(rebindTarget)}
               onClose={closeRebindPanel}
@@ -4120,6 +4401,7 @@ export default function Accounts() {
                     const capabilities = resolveAccountCapabilities(a);
                     const connectionDisplay = resolveAccountConnectionDisplay(a);
                     const health = resolveRuntimeHealth(a);
+                    const balanceBadge = resolveBalanceBadge(a);
                     const isExpanded = expandedAccountIds.includes(a.id);
                     const hintMessage =
                       a.status === "expired" && !capabilities.proxyOnly
@@ -4183,14 +4465,16 @@ export default function Accounts() {
                               onClick={() => openModelModal(a)}
                               disabled={actionLoading[`models-${a.id}`]}
                               className="btn btn-link btn-link-info"
+                              style={{ position: "relative" }}
                             >
                               模型
+                              {renderModelProbeDot(a)}
                             </button>
                           </>
                         }
                       >
                         <MobileField
-                          label="运行健康状态"
+                          label="连通性"
                           value={
                             <div
                               style={{
@@ -4236,13 +4520,35 @@ export default function Accounts() {
                             <div>
                               <div
                                 style={{
-                                  fontWeight: 600,
-                                  color: isLowBalance(a.balance)
-                                    ? "var(--color-danger)"
-                                    : "var(--color-text-primary)",
+                                  display: "flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                  flexWrap: "wrap",
                                 }}
                               >
-                                ${(a.balance || 0).toFixed(2)}
+                                <span
+                                  style={{
+                                    fontWeight: 600,
+                                    color:
+                                      resolveAccountCredentialMode(a) === "apikey"
+                                        ? "var(--color-text-muted)"
+                                        : isLowBalanceAmount(a.balance, lowBalanceThreshold)
+                                          ? "var(--color-danger)"
+                                          : "var(--color-text-primary)",
+                                  }}
+                                >
+                                  {resolveAccountCredentialMode(a) === "apikey"
+                                    ? "不支持"
+                                    : `$${(a.balance || 0).toFixed(2)}`}
+                                </span>
+                                <span
+                                  className={`badge ${balanceBadge.cls}`}
+                                  data-testid={`mobile-balance-badge-${a.id}`}
+                                  title={balanceBadge.title}
+                                  style={{ fontSize: 10 }}
+                                >
+                                  {balanceBadge.label}
+                                </span>
                               </div>
                               <div
                                 style={{
@@ -4323,12 +4629,16 @@ export default function Accounts() {
                                     )}
                                   </button>
                                 ) : (
-                                  <span
+                                  <button
+                                    type="button"
                                     className="badge badge-muted"
-                                    style={{ fontSize: 11 }}
+                                    disabled
+                                    data-tooltip="API Token 连接不支持签到"
+                                    aria-label="API Token 连接不支持签到"
+                                    style={{ fontSize: 11, cursor: "not-allowed" }}
                                   >
                                     不支持
-                                  </span>
+                                  </button>
                                 )
                               }
                             />
@@ -4478,7 +4788,7 @@ export default function Accounts() {
                       </th>
                       <th>连接名称</th>
                       <th>站点</th>
-                      <th>运行健康状态</th>
+                      <th>连通性</th>
                       <th>余额</th>
                       <th>已用</th>
                       <th>签到</th>
@@ -4494,6 +4804,7 @@ export default function Accounts() {
                     {visibleAccounts.map((a: any, i: number) => {
                       const capabilities = resolveAccountCapabilities(a);
                       const connectionDisplay = resolveAccountConnectionDisplay(a);
+                      const balanceBadge = resolveBalanceBadge(a);
                       return (
                         <tr
                           key={a.id}
@@ -4608,13 +4919,35 @@ export default function Accounts() {
                           <td style={{ fontVariantNumeric: "tabular-nums" }}>
                             <div
                               style={{
-                                fontWeight: 600,
-                                color: isLowBalance(a.balance)
-                                  ? "var(--color-danger)"
-                                  : "var(--color-text-primary)",
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 6,
+                                flexWrap: "wrap",
                               }}
                             >
-                              ${(a.balance || 0).toFixed(2)}
+                              <span
+                                style={{
+                                  fontWeight: 600,
+                                  color:
+                                    resolveAccountCredentialMode(a) === "apikey"
+                                      ? "var(--color-text-muted)"
+                                      : isLowBalanceAmount(a.balance, lowBalanceThreshold)
+                                        ? "var(--color-danger)"
+                                        : "var(--color-text-primary)",
+                                }}
+                              >
+                                {resolveAccountCredentialMode(a) === "apikey"
+                                  ? "不支持"
+                                  : `$${(a.balance || 0).toFixed(2)}`}
+                              </span>
+                              <span
+                                className={`badge ${balanceBadge.cls}`}
+                                data-testid={`desktop-balance-badge-${a.id}`}
+                                title={balanceBadge.title}
+                                style={{ fontSize: 10 }}
+                              >
+                                {balanceBadge.label}
+                              </span>
                             </div>
                             <div
                               style={{
@@ -4678,12 +5011,16 @@ export default function Accounts() {
                                 )}
                               </button>
                             ) : (
-                              <span
+                              <button
+                                type="button"
                                 className="badge badge-muted"
-                                style={{ fontSize: 11 }}
+                                disabled
+                                data-tooltip="API Token 连接不支持签到"
+                                aria-label="API Token 连接不支持签到"
+                                style={{ fontSize: 11, cursor: "not-allowed" }}
                               >
                                 不支持
-                              </span>
+                              </button>
                             )}
                           </td>
                           <td
@@ -4753,8 +5090,10 @@ export default function Accounts() {
                                 onClick={() => openModelModal(a)}
                                 disabled={actionLoading[`models-${a.id}`]}
                                 className="btn btn-link btn-link-info"
+                                style={{ position: "relative" }}
                               >
                                 模型
+                                {renderModelProbeDot(a)}
                               </button>
                               {capabilities.canCheckin && (
                                 <button
@@ -4835,22 +5174,16 @@ export default function Accounts() {
                     ? "未找到匹配连接"
                     : enabledOnly
                       ? tr("暂无启用的连接")
-                      : activeSegment === "apikey"
-                        ? "暂无 API Token 连接"
-                        : "暂无 Session 连接"}
+                      : "暂无连接"}
                 </div>
                 <div className="empty-state-desc">
                   {hasAccountSearch
                     ? "请调整关键词，支持账号名、站点、状态和 ID 查询"
                     : enabledOnly
                       ? tr('关闭“隐藏已禁用”可查看已禁用项。')
-                      : activeSegment === "apikey"
-                        ? sites.length > 0
-                          ? "请为现有站点补充 API Token 连接"
-                          : "请先添加站点，然后为站点补充 API Token 连接"
-                        : sites.length > 0
-                          ? "请为现有站点添加 Session 连接"
-                          : "请先添加站点，然后添加 Session 连接"}
+                      : sites.length > 0
+                        ? "请为现有站点添加连接（会话登录或仅 API Key）"
+                        : "请先添加站点，然后添加连接"}
                 </div>
                 {hasAccountSearch && (
                   <button
@@ -4860,12 +5193,22 @@ export default function Accounts() {
                       marginTop: 12,
                       border: "1px solid var(--color-border)",
                     }}
-                    onClick={() => setAccountSearch("")}
+                    onClick={clearAccountSearch}
                   >
                     清空关键词
                   </button>
                 )}
               </div>
+            )}
+            {isConnectionListSegment && pageTotal > 0 && (
+              <PaginationBar
+                page={pagination.page}
+                pageSize={pagination.pageSize}
+                total={pageTotal}
+                onPageChange={pagination.setPage}
+                onPageSizeChange={pagination.setPageSize}
+                disabled={pageLoading}
+              />
             )}
           </div>
         </>

@@ -1,7 +1,7 @@
 import { and, desc, eq, gte, lt, sql, inArray, isNull, isNotNull, or, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
-import { getCredentialModeFromExtraConfig } from './accountExtraConfig.js';
+import { resolveAccountCredentialMode } from './accountExtraConfig.js';
 import { getAdapter } from './platforms/index.js';
 import { getSiteAnnouncementListSelectFields } from './siteAnnouncementStore.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
@@ -44,9 +44,9 @@ export async function queryCheckinLogs(query: OperationsQuery) {
     db.select({accountId:ranked.accountId,identitySnapshot:ranked.identitySnapshot}).from(ranked).where(and(eq(ranked.rowIndex,1),eq(ranked.status,'failed'))).orderBy(ranked.accountId).limit(501).all(),
   ]);
   const relevantAccountIds = [...new Set([...records.map((row) => row.accountId), ...latest.map((row) => row.accountId)])];
-  const currentAccounts = relevantAccountIds.length === 0 ? [] : await db.select({ id: schema.accounts.id, revision: schema.accounts.identityRevision, enabled: schema.accounts.checkinEnabled, status: schema.accounts.status, platform: schema.sites.platform, checkinPreset: schema.sites.checkinPreset, accessToken: schema.accounts.accessToken, extraConfig: schema.accounts.extraConfig, oauthProvider: schema.accounts.oauthProvider, siteStatus: schema.sites.status })
+  const currentAccounts = relevantAccountIds.length === 0 ? [] : await db.select({ id: schema.accounts.id, revision: schema.accounts.identityRevision, enabled: schema.accounts.checkinEnabled, status: schema.accounts.status, platform: schema.sites.platform, checkinPreset: schema.sites.checkinPreset, accessToken: schema.accounts.accessToken, credentialMode: schema.accounts.credentialMode, extraConfig: schema.accounts.extraConfig, oauthProvider: schema.accounts.oauthProvider, siteStatus: schema.sites.status })
     .from(schema.accounts).innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id)).where(inArray(schema.accounts.id,relevantAccountIds)).all();
-  const eligible = new Map<number,number>(currentAccounts.filter((row) => row.enabled && row.status === 'active' && row.siteStatus !== 'disabled' && !!row.accessToken && !row.oauthProvider && getCredentialModeFromExtraConfig(row.extraConfig) !== 'apikey' && (getAdapter(row.platform)?.supportsCheckin || (getAdapter(row.platform)?.supportsCheckinPresets && row.checkinPreset !== 'none'))).map((row) => [row.id, row.revision]));
+  const eligible = new Map<number,number>(currentAccounts.filter((row) => row.enabled && row.status === 'active' && row.siteStatus !== 'disabled' && !!row.accessToken && !row.oauthProvider && resolveAccountCredentialMode(row) !== 'apikey' && (getAdapter(row.platform)?.supportsCheckin || (getAdapter(row.platform)?.supportsCheckinPresets && row.checkinPreset !== 'none'))).map((row) => [row.id, row.revision]));
   const identityOf = (raw: string|null) => { try { const result = identitySchema.safeParse(JSON.parse(raw ?? 'null')); return result.success ? result.data : null; } catch { return null; } };
   const canRetry = (row: {accountId:number;identitySnapshot:string|null}) => {
     const identity = identityOf(row.identitySnapshot);

@@ -776,6 +776,80 @@ type ManagementTokenReceipt = Pick<ManagementToken, 'id' | 'accountId' | 'revisi
   coverageRefresh?: unknown;
 };
 
+export type AccountTokenPageQuery = {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  accountId?: number;
+  tokenGroup?: string;
+  enabled?: boolean;
+  sort?: string;
+  order?: 'asc' | 'desc';
+};
+
+export type AccountTokenPageRow = ManagementToken & {
+  groupRatio: number | null;
+  stale: boolean;
+  modelCount: number;
+  modelsPreview: string[];
+  allowlistInvalid: boolean;
+};
+
+export type AccountTokenPageResult = {
+  items: AccountTokenPageRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+};
+
+function buildAccountTokenPageSearch(query: AccountTokenPageQuery): string {
+  const params = new URLSearchParams();
+  if (Number.isFinite(query.page) && Number(query.page) > 0) params.set('page', String(query.page));
+  if (Number.isFinite(query.pageSize) && Number(query.pageSize) > 0) params.set('pageSize', String(query.pageSize));
+  const keyword = (query.q || '').trim();
+  if (keyword) params.set('q', keyword);
+  if (Number.isFinite(query.accountId) && Number(query.accountId) > 0) params.set('accountId', String(query.accountId));
+  const tokenGroup = (query.tokenGroup || '').trim();
+  if (tokenGroup) params.set('tokenGroup', tokenGroup);
+  if (typeof query.enabled === 'boolean') params.set('enabled', query.enabled ? 'true' : 'false');
+  const sort = (query.sort || '').trim();
+  if (sort) params.set('sort', sort);
+  if (query.order) params.set('order', query.order);
+  const search = params.toString();
+  return search ? `?${search}` : '';
+}
+
+export type AccountTokenModelPageQuery = {
+  q?: string;
+  page?: number;
+  pageSize?: number;
+};
+
+export type AccountTokenModelPageResult = {
+  tokenId: number;
+  tokenName: string;
+  tokenGroup: string;
+  groupRatio: number | null;
+  stale: boolean;
+  allowlistInvalid: boolean;
+  items: string[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+};
+
+function buildAccountTokenModelPageSearch(query: AccountTokenModelPageQuery): string {
+  const params = new URLSearchParams();
+  if (Number.isFinite(query.page) && Number(query.page) > 0) params.set('page', String(query.page));
+  if (Number.isFinite(query.pageSize) && Number(query.pageSize) > 0) params.set('pageSize', String(query.pageSize));
+  const keyword = (query.q || '').trim();
+  if (keyword) params.set('q', keyword);
+  const search = params.toString();
+  return search ? `?${search}` : '';
+}
+
 export type AuthInfo = { masked: string };
 
 function parseAuthInfo(value: unknown): AuthInfo {
@@ -904,6 +978,48 @@ export const api = {
       ...snapshot,
       accounts: Array.isArray(snapshot?.accounts) ? snapshot.accounts : [],
       sites: Array.isArray(snapshot?.sites) ? snapshot.sites : [],
+    };
+  },
+  /**
+   * 连接列表服务端分页（账号管理切片3）：
+   * page 从 1，pageSize 白名单 10/20/50/100，越界 page 由服务端收敛到末页并回写实际 page。
+   */
+  getAccountsPage: async (
+    params: {
+      page?: number;
+      pageSize?: number;
+      q?: string;
+      sort?: string;
+      order?: "asc" | "desc";
+      siteId?: number;
+      credentialMode?: "session" | "apikey" | "all";
+      hideDisabled?: boolean;
+      /** RuntimeHealthState（连通性徽标）；'all'/非法值服务端忽略。 */
+      health?: string;
+      /** AccountBalanceStatus（余额徽标）；'all'/非法值服务端忽略。 */
+      balanceStatus?: string;
+    } = {},
+    requestOptions: ApiRequestOptions = {},
+  ) => {
+    const result = await request<{
+      items?: unknown;
+      total?: unknown;
+      page?: unknown;
+      pageSize?: unknown;
+      hasMore?: unknown;
+    }>(`/api/accounts/page${buildQueryString(params)}`, requestOptions);
+    const total = Number(result?.total);
+    const page = Number(result?.page);
+    const pageSize = Number(result?.pageSize);
+    return {
+      items: Array.isArray(result?.items) ? result.items : [],
+      total: Number.isFinite(total) ? total : 0,
+      page: Number.isFinite(page) && page > 0 ? page : 1,
+      pageSize:
+        Number.isFinite(pageSize) && pageSize > 0
+          ? pageSize
+          : (params.pageSize ?? 20),
+      hasMore: Boolean(result?.hasMore),
     };
   },
   addAccount: (data: any, requestOptions: ApiRequestOptions = {}) =>
@@ -1039,6 +1155,23 @@ export const api = {
   ) =>
     request(
       `/api/account-tokens${accountId ? `?accountId=${accountId}` : ""}`,
+      requestOptions,
+    ),
+  getAccountTokensPage: (
+    query: AccountTokenPageQuery = {},
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request<AccountTokenPageResult>(
+      `/api/account-tokens/page${buildAccountTokenPageSearch(query)}`,
+      requestOptions,
+    ),
+  getAccountTokenModelsPage: (
+    tokenId: number,
+    query: AccountTokenModelPageQuery = {},
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request<AccountTokenModelPageResult>(
+      `/api/account-tokens/${tokenId}/models${buildAccountTokenModelPageSearch(query)}`,
       requestOptions,
     ),
   addAccountToken: (data: any, requestOptions: ApiRequestOptions = {}) =>

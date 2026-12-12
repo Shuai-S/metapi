@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { config } from '../config.js';
 import { combineRequestSignal } from '../proxy-core/logicalRequestLifecycle.js';
 import {
-  getCredentialModeFromExtraConfig,
   hasOauthProvider,
+  resolveAccountCredentialMode,
 } from './accountExtraConfig.js';
 
 type StickyEntry = {
@@ -95,7 +95,7 @@ function getSessionScopedExtraConfig(input?: SessionScopedChannelInput): string 
 }
 
 function isSessionScopedChannel(input?: SessionScopedChannelInput): boolean {
-  return getCredentialModeFromExtraConfig(getSessionScopedExtraConfig(input)) === 'session'
+  return resolveAccountCredentialMode({ extraConfig: getSessionScopedExtraConfig(input) }) === 'session'
     || hasOauthProvider(input);
 }
 

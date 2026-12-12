@@ -115,7 +115,7 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
       state, detectedAt: expect.any(String), accountId: account.id,
     });
     const row = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, account.id)).get();
-    expect(JSON.parse(row.extraConfig).runtimeHealth.reason).toContain('签到检测');
+    expect(row.extraConfig ?? '{}').not.toContain('runtimeHealth');
     expect(JSON.stringify({ result, detection: await stored(site.id), notifications: notify.mock.calls })).not.toMatch(/do-not-store|fixture-session/);
     expect(notify.mock.calls.filter((call) => call[2] === 'warning')).toHaveLength(state === 'temporary_failure' ? 0 : 1);
   });
@@ -208,11 +208,12 @@ describe('check-in detection through real SQLite, HTTP and management routes', {
   });
   it('never probes with API keys and allows retry after a transient result', async () => {
     const { site, account } = await seed('auto', JSON.stringify({ credentialMode: 'apikey' }));
+    await database.db.update(database.schema.accounts).set({ credentialMode: 'apikey' }).where(eq(database.schema.accounts.id, account.id)).run();
     await checkinAccount(account.id);
     expect(requests).toEqual([]);
     expect((await detect(site.id)).json()).toMatchObject({ state: 'needs_login', accountId: null });
     expect(requests).toEqual([]);
-    await database.db.update(database.schema.accounts).set({ extraConfig: null }).where(eq(database.schema.accounts.id, account.id)).run();
+    await database.db.update(database.schema.accounts).set({ credentialMode: 'auto', extraConfig: null }).where(eq(database.schema.accounts.id, account.id)).run();
     reply = (res) => json(res, {}, 503);
     await detect(site.id);
     expect(await stored(site.id)).toMatchObject({ state: 'temporary_failure' });

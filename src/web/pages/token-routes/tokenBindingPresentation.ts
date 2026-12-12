@@ -22,31 +22,13 @@ type TokenBindingContext = {
   accountName?: string | null;
 };
 
-function parseExtraConfigHints(extraConfig?: string | null): {
-  credentialMode: Extract<TokenBindingConnectionMode, 'session' | 'apikey'> | null;
-  hasOauthProvider: boolean;
-} {
-  if (typeof extraConfig !== 'string' || !extraConfig.trim()) {
-    return {
-      credentialMode: null,
-      hasOauthProvider: false,
-    };
-  }
+function hasOauthProviderHint(extraConfig?: string | null): boolean {
+  if (typeof extraConfig !== 'string' || !extraConfig.trim()) return false;
   try {
-    const parsed = JSON.parse(extraConfig) as {
-      credentialMode?: unknown;
-      oauth?: { provider?: unknown } | null;
-    };
-    const raw = String(parsed?.credentialMode || '').trim().toLowerCase();
-    return {
-      credentialMode: raw === 'session' || raw === 'apikey' ? raw : null,
-      hasOauthProvider: typeof parsed?.oauth?.provider === 'string' && parsed.oauth.provider.trim().length > 0,
-    };
+    const parsed = JSON.parse(extraConfig) as { oauth?: { provider?: unknown } | null };
+    return typeof parsed?.oauth?.provider === 'string' && parsed.oauth.provider.trim().length > 0;
   } catch {}
-  return {
-    credentialMode: null,
-    hasOauthProvider: false,
-  };
+  return false;
 }
 
 function buildDirectBindingPresentation(
@@ -81,14 +63,12 @@ export function resolveTokenBindingConnectionMode(account?: {
   extraConfig?: string | null;
   credentialMode?: string | null;
 } | null): TokenBindingConnectionMode {
-  const parsedHints = parseExtraConfigHints(account?.extraConfig);
-  if (parsedHints.hasOauthProvider) return 'oauth';
+  if (hasOauthProviderHint(account?.extraConfig)) return 'oauth';
 
+  // 连接方式的唯一真源是 accounts.credential_mode 列；旧 JSON 键不再被读取。
   const rawMode = String(account?.credentialMode || '').trim().toLowerCase();
   if (rawMode === 'session') return 'session';
   if (rawMode === 'apikey') return 'apikey';
-
-  if (parsedHints.credentialMode) return parsedHints.credentialMode;
 
   return typeof account?.accessToken === 'string' && account.accessToken.trim()
     ? 'session'

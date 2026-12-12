@@ -1,7 +1,8 @@
 import { isRecord, parseQueryFlag } from "../../shared/values.js";
 import { toRoundedMicroNumber } from "../../services/statsShared.js";
 import { FastifyInstance } from "fastify";
-import { readResourceCounts, readDashboardResourceSummary, connectedMarketplaceTokenFilter, connectedMarketplaceAccountFilter } from '../../services/dashboardResourceSummary.js';
+import { readResourceCounts, readDashboardResourceSummary } from '../../services/dashboardResourceSummary.js';
+import { getConnectedModelsMarketplace, invalidateConnectedModelsMarketplaceCache, peekConnectedModelsMarketplaceCache } from '../../services/connectedModelsMarketplaceService.js';
 import { readRoutingInsights } from '../../services/routingInsightsService.js';
 import { Readable } from 'node:stream';
 import { insightLogQuerySchema } from '../../contracts/insightLogQuery.js';
@@ -20,14 +21,12 @@ import {
   queueModelAvailabilityProbeTask,
   type ModelAvailabilityProbeExecutionResult,
 } from "../../services/modelAvailabilityProbeService.js";
-import { getUpstreamModelDescriptionsCached } from "../../services/upstreamModelDescriptionService.js";
 import {
   getRunningTaskByDedupeKey,
   startBackgroundTask,
   waitForBackgroundTaskCompletion,
 } from "../../services/backgroundTaskService.js";
 import {
-  getProxyLogBaseSelectFields,
   parseProxyLogBillingDetails,
   withProxyLogSelectFields,
 } from "../../services/proxyLogStore.js";
@@ -41,7 +40,6 @@ import { ACCOUNT_TOKEN_VALUE_STATUS_READY } from "../../services/accountTokenSer
 import {
   formatUtcSqlDateTime,
   getLocalRangeStartDayKey,
-  getLocalRangeStartUtc,
 } from "../../services/localTimeService.js";
 import { createRateLimitGuard } from "../../middleware/requestRateLimit.js";
 import {
@@ -69,48 +67,11 @@ function normalizeProxyLogsView(raw?: string) {
   return "full";
 }
 
-const MODELS_MARKETPLACE_BASE_TTL_MS = 15_000;
-const MODELS_MARKETPLACE_PRICING_TTL_MS = 90_000;
 const limitModelTokenCandidatesRead = createRateLimitGuard({
   bucket: "models-token-candidates-read",
   max: 30,
   windowMs: 60_000,
 });
-
-type ModelsMarketplaceCacheEntry = {
-  expiresAt: number;
-  models: any[];
-};
-
-const modelsMarketplaceCache = new Map<
-  "base" | "pricing",
-  ModelsMarketplaceCacheEntry
->();
-
-function readModelsMarketplaceCache(includePricing: boolean): any[] | null {
-  const key = includePricing ? "pricing" : "base";
-  const cached = modelsMarketplaceCache.get(key);
-  if (!cached) return null;
-  if (Date.now() >= cached.expiresAt) {
-    modelsMarketplaceCache.delete(key);
-    return null;
-  }
-  return cached.models;
-}
-
-function writeModelsMarketplaceCache(
-  includePricing: boolean,
-  models: any[],
-): void {
-  const ttl = includePricing
-    ? MODELS_MARKETPLACE_PRICING_TTL_MS
-    : MODELS_MARKETPLACE_BASE_TTL_MS;
-  const key = includePricing ? "pricing" : "base";
-  modelsMarketplaceCache.set(key, {
-    expiresAt: Date.now() + ttl,
-    models,
-  });
-}
 
 type ProxyLogStatusFilter = "all" | "success" | "failed";
 type ProxyLogClientFilter = {
@@ -428,8 +389,6 @@ function mapProxyLogRow(
 }
 
 export async function statsRoutes(app: FastifyInstance) {
-  const proxyLogBaseFields = getProxyLogBaseSelectFields();
-
   app.get<{ Querystring: { refresh?: string; view?: string } }>(
     "/api/stats/dashboard",
     async (request, reply) => {
@@ -890,7 +849,7 @@ export async function statsRoutes(app: FastifyInstance) {
       let refreshJobId: string | null = null;
 
       if (refreshRequested) {
-        modelsMarketplaceCache.clear();
+        invalidateConnectedModelsMarketplaceCache();
         const { task, reused } = startBackgroundTask(
           {
             type: "model",
@@ -928,323 +887,7 @@ export async function statsRoutes(app: FastifyInstance) {
         };
       }
 
-      if (!refreshRequested) {
-        const cachedModels = readModelsMarketplaceCache(includePricing);
-        if (cachedModels) {
-          return {
-            models: cachedModels,
-            meta: {
-              refreshRequested,
-              refreshQueued,
-              refreshReused,
-              refreshRunning: !!runningRefreshTask,
-              refreshJobId,
-              includePricing,
-              cacheHit: true,
-            },
-          };
-        }
-      }
-
-      const availability = await db
-        .select()
-        .from(schema.tokenModelAvailability)
-        .innerJoin(
-          schema.accountTokens,
-          eq(schema.tokenModelAvailability.tokenId, schema.accountTokens.id),
-        )
-        .innerJoin(
-          schema.accounts,
-          eq(schema.accountTokens.accountId, schema.accounts.id),
-        )
-        .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-        .where(connectedMarketplaceTokenFilter())
-        .all();
-      const accountAvailability = await db
-        .select()
-        .from(schema.modelAvailability)
-        .innerJoin(
-          schema.accounts,
-          eq(schema.modelAvailability.accountId, schema.accounts.id),
-        )
-        .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-        .where(connectedMarketplaceAccountFilter())
-        .all();
-
-      const last7d = getLocalRangeStartUtc(7);
-      const recentLogs = await db
-        .select(proxyLogBaseFields)
-        .from(schema.proxyLogs)
-        .where(gte(schema.proxyLogs.createdAt, last7d))
-        .all();
-
-      const modelLogStats: Record<
-        string,
-        { success: number; total: number; totalLatency: number }
-      > = {};
-      for (const log of recentLogs) {
-        const model = log.modelActual || log.modelRequested || "";
-        if (!modelLogStats[model])
-          modelLogStats[model] = { success: 0, total: 0, totalLatency: 0 };
-        modelLogStats[model].total++;
-        if (log.status === "success") modelLogStats[model].success++;
-        modelLogStats[model].totalLatency += log.latencyMs || 0;
-      }
-
-      type ModelMetadataAggregate = {
-        description: string | null;
-        tags: Set<string>;
-        supportedEndpointTypes: Set<string>;
-        pricingSources: Array<{
-          siteId: number;
-          siteName: string;
-          accountId: number;
-          username: string | null;
-          ownerBy: string | null;
-          enableGroups: string[];
-          groupPricing: Record<
-            string,
-            {
-              quotaType: number;
-              inputPerMillion?: number;
-              outputPerMillion?: number;
-              perCallInput?: number;
-              perCallOutput?: number;
-              perCallTotal?: number;
-            }
-          >;
-        }>;
-      };
-
-      const modelMetadataMap = new Map<string, ModelMetadataAggregate>();
-      if (includePricing) {
-        const activeAccountRows = await db
-          .select()
-          .from(schema.accounts)
-          .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-          .where(
-            and(
-              eq(schema.accounts.status, "active"),
-              eq(schema.sites.status, "active"),
-            ),
-          )
-          .all();
-
-        const metadataResults = await Promise.all(
-          activeAccountRows.map(async (row) => {
-            const catalog = await fetchModelPricingCatalog({
-              site: {
-                id: row.sites.id,
-                url: row.sites.url,
-                platform: row.sites.platform,
-              },
-              account: {
-                id: row.accounts.id,
-                accessToken: row.accounts.accessToken,
-                apiToken: row.accounts.apiToken,
-              },
-              modelName: "__metadata__",
-              totalTokens: 0,
-            });
-
-            return {
-              account: row.accounts,
-              site: row.sites,
-              catalog,
-            };
-          }),
-        );
-
-        for (const result of metadataResults) {
-          if (!result.catalog) continue;
-
-          for (const model of result.catalog.models) {
-            const key = model.modelName.toLowerCase();
-            if (!modelMetadataMap.has(key)) {
-              modelMetadataMap.set(key, {
-                description: null,
-                tags: new Set<string>(),
-                supportedEndpointTypes: new Set<string>(),
-                pricingSources: [],
-              });
-            }
-
-            const aggregate = modelMetadataMap.get(key)!;
-            if (!aggregate.description && model.modelDescription) {
-              aggregate.description = model.modelDescription;
-            }
-
-            for (const tag of model.tags) aggregate.tags.add(tag);
-            for (const endpointType of model.supportedEndpointTypes) {
-              aggregate.supportedEndpointTypes.add(endpointType);
-            }
-
-            aggregate.pricingSources.push({
-              siteId: result.site.id,
-              siteName: result.site.name,
-              accountId: result.account.id,
-              username: result.account.username,
-              ownerBy: model.ownerBy,
-              enableGroups: model.enableGroups,
-              groupPricing: model.groupPricing,
-            });
-          }
-        }
-      }
-
-      const modelMap: Record<
-        string,
-        {
-          name: string;
-          accountsById: Map<
-            number,
-            {
-              id: number;
-              site: string;
-              username: string | null;
-              latency: number | null;
-              unitCost: number | null;
-              balance: number;
-              tokens: Array<{ id: number; name: string; isDefault: boolean }>;
-            }
-          >;
-        }
-      > = {};
-
-      for (const row of availability) {
-        const m = row.token_model_availability;
-        const t = row.account_tokens;
-        const a = row.accounts;
-        const s = row.sites;
-        if (
-          !m.available ||
-          !t.enabled ||
-          a.status !== "active" ||
-          s.status !== "active"
-        )
-          continue;
-
-        if (!modelMap[m.modelName]) {
-          modelMap[m.modelName] = {
-            name: m.modelName,
-            accountsById: new Map(),
-          };
-        }
-
-        const existingAccount = modelMap[m.modelName].accountsById.get(a.id);
-        if (!existingAccount) {
-          modelMap[m.modelName].accountsById.set(a.id, {
-            id: a.id,
-            site: s.name,
-            username: a.username,
-            latency: m.latencyMs,
-            unitCost: a.unitCost,
-            balance: a.balance || 0,
-            tokens: [{ id: t.id, name: t.name, isDefault: !!t.isDefault }],
-          });
-        } else {
-          const nextLatency = (() => {
-            if (existingAccount.latency == null) return m.latencyMs;
-            if (m.latencyMs == null) return existingAccount.latency;
-            return Math.min(existingAccount.latency, m.latencyMs);
-          })();
-          existingAccount.latency = nextLatency;
-          if (!existingAccount.tokens.some((token) => token.id === t.id)) {
-            existingAccount.tokens.push({
-              id: t.id,
-              name: t.name,
-              isDefault: !!t.isDefault,
-            });
-          }
-        }
-      }
-
-      for (const row of accountAvailability) {
-        const m = row.model_availability;
-        const a = row.accounts;
-        const s = row.sites;
-        if (!m.available || a.status !== "active" || s.status !== "active")
-          continue;
-
-        if (!modelMap[m.modelName]) {
-          modelMap[m.modelName] = {
-            name: m.modelName,
-            accountsById: new Map(),
-          };
-        }
-
-        const existingAccount = modelMap[m.modelName].accountsById.get(a.id);
-        if (!existingAccount) {
-          modelMap[m.modelName].accountsById.set(a.id, {
-            id: a.id,
-            site: s.name,
-            username: a.username,
-            latency: m.latencyMs,
-            unitCost: a.unitCost,
-            balance: a.balance || 0,
-            tokens: [],
-          });
-          continue;
-        }
-
-        const nextLatency = (() => {
-          if (existingAccount.latency == null) return m.latencyMs;
-          if (m.latencyMs == null) return existingAccount.latency;
-          return Math.min(existingAccount.latency, m.latencyMs);
-        })();
-        existingAccount.latency = nextLatency;
-      }
-
-      let upstreamDescriptionMap = new Map<string, string>();
-      if (includePricing) {
-        const hasMissingDescription = Object.keys(modelMap).some(
-          (modelName) => {
-            const metadata = modelMetadataMap.get(modelName.toLowerCase());
-            return !metadata?.description;
-          },
-        );
-        if (hasMissingDescription) {
-          upstreamDescriptionMap = await getUpstreamModelDescriptionsCached();
-        }
-      }
-
-      const models = Object.values(modelMap).map((m) => {
-        const logStats = modelLogStats[m.name];
-        const accounts = Array.from(m.accountsById.values());
-        const avgLatency =
-          accounts.reduce((sum, a) => sum + (a.latency || 0), 0) /
-          (accounts.length || 1);
-        const metadata = modelMetadataMap.get(m.name.toLowerCase());
-        const fallbackDescription = metadata?.description
-          ? null
-          : upstreamDescriptionMap.get(m.name.toLowerCase()) || null;
-        return {
-          name: m.name,
-          accountCount: accounts.length,
-          tokenCount: accounts.reduce(
-            (sum, account) => sum + account.tokens.length,
-            0,
-          ),
-          avgLatency: Math.round(avgLatency),
-          successRate: logStats
-            ? Math.round((logStats.success / logStats.total) * 1000) / 10
-            : null,
-          description: metadata?.description || fallbackDescription,
-          tags: metadata
-            ? Array.from(metadata.tags).sort((a, b) => a.localeCompare(b))
-            : [],
-          supportedEndpointTypes: metadata
-            ? Array.from(metadata.supportedEndpointTypes).sort((a, b) =>
-                a.localeCompare(b),
-              )
-            : [],
-          pricingSources: metadata?.pricingSources || [],
-          accounts,
-        };
-      });
-
-      models.sort((a, b) => b.accountCount - a.accountCount);
-      writeModelsMarketplaceCache(includePricing, models);
+      const { models, cacheHit } = await getConnectedModelsMarketplace(includePricing);
       return {
         models,
         meta: {
@@ -1254,6 +897,7 @@ export async function statsRoutes(app: FastifyInstance) {
           refreshRunning: !!runningRefreshTask,
           refreshJobId,
           includePricing,
+          ...(cacheHit ? { cacheHit: true } : {}),
         },
       };
     },
@@ -1585,10 +1229,9 @@ export async function statsRoutes(app: FastifyInstance) {
       }
 
       const endpointTypesByModel: Record<string, string[]> = {};
-      const cachedPricing = readModelsMarketplaceCache(true);
-      const cachedBase = cachedPricing || readModelsMarketplaceCache(false);
-      if (cachedBase) {
-        for (const model of cachedBase) {
+      const cachedModels = peekConnectedModelsMarketplaceCache();
+      if (cachedModels) {
+        for (const model of cachedModels) {
           if (
             Array.isArray(model.supportedEndpointTypes) &&
             model.supportedEndpointTypes.length > 0

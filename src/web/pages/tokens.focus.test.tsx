@@ -62,7 +62,7 @@ describe('Tokens focus navigation', () => {
     try {
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts?segment=tokens&focusTokenId=22']}>
+          <MemoryRouter initialEntries={['/accounts?tab=tokens&focusTokenId=22']}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>

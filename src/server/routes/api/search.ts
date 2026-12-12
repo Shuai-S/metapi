@@ -3,11 +3,11 @@ import { FastifyInstance } from 'fastify';
 import { db, schema } from '../../db/index.js';
 import { and, like, desc, eq, or } from 'drizzle-orm';
 import { getProxyLogBaseSelectFields } from '../../services/proxyLogStore.js';
-import { getCredentialModeFromExtraConfig, supportsDirectAccountRoutingConnection } from '../../services/accountExtraConfig.js';
+import { resolveAccountCredentialMode, supportsDirectAccountRoutingConnection } from '../../services/accountExtraConfig.js';
 import { ACCOUNT_TOKEN_VALUE_STATUS_READY } from '../../services/accountTokenService.js';
 
 function resolveAccountSearchSegment(account: typeof schema.accounts.$inferSelect): 'session' | 'apikey' {
-  const explicit = getCredentialModeFromExtraConfig(account.extraConfig);
+  const explicit = resolveAccountCredentialMode(account);
   if (explicit === 'apikey') return 'apikey';
   if (explicit === 'session') return 'session';
   return isNonEmptyString(account.accessToken) ? 'session' : 'apikey';
@@ -67,8 +67,8 @@ export async function searchRoutes(app: FastifyInstance) {
       ? await db.select().from(schema.accounts)
         .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
         .where(or(
-          eq(schema.accounts.accessToken, ''),
-          like(schema.accounts.extraConfig, '%"credentialMode":"apikey"%'),
+          eq(schema.accounts.credentialMode, 'apikey'),
+          and(eq(schema.accounts.credentialMode, 'auto'), eq(schema.accounts.accessToken, '')),
         ))
         .limit(perCategory)
         .all()

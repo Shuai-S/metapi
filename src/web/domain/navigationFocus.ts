@@ -29,12 +29,11 @@ export function buildAnnouncementFocusPath(announcementId: number): string {
 
 export function buildAccountFocusPath(
   accountId: number,
-  options?: { openRebind?: boolean; segment?: 'session' | 'apikey' | 'tokens' },
+  options?: { openRebind?: boolean },
 ): string {
   const normalizedId = normalizePositiveId(accountId);
   if (!normalizedId) return '/accounts';
   const params = new URLSearchParams();
-  if (options?.segment && options.segment !== 'session') params.set('segment', options.segment);
   params.set(FOCUS_ACCOUNT_ID_KEY, String(normalizedId));
   if (options?.openRebind) params.set(OPEN_REBIND_KEY, '1');
   return `/accounts?${params.toString()}`;
@@ -42,9 +41,9 @@ export function buildAccountFocusPath(
 
 export function buildTokenFocusPath(tokenId: number): string {
   const normalizedId = normalizePositiveId(tokenId);
-  if (!normalizedId) return '/accounts?segment=tokens';
+  if (!normalizedId) return '/accounts?tab=tokens';
   const params = new URLSearchParams();
-  params.set('segment', 'tokens');
+  params.set('tab', 'tokens');
   params.set(FOCUS_TOKEN_ID_KEY, String(normalizedId));
   return `/accounts?${params.toString()}`;
 }

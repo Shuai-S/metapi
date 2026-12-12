@@ -116,35 +116,32 @@ describe('Accounts mobile actions', () => {
         .find((item) => collectText(item).includes('alpha'))!;
       const hint = { label: '提示' };
       expect(card.findAllByProps(hint)).toHaveLength(0);
+      // 移动端仍然是「连通性 + 余额」两项，余额状态独立成徽标。
+      const mobileText = collectText(card);
+      expect(mobileText).toContain('连通性');
+      expect(card.findAllByProps({ 'data-testid': 'mobile-balance-badge-1' })).toHaveLength(1);
       await act(async () => { findButtonByText(card, '详情').props.onClick(); });
-      expect(collectText(card.findByProps(hint))).toBe('提示凭证已验证 · 余额未刷新');
+      expect(collectText(card.findByProps(hint))).toBe('提示凭证已验证');
     } finally {
       root?.unmount();
     }
   });
 
-  it('clears only the visible segment selection when toggling mobile select-all off', async () => {
+  it('keeps selections across pages and only toggles the visible page', async () => {
+    const site = { id: 1, name: 'Site A', status: 'active', platform: 'new-api' };
+    apiMock.getAccounts.mockResolvedValue(
+      Array.from({ length: 21 }, (_, index) => ({
+        id: index + 1,
+        siteId: 1,
+        username: index === 20 ? 'omega' : `user${index + 1}`,
+        accessToken: 'session-token',
+        status: 'active',
+        site,
+      })),
+    );
+
     let root!: WebTestRenderer;
     try {
-      apiMock.getAccounts.mockResolvedValue([
-        {
-          id: 1,
-          siteId: 1,
-          username: 'alpha',
-          accessToken: 'session-alpha',
-          status: 'active',
-          site: { id: 1, name: 'Site A', status: 'active', platform: 'new-api' },
-        },
-        {
-          id: 2,
-          siteId: 1,
-          username: 'beta',
-          accessToken: '',
-          status: 'active',
-          site: { id: 1, name: 'Site A', status: 'active', platform: 'new-api' },
-        },
-      ]);
-
       await act(async () => {
         root = create(
           <MemoryRouter initialEntries={['/accounts']}>
@@ -156,35 +153,58 @@ describe('Accounts mobile actions', () => {
       });
       await flushMicrotasks();
 
-      const sessionCheckbox = root.root.find((node) => (
+      const firstCheckbox = root.root.find((node) => (
         node.type === 'input'
         && node.props.type === 'checkbox'
-        && node.props['aria-label'] === '选择账号 alpha'
+        && node.props['aria-label'] === '选择账号 user1'
       ));
       await act(async () => {
-        sessionCheckbox.props.onChange({ target: { checked: true } });
+        firstCheckbox.props.onChange({ target: { checked: true } });
       });
       await flushMicrotasks();
+      expect(collectText(root.root)).toContain('已选 1 项');
 
-      const apiKeySegmentButton = findButtonByText(root.root, 'API Token管理');
+      const nextPageButton = root.root.find((node) => (
+        node.type === 'button' && node.props['aria-label'] === '下一页'
+      ));
       await act(async () => {
-        apiKeySegmentButton.props.onClick();
+        nextPageButton.props.onClick();
       });
       await flushMicrotasks();
+      expect(collectText(root.root)).toContain('omega');
+      expect(collectText(root.root)).not.toContain('user2');
+      // 切页不清空选择集。
+      expect(collectText(root.root)).toContain('已选 1 项');
 
-      const selectAllButton = root.root.find((node) => node.props['data-testid'] === 'accounts-mobile-select-all');
+      const secondPageSelectAll = root.root.find((node) => node.props['data-testid'] === 'accounts-mobile-select-all');
       await act(async () => {
-        selectAllButton.props.onClick();
+        secondPageSelectAll.props.onClick();
       });
       await flushMicrotasks();
       expect(collectText(root.root)).toContain('已选 2 项');
 
-      const clearVisibleButton = root.root.find((node) => node.props['data-testid'] === 'accounts-mobile-select-all');
+      const prevPageButton = root.root.find((node) => (
+        node.type === 'button' && node.props['aria-label'] === '上一页'
+      ));
       await act(async () => {
-        clearVisibleButton.props.onClick();
+        prevPageButton.props.onClick();
       });
       await flushMicrotasks();
+      expect(collectText(root.root)).toContain('user1');
 
+      const firstPageSelectAll = root.root.find((node) => node.props['data-testid'] === 'accounts-mobile-select-all');
+      await act(async () => {
+        firstPageSelectAll.props.onClick();
+      });
+      await flushMicrotasks();
+      // 全选只作用当前页：20 条 + 上一页保留的 1 条。
+      expect(collectText(root.root)).toContain('已选 21 项');
+
+      const clearVisible = root.root.find((node) => node.props['data-testid'] === 'accounts-mobile-select-all');
+      await act(async () => {
+        clearVisible.props.onClick();
+      });
+      await flushMicrotasks();
       expect(collectText(root.root)).toContain('已选 1 项');
 
       const batchButton = root.root.find((node) => node.props['data-testid'] === 'accounts-batch-refresh-balance');
@@ -194,7 +214,7 @@ describe('Accounts mobile actions', () => {
       await flushMicrotasks();
 
       expect(apiMock.batchUpdateAccounts).toHaveBeenLastCalledWith({
-        ids: [1],
+        ids: [21],
         action: 'refreshBalance',
       });
     } finally {

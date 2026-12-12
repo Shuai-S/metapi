@@ -310,6 +310,197 @@ export async function getAccountTokenGroupSnapshotView(options: {
   };
 }
 
+
+export const ACCOUNT_TOKEN_GROUP_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
+export const DEFAULT_ACCOUNT_TOKEN_GROUP_PAGE_SIZE = 20;
+export const ACCOUNT_TOKEN_GROUP_PAGE_SORT_FIELDS = [
+  'account',
+  'site',
+  'group',
+  'rateMultiplier',
+  'status',
+] as const;
+
+export type AccountTokenGroupPageSortField = typeof ACCOUNT_TOKEN_GROUP_PAGE_SORT_FIELDS[number];
+
+export type AccountTokenGroupRowStatus = 'ready' | 'stale' | 'failed' | 'missing';
+
+/**
+ * One row per account × group. A group belongs to the account that was granted
+ * it (its rate multiplier comes from that account's site), so rows are never
+ * aggregated by group name across accounts.
+ */
+export type AccountTokenGroupPageRow = {
+  accountId: number;
+  accountName: string;
+  siteId: number;
+  siteName: string;
+  platform: string;
+  group: string;
+  groupName: string;
+  description: string | null;
+  rateMultiplier: number | null;
+  status: AccountTokenGroupRowStatus;
+  statusMessage: string | null;
+  updatedAt: string | null;
+};
+
+export type AccountTokenGroupPageOptions = {
+  page?: number;
+  pageSize?: number;
+  q?: string;
+  sort?: string;
+  order?: string;
+  siteId?: number;
+};
+
+export type AccountTokenGroupPagePayload = {
+  items: AccountTokenGroupPageRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+};
+
+function resolveGroupRowAccountName(account: AccountSiteRow['accounts']): string {
+  const username = typeof account.username === 'string' ? account.username.trim() : '';
+  if (username) return username;
+  const remark = typeof account.remark === 'string' ? account.remark.trim() : '';
+  if (remark) return remark;
+  return '未命名';
+}
+
+function normalizeGroupPageSize(value: unknown): number {
+  const parsed = Math.trunc(Number(value));
+  return (ACCOUNT_TOKEN_GROUP_PAGE_SIZE_OPTIONS as readonly number[]).includes(parsed)
+    ? parsed
+    : DEFAULT_ACCOUNT_TOKEN_GROUP_PAGE_SIZE;
+}
+
+function compareGroupRows(
+  left: AccountTokenGroupPageRow,
+  right: AccountTokenGroupPageRow,
+  sort: AccountTokenGroupPageSortField,
+  descending: boolean,
+): number {
+  let result = 0;
+  switch (sort) {
+    case 'site':
+      result = left.siteName.localeCompare(right.siteName, 'zh-CN');
+      break;
+    case 'group':
+      result = left.group.localeCompare(right.group, 'zh-CN');
+      break;
+    case 'rateMultiplier':
+      result = (left.rateMultiplier ?? Number.NEGATIVE_INFINITY) - (right.rateMultiplier ?? Number.NEGATIVE_INFINITY);
+      break;
+    case 'status':
+      result = left.status.localeCompare(right.status);
+      break;
+    case 'account':
+    default:
+      result = left.accountName.localeCompare(right.accountName, 'zh-CN');
+      break;
+  }
+  if (result !== 0) return descending ? -result : result;
+  if (left.accountId !== right.accountId) return left.accountId - right.accountId;
+  return left.group.localeCompare(right.group);
+}
+
+export async function getAccountTokenGroupPage(
+  options: AccountTokenGroupPageOptions = {},
+): Promise<AccountTokenGroupPagePayload> {
+  const view = await getAccountTokenGroupSnapshotView();
+  const rows = await listAccountSiteRows();
+  const siteIdFilter = typeof options.siteId === 'number' && Number.isFinite(options.siteId)
+    ? options.siteId
+    : null;
+  const staleSet = new Set(view.staleAccountIds);
+  const failureByAccountId = new Map(view.failures.map((failure) => [failure.accountId, failure]));
+  const formattedAt = (epochMs: number): string | null => {
+    if (!Number.isFinite(epochMs) || epochMs <= 0) return null;
+    return new Date(epochMs).toISOString();
+  };
+
+  const items: AccountTokenGroupPageRow[] = [];
+  for (const row of rows) {
+    const account = row.accounts;
+    const site = row.sites;
+    if (isApiKeyConnection(account)) continue;
+    if (siteIdFilter !== null && site.id !== siteIdFilter) continue;
+    const accountName = resolveGroupRowAccountName(account);
+    const snapshot = view.snapshots.find((item) => item.accountId === account.id);
+    const failure = failureByAccountId.get(account.id);
+    if (!snapshot || snapshot.groups.length === 0) {
+      items.push({
+        accountId: account.id,
+        accountName,
+        siteId: site.id,
+        siteName: site.name,
+        platform: site.platform,
+        group: '',
+        groupName: '',
+        description: null,
+        rateMultiplier: null,
+        status: failure ? 'failed' : 'missing',
+        statusMessage: failure?.message ?? null,
+        updatedAt: null,
+      });
+      continue;
+    }
+    const stale = staleSet.has(account.id);
+    for (const group of snapshot.groups) {
+      items.push({
+        accountId: account.id,
+        accountName,
+        siteId: site.id,
+        siteName: site.name,
+        platform: site.platform,
+        group: group.value,
+        groupName: group.name || group.value,
+        description: group.description ?? null,
+        rateMultiplier: typeof group.rateMultiplier === 'number' ? group.rateMultiplier : null,
+        status: failure && stale ? 'failed' : stale ? 'stale' : 'ready',
+        statusMessage: failure && stale ? failure.message : null,
+        updatedAt: formattedAt(snapshot.updatedAt),
+      });
+    }
+  }
+
+  const query = (options.q ?? '').trim().toLowerCase();
+  const filtered = query
+    ? items.filter((item) => [
+        item.accountName,
+        item.siteName,
+        item.group,
+        item.groupName,
+        item.description ?? '',
+        item.platform,
+        String(item.accountId),
+      ].some((value) => value.toLowerCase().includes(query)))
+    : items;
+
+  const sort = (ACCOUNT_TOKEN_GROUP_PAGE_SORT_FIELDS as readonly string[]).includes(options.sort ?? '')
+    ? options.sort as AccountTokenGroupPageSortField
+    : 'account';
+  const descending = (options.order ?? '').toLowerCase() === 'desc';
+  filtered.sort((left, right) => compareGroupRows(left, right, sort, descending));
+
+  const pageSize = normalizeGroupPageSize(options.pageSize);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const requestedPage = Math.max(1, Math.trunc(Number(options.page)) || 1);
+  const page = Math.min(requestedPage, pageCount);
+  const start = (page - 1) * pageSize;
+  const pageItems = filtered.slice(start, start + pageSize);
+  return {
+    items: pageItems,
+    total: filtered.length,
+    page,
+    pageSize,
+    hasMore: start + pageSize < filtered.length,
+  };
+}
+
 export function resetAccountTokenGroupRefreshStateForTests(): void {
   activeRefresh = null;
   lastRefreshAt = null;
