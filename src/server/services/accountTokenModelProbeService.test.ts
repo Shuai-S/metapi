@@ -84,4 +84,27 @@ describe('account token model probe', () => {
     // 代理解析与真实请求必须用同一个 URL，否则出口配置会错位。
     expect(withSiteProxyRequestInitMock.mock.calls[0]?.[0]).toBe(fetchMock.mock.calls[0]?.[0]);
   });
+
+  it('probes once per site group and shares the result with the group', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ data: [{ id: 'gpt-4o' }] }));
+    const byToken = await probeTokenModelsByTokenId([
+      { tokenId: 21, platform: 'sub2api', siteUrl: 'https://g.example.com', token: 'sk-a', group: '65' },
+      { tokenId: 22, platform: 'sub2api', siteUrl: 'https://g.example.com', token: 'sk-b', group: '65' },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(byToken.get(21)).toEqual(['gpt-4o']);
+    expect(byToken.get(22)).toEqual(['gpt-4o']);
+  });
+
+  it('keeps a failed probe on the failing token only', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ code: 'GROUP_NOT_ALLOWED' }, 403));
+    const byToken = await probeTokenModelsByTokenId([
+      { tokenId: 31, platform: 'sub2api', siteUrl: 'https://g2.example.com', token: 'sk-bad', group: '7' },
+      { tokenId: 32, platform: 'sub2api', siteUrl: 'https://g2.example.com', token: 'sk-good', group: '7' },
+    ]);
+    // 同组只探测一次；失败不写分组缓存，下次加载会换下一个 key 再试。
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(byToken.get(31)).toBeNull();
+    expect(byToken.has(32)).toBe(false);
+  });
 });

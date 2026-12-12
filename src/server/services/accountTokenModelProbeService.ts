@@ -68,7 +68,36 @@ export type TokenModelProbeInput = {
   platform: string | null | undefined;
   siteUrl: string;
   token: string;
+  /** 令牌分组：同一分组的令牌模型完全一致，用它当缓存键可以把探测次数从「每令牌」降到「每分组」。 */
+  group?: string | null;
 };
+
+function buildGroupCacheKey(input: Pick<TokenModelProbeInput, 'siteUrl' | 'group'>): string | null {
+  const group = (input.group ?? '').trim();
+  return group ? `${input.siteUrl}|${group}` : null;
+}
+
+function buildTokenCacheKey(input: Pick<TokenModelProbeInput, 'siteUrl' | 'token'>): string {
+  return `${input.siteUrl}|${input.token}`;
+}
+
+function readCachedModels(input: TokenModelProbeInput, now: number): { hit: boolean; models: string[] | null } {
+  const groupKey = buildGroupCacheKey(input);
+  if (groupKey) {
+    const groupCached = probeCache.get(groupKey);
+    if (groupCached && groupCached.expiresAt > now) return { hit: true, models: groupCached.models };
+  }
+  const cached = probeCache.get(buildTokenCacheKey(input));
+  if (cached && cached.expiresAt > now) return { hit: true, models: cached.models };
+  return { hit: false, models: null };
+}
+
+function writeCachedModels(input: TokenModelProbeInput, models: string[] | null): void {
+  const expiresAt = Date.now() + (models && models.length > 0 ? PROBE_TTL_MS : PROBE_FAILURE_TTL_MS);
+  // 成功才能按分组共享；失败只记在这一个令牌上，避免一个坏 key 拖累同组其它令牌。
+  const groupKey = models && models.length > 0 ? buildGroupCacheKey(input) : null;
+  probeCache.set(groupKey ?? buildTokenCacheKey(input), { expiresAt, models });
+}
 
 /**
  * 按令牌探测可用模型，命中缓存直接返回；失败按短 TTL 缓存，避免每次翻页都打上游。
@@ -79,13 +108,20 @@ export async function probeTokenModelsByTokenId(
 ): Promise<Map<number, string[] | null>> {
   const result = new Map<number, string[] | null>();
   const pending: TokenModelProbeInput[] = [];
+  const seenKeys = new Set<string>();
   const now = Date.now();
   for (const input of inputs) {
     if (!supportsTokenModelProbe(input.platform)) continue;
-    const cached = probeCache.get(`${input.siteUrl}|${input.token}`);
-    if (cached && cached.expiresAt > now) {
+    const cached = readCachedModels(input, now);
+    if (cached.hit) {
       result.set(input.tokenId, cached.models);
       continue;
+    }
+    // 同站点同分组的令牌只探测一次，其余复用结果。
+    const groupKey = buildGroupCacheKey(input);
+    if (groupKey) {
+      if (seenKeys.has(groupKey)) continue;
+      seenKeys.add(groupKey);
     }
     pending.push(input);
   }
@@ -93,11 +129,15 @@ export async function probeTokenModelsByTokenId(
 
   await mapWithConcurrency(pending, PROBE_CONCURRENCY, async (input) => {
     const models = await fetchTokenModels(input.siteUrl, input.token);
-    probeCache.set(`${input.siteUrl}|${input.token}`, {
-      expiresAt: Date.now() + (models ? PROBE_TTL_MS : PROBE_FAILURE_TTL_MS),
-      models,
-    });
+    writeCachedModels(input, models);
     result.set(input.tokenId, models);
+    // 探测成功时把结果回填给同组其它令牌，省掉重复请求。
+    const groupKey = models && models.length > 0 ? buildGroupCacheKey(input) : null;
+    if (groupKey) {
+      for (const candidate of inputs) {
+        if (buildGroupCacheKey(candidate) === groupKey) result.set(candidate.tokenId, models);
+      }
+    }
     return null;
   });
   return result;

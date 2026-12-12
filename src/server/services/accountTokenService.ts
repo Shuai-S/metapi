@@ -803,13 +803,14 @@ async function resolveProbedTokenModels(
   for (const row of rows) {
     if (catalogByAccount.get(row.accounts.id)) continue;
     if (!supportsTokenModelProbe(row.sites.platform)) continue;
-    // 账号或站点已停用时不探测：站点本身可能就是 5xx，探测只会白等。
-    if (row.accounts.status !== 'active' || row.sites.status !== 'active') continue;
+    // 站点停用时探测只会白等；账号过期不代表它的 key 失效，仍然探测。
+    if (row.sites.status !== 'active') continue;
     candidates.push({
       tokenId: row.account_tokens.id,
       platform: row.sites.platform,
       siteUrl: row.sites.url,
       token: row.account_tokens.token,
+      group: (row.account_tokens.tokenGroup || '').trim() || 'default',
     });
   }
   if (candidates.length === 0) return new Map<number, string[] | null>();
