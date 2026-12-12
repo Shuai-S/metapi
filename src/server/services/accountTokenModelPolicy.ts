@@ -55,15 +55,22 @@ export type AccountTokenPricingModel = {
 export function resolveAccountTokenAvailableModels(input: {
   allowlist: string | null | undefined;
   groupValue?: string | null;
+  /** Extra group identifiers for the same token group (display name, stored value); matched by exact equality. */
+  groupAliases?: readonly (string | null | undefined)[];
   models: readonly AccountTokenPricingModel[] | null | undefined;
 }): string[] {
   if (!input.models || input.models.length === 0) return [];
   const groupValue = (input.groupValue ?? '').trim() || DEFAULT_ACCOUNT_TOKEN_GROUP;
+  const groupCandidates = new Set<string>([groupValue]);
+  for (const alias of input.groupAliases ?? []) {
+    const value = (alias ?? '').trim();
+    if (value) groupCandidates.add(value);
+  }
   const allowlist = readAccountTokenModelAllowlist(input.allowlist);
   const available: string[] = [];
   for (const model of input.models) {
     const groups = model.enableGroups && model.enableGroups.length > 0 ? model.enableGroups : [DEFAULT_ACCOUNT_TOKEN_GROUP];
-    if (!groups.includes(groupValue)) continue;
+    if (!groups.some((group) => groupCandidates.has(group))) continue;
     if (allowlist !== null && !allowlist.includes(model.modelName.trim())) continue;
     available.push(model.modelName);
   }

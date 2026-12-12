@@ -2,8 +2,10 @@ import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { catalogByAccount } = vi.hoisted(() => ({
+const { catalogByAccount, fetchCatalogByAccount, fetchCatalogCalls } = vi.hoisted(() => ({
   catalogByAccount: new Map<number, unknown>(),
+  fetchCatalogByAccount: new Map<number, unknown>(),
+  fetchCatalogCalls: [] as number[],
 }));
 
 vi.mock('../../services/modelPricingService.js', async (importOriginal) => {
@@ -11,6 +13,10 @@ vi.mock('../../services/modelPricingService.js', async (importOriginal) => {
   return {
     ...original,
     getCachedModelPricingCatalog: vi.fn((input: { account: { id: number } }) => catalogByAccount.get(input.account.id) ?? null),
+    fetchModelPricingCatalog: vi.fn(async (input: { account: { id: number } }) => {
+      fetchCatalogCalls.push(input.account.id);
+      return fetchCatalogByAccount.get(input.account.id) ?? null;
+    }),
   };
 });
 
@@ -110,6 +116,8 @@ describe('account token paged route', () => {
     ]).run();
 
     catalogByAccount.clear();
+    fetchCatalogByAccount.clear();
+    fetchCatalogCalls.length = 0;
     catalogByAccount.set(1, buildCatalog([
       { modelName: 'claude-3', enableGroups: ['default'] },
       { modelName: 'gpt-4o', enableGroups: ['default', 'vip'] },
@@ -232,5 +240,38 @@ describe('account token paged route', () => {
     expect(accountFive.items.every((item) => item.modelCount === 0)).toBe(true);
     expect(accountFive.items.every((item) => item.modelsPreview.length === 0)).toBe(true);
     expect(accountFive.items.every((item) => item.allowlistInvalid === false)).toBe(true);
+  });
+
+  it('pulls the pricing catalog when the cache is cold so model counts are not zero', async () => {
+    catalogByAccount.clear();
+    // 冷缓存下由列表自己拉一份目录：默认分组 2 个模型，vip 分组只有 gpt-4o，
+    // 而 vip 令牌的 allowlist 正好只放行 gpt-4o。
+    fetchCatalogByAccount.set(1, buildCatalog([
+      { modelName: 'claude-3', enableGroups: ['default'] },
+      { modelName: 'gpt-4o', enableGroups: ['default', 'vip'] },
+    ]));
+
+    const body = await getPage('accountId=1&sort=name&order=asc');
+    const defaultItem = body.items.find((item) => item.id === 1);
+    const vipItem = body.items.find((item) => item.id === 2);
+    expect(defaultItem?.modelCount).toBe(2);
+    expect(defaultItem?.modelsPreview).toEqual(['claude-3', 'gpt-4o']);
+    expect(vipItem?.modelCount).toBe(1);
+    expect(vipItem?.modelsPreview).toEqual(['gpt-4o']);
+    expect(fetchCatalogCalls).toContain(1);
+  });
+
+  it('serves the page from the warm cache without touching the upstream', async () => {
+    const body = await getPage('accountId=1');
+    expect(body.items).toHaveLength(2);
+    expect(fetchCatalogCalls).not.toContain(1);
+  });
+
+  it('keeps the page renderable when the catalog fetch yields nothing', async () => {
+    catalogByAccount.clear();
+    const body = await getPage('accountId=1');
+    expect(body.items).toHaveLength(2);
+    expect(body.items.every((item) => item.modelCount === 0)).toBe(true);
+    expect(fetchCatalogCalls).toContain(1);
   });
 });

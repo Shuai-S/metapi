@@ -2,8 +2,10 @@ import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { catalogByAccount } = vi.hoisted(() => ({
+const { catalogByAccount, fetchCatalogByAccount, fetchCatalogCalls } = vi.hoisted(() => ({
   catalogByAccount: new Map<number, unknown>(),
+  fetchCatalogByAccount: new Map<number, unknown>(),
+  fetchCatalogCalls: [] as number[],
 }));
 
 vi.mock('../../services/modelPricingService.js', async (importOriginal) => {
@@ -11,6 +13,10 @@ vi.mock('../../services/modelPricingService.js', async (importOriginal) => {
   return {
     ...original,
     getCachedModelPricingCatalog: vi.fn((input: { account: { id: number } }) => catalogByAccount.get(input.account.id) ?? null),
+    fetchModelPricingCatalog: vi.fn(async (input: { account: { id: number } }) => {
+      fetchCatalogCalls.push(input.account.id);
+      return fetchCatalogByAccount.get(input.account.id) ?? null;
+    }),
   };
 });
 
@@ -90,6 +96,8 @@ describe('account token model detail route', () => {
     ]).run();
 
     catalogByAccount.clear();
+    fetchCatalogByAccount.clear();
+    fetchCatalogCalls.length = 0;
     catalogByAccount.set(1, buildCatalog([
       { modelName: 'gpt-4o', enableGroups: ['default', 'vip'] },
       { modelName: 'claude-3', enableGroups: ['default'] },
@@ -153,5 +161,17 @@ describe('account token model detail route', () => {
     expect(missing.json()).toEqual({ success: false, message: 'Token not found' });
     const invalid = await app.inject({ method: 'GET', url: '/api/account-tokens/abc/models' });
     expect(invalid.statusCode).toBe(404);
+  });
+
+  it('pulls the pricing catalog when the cache is cold', async () => {
+    catalogByAccount.clear();
+    fetchCatalogByAccount.set(1, buildCatalog([
+      { modelName: 'gpt-4o', enableGroups: ['default', 'vip'] },
+      { modelName: 'claude-3', enableGroups: ['default'] },
+    ]));
+
+    const body = await getModels(1);
+    expect(body.items).toEqual(['claude-3', 'gpt-4o']);
+    expect(fetchCatalogCalls).toContain(1);
   });
 });

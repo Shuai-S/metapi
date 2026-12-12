@@ -16,7 +16,8 @@ import {
   isApiKeyConnection,
 } from './accountExtraConfig.js';
 import { getAccountTokenGroupSnapshotView } from './accountTokenGroupService.js';
-import { getCachedModelPricingCatalog } from './modelPricingService.js';
+import { fetchModelPricingCatalog, getCachedModelPricingCatalog } from './modelPricingService.js';
+import { mapWithConcurrency } from '../shared/async.js';
 import type { ApiTokenGroupInfo } from './platforms/base.js';
 
 type UpstreamApiToken = {
@@ -712,7 +713,46 @@ function resolveAccountTokenPageOrderBy(query: NormalizedAccountTokenPageQuery) 
   }
 }
 
-/** 每页只做两次批量读取：分组快照 + 内存里的定价目录缓存，绝不逐行请求。 */
+const ACCOUNT_TOKEN_CATALOG_FETCH_CONCURRENCY = 6;
+
+function buildCatalogInput(row: AccountTokenPageRowSource) {
+  return {
+    site: { id: row.sites.id, url: row.sites.url, platform: row.sites.platform },
+    account: { id: row.accounts.id, accessToken: row.accounts.accessToken },
+    modelName: '',
+  };
+}
+
+/**
+ * 令牌的模型数完全由定价目录推导，而该缓存过去只在代理计费时被动填充：
+ * 服务重启后目录为空，列表会整页显示 0 个模型。这里按账号去重先读缓存，
+ * 未命中且账号与站点都可用时才向上游拉一次（并发受限），失败按无目录处理。
+ */
+async function resolveTokenModelCatalogs(rows: AccountTokenPageRowSource[]) {
+  const uniqueByAccount = new Map<number, AccountTokenPageRowSource>();
+  for (const row of rows) {
+    if (!uniqueByAccount.has(row.accounts.id)) uniqueByAccount.set(row.accounts.id, row);
+  }
+  const catalogs = new Map<number, ReturnType<typeof getCachedModelPricingCatalog>>();
+  await mapWithConcurrency(
+    [...uniqueByAccount.values()],
+    ACCOUNT_TOKEN_CATALOG_FETCH_CONCURRENCY,
+    async (row) => {
+      const input = buildCatalogInput(row);
+      const cached = getCachedModelPricingCatalog(input);
+      if (cached || row.accounts.status !== 'active' || row.sites.status !== 'active') {
+        catalogs.set(row.accounts.id, cached);
+        return null;
+      }
+      const fetched = await fetchModelPricingCatalog(input).catch(() => null);
+      catalogs.set(row.accounts.id, fetched);
+      return null;
+    },
+  );
+  return catalogs;
+}
+
+/** 每页只做两次批量读取：分组快照 + 定价目录（缓存命中或按需拉取），绝不逐行请求。 */
 async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
   if (rows.length === 0) return [];
 
@@ -723,15 +763,7 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
   }
   const staleAccountIds = new Set(snapshotView.staleAccountIds);
 
-  const catalogByAccount = new Map<number, ReturnType<typeof getCachedModelPricingCatalog>>();
-  for (const row of rows) {
-    if (catalogByAccount.has(row.accounts.id)) continue;
-    catalogByAccount.set(row.accounts.id, getCachedModelPricingCatalog({
-      site: { id: row.sites.id, url: row.sites.url, platform: row.sites.platform },
-      account: { id: row.accounts.id, accessToken: row.accounts.accessToken },
-      modelName: '',
-    }));
-  }
+  const catalogByAccount = await resolveTokenModelCatalogs(rows);
 
   return rows.map((row) => {
     const { token, ...tokenMeta } = row.account_tokens;
@@ -745,6 +777,7 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
     const availableModels = resolveAccountTokenAvailableModels({
       allowlist: tokenMeta.modelAllowlist,
       groupValue: tokenGroup,
+      groupAliases: [groupInfo?.value, groupInfo?.name],
       models: catalog ? catalog.models : null,
     });
 
@@ -844,14 +877,12 @@ export async function listAccountTokenModelsPage(tokenId: number, input: Account
   const groups = snapshotView.snapshots.find((snapshot) => snapshot.accountId === row.accounts.id)?.groups ?? [];
   const groupInfo = groups.find((group) => (group.value || '').trim() === tokenGroup
     || (group.name || '').trim() === tokenGroup) ?? null;
-  const catalog = getCachedModelPricingCatalog({
-    site: { id: row.sites.id, url: row.sites.url, platform: row.sites.platform },
-    account: { id: row.accounts.id, accessToken: row.accounts.accessToken },
-    modelName: '',
-  });
+  const catalogs = await resolveTokenModelCatalogs([row]);
+  const catalog = catalogs.get(row.accounts.id) ?? null;
   const availableModels = resolveAccountTokenAvailableModels({
     allowlist: row.account_tokens.modelAllowlist,
     groupValue: tokenGroup,
+    groupAliases: [groupInfo?.value, groupInfo?.name],
     models: catalog ? catalog.models : null,
   }).slice().sort((left, right) => left.localeCompare(right));
 
