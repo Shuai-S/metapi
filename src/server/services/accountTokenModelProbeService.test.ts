@@ -7,6 +7,12 @@ import {
 
 const fetchMock = vi.fn();
 
+const withSiteProxyRequestInitMock = vi.fn(async (_url: string, init?: Record<string, unknown>) => init ?? {});
+
+vi.mock('./siteProxy.js', () => ({
+  withSiteProxyRequestInit: (url: string, init?: Record<string, unknown>) => withSiteProxyRequestInitMock(url, init),
+}));
+
 function jsonResponse(body: unknown, status = 200) {
   return {
     ok: status >= 200 && status < 300,
@@ -18,6 +24,7 @@ function jsonResponse(body: unknown, status = 200) {
 describe('account token model probe', () => {
   beforeEach(() => {
     clearTokenModelProbeCache();
+    withSiteProxyRequestInitMock.mockClear();
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);
   });
@@ -66,5 +73,15 @@ describe('account token model probe', () => {
     ]);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(byToken.size).toBe(0);
+  });
+
+  it('sends the probe through the site proxy configuration', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ data: [{ id: 'gpt-4o' }] }));
+    await probeTokenModelsByTokenId([
+      { tokenId: 15, platform: 'sub2api', siteUrl: 'https://ss.example.com', token: 'sk-proxy' },
+    ]);
+    expect(withSiteProxyRequestInitMock).toHaveBeenCalledTimes(1);
+    // 代理解析与真实请求必须用同一个 URL，否则出口配置会错位。
+    expect(withSiteProxyRequestInitMock.mock.calls[0]?.[0]).toBe(fetchMock.mock.calls[0]?.[0]);
   });
 });

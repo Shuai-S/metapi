@@ -1,11 +1,12 @@
 import { mapWithConcurrency } from '../shared/async.js';
+import { withSiteProxyRequestInit } from './siteProxy.js';
 
 /** 逐个令牌探测模型时使用的伪分组：探测结果本身就是该令牌可用的模型集合。 */
 export const TOKEN_MODEL_PROBE_GROUP = '__token_probe__';
 
 const PROBE_TTL_MS = 10 * 60 * 1000;
 const PROBE_FAILURE_TTL_MS = 60 * 1000;
-const PROBE_TIMEOUT_MS = 8000;
+const PROBE_TIMEOUT_MS = 12000;
 const PROBE_CONCURRENCY = 6;
 
 /**
@@ -48,10 +49,13 @@ async function fetchTokenModels(siteUrl: string, token: string): Promise<string[
   const trimmed = token.trim();
   if (!trimmed) return null;
   try {
-    const response = await fetch(`${stripTrailingSlashes(siteUrl)}/v1/models`, {
+    const url = `${stripTrailingSlashes(siteUrl)}/v1/models`;
+    // 站点配了系统代理或自定义请求头时要沿用同一条出口，否则容器直连会 ENOTFOUND。
+    const init = await withSiteProxyRequestInit(url, {
       headers: { Authorization: `Bearer ${trimmed}` },
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     });
+    const response = await fetch(url, init as RequestInit);
     if (!response.ok) return null;
     return extractProbeModels(await response.json());
   } catch {

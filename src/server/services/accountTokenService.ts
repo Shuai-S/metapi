@@ -727,6 +727,8 @@ const ACCOUNT_TOKEN_CATALOG_FETCH_CONCURRENCY = 12;
 const ACCOUNT_TOKEN_CATALOG_WAIT_MS = 2500;
 /** 列表不等待目录，但后台请求本身要留足时间：慢代理下 8 秒常常不够 20 行目录。 */
 const ACCOUNT_TOKEN_CATALOG_FETCH_TIMEOUT_MS = 20000;
+/** 逐个令牌探测同样不阻塞首屏：超时就先按「暂无模型信息」渲染，后台结果进缓存。 */
+const ACCOUNT_TOKEN_PROBE_WAIT_MS = 2500;
 
 function waitWithin<T>(promise: Promise<T>, ms: number): Promise<T | null> {
   return new Promise((resolve) => {
@@ -801,6 +803,8 @@ async function resolveProbedTokenModels(
   for (const row of rows) {
     if (catalogByAccount.get(row.accounts.id)) continue;
     if (!supportsTokenModelProbe(row.sites.platform)) continue;
+    // 账号或站点已停用时不探测：站点本身可能就是 5xx，探测只会白等。
+    if (row.accounts.status !== 'active' || row.sites.status !== 'active') continue;
     candidates.push({
       tokenId: row.account_tokens.id,
       platform: row.sites.platform,
@@ -809,7 +813,8 @@ async function resolveProbedTokenModels(
     });
   }
   if (candidates.length === 0) return new Map<number, string[] | null>();
-  return probeTokenModelsByTokenId(candidates);
+  return (await waitWithin(probeTokenModelsByTokenId(candidates), ACCOUNT_TOKEN_PROBE_WAIT_MS))
+    ?? new Map<number, string[] | null>();
 }
 
 function resolveAvailableModelsForRow(
