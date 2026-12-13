@@ -4,7 +4,7 @@ import {
   resolveAccountTokenGroupSnapshotTtlMs,
   isAccountTokenGroupRefreshRunning,
   startAccountTokenGroupRefresh,
-} from './accountTokenGroupService.js';
+} from './accountTokenGroupSnapshot.js';
 
 /** 定时任务的轮询粒度：每分钟检查一次是否有快照过期。 */
 export const ACCOUNT_TOKEN_GROUP_REFRESH_SCHEDULER_TICK_MS = 60_000;

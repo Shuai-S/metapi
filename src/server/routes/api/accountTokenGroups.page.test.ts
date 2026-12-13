@@ -1,24 +1,18 @@
 import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AccountTokenGroupPagePayload as GroupPageBody } from '../../shared/accountTokenGroups.js';
 
 type DbModule = typeof import('../../db/index.js');
 
-type GroupPageBody = {
-  items: Array<{
-    accountId: number;
-    accountName: string;
-    siteName: string;
-    group: string;
-    groupName: string;
-    rateMultiplier: number | null;
-    status: string;
-  }>;
-  total: number;
-  page: number;
-  pageSize: number;
-  hasMore: boolean;
-};
+vi.mock('../../services/accountGroupModelService.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../services/accountGroupModelService.js')>();
+  return {
+    ...original,
+    listAccountGroupModelRecords: vi.fn(original.listAccountGroupModelRecords),
+    requestAccountGroupModelRefresh: vi.fn(),
+  };
+});
 
 function storedGroups(groups: Array<{ value: string; name?: string; rateMultiplier?: number }>): string {
   return JSON.stringify({
@@ -41,6 +35,7 @@ describe('account token group page endpoint', { timeout: 20_000 }, () => {
   });
 
   beforeEach(async () => {
+    vi.clearAllMocks();
     await db.delete(schema.accountGroupModels).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
@@ -137,6 +132,60 @@ describe('account token group page endpoint', { timeout: 20_000 }, () => {
     const clampedBody = clamped.json() as GroupPageBody;
     expect(clampedBody.pageSize).toBe(20);
     expect(clampedBody.page).toBe(1);
+  });
+
+  it('queues only distinct pending accounts from the filtered, sorted and clamped page', async () => {
+    const { listAccountGroupModelRecords, requestAccountGroupModelRefresh } = await import('../../services/accountGroupModelService.js');
+    const site = await seedSite();
+    const outside = await seedSite('Other Site');
+    const account = (username: string, groups: string[], siteId = site.id) => ({
+      siteId, username,
+      accessToken: 'session', credentialMode: 'session',
+      extraConfig: groups.length ? storedGroups(groups.map((value) => ({ value }))) : null,
+    });
+    const [first, second, missing, hidden] = await db.insert(schema.accounts).values([
+      account('visible-z', Array.from({ length: 10 }, (_, index) => `group-${index}`)),
+      account('visible-b', ['one', 'two']),
+      account('visible-a', []),
+      account('hidden', ['hidden-group']),
+      account('visible-other', ['outside'], outside.id),
+      { ...account('visible-api', ['proxy']), credentialMode: 'apikey' },
+    ]).returning().all();
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/account-token-groups/page?siteId=${site.id}&q=visible&sort=account&order=desc&pageSize=10&page=99`,
+    });
+    const body = response.json<GroupPageBody>();
+    expect(body).toMatchObject({
+      total: 13, page: 2, hasMore: false,
+      stats: { eligibleAccountCount: 4, groupRowCount: 13, pendingAccountCount: 1, failedAccountCount: 0 },
+    });
+    expect(body.items.map((row) => row.accountId)).toEqual([second.id, second.id, missing.id]);
+    expect(requestAccountGroupModelRefresh).toHaveBeenCalledExactlyOnceWith([second.id]);
+    expect(listAccountGroupModelRecords).toHaveBeenCalledExactlyOnceWith(
+      expect.arrayContaining([first.id, second.id, hidden.id]),
+    );
+    expect(vi.mocked(listAccountGroupModelRecords).mock.calls[0][0]).toHaveLength(3);
+  });
+
+  it('does not queue off-screen pending groups for status, model or empty results', async () => {
+    const { requestAccountGroupModelRefresh } = await import('../../services/accountGroupModelService.js');
+    const site = await seedSite();
+    const [ready] = await db.insert(schema.accounts).values([
+      { siteId: site.id, username: 'cached', accessToken: 'session', extraConfig: storedGroups([{ value: 'vip' }]) },
+      { siteId: site.id, username: 'pending', accessToken: 'session', extraConfig: storedGroups([{ value: 'basic' }]) },
+      { siteId: site.id, username: 'empty', accessToken: 'session' },
+    ]).returning().all();
+    await db.insert(schema.accountGroupModels).values({
+      accountId: ready.id, siteId: site.id, groupValue: 'vip', models: JSON.stringify(['gpt-4o']),
+      modelCount: 1, source: 'pricing', status: 'ready',
+    }).run();
+    for (const [query, total] of [['status=missing', 1], ['model=gpt', 1], ['q=absent', 0]] as const) {
+      const response = await app.inject({ method: 'GET', url: `/api/account-token-groups/page?${query}` });
+      expect(response.json<GroupPageBody>().total).toBe(total);
+    }
+    expect(requestAccountGroupModelRefresh).not.toHaveBeenCalled();
   });
 
   it('filters by model names through the dedicated model param', async () => {

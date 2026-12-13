@@ -1,9 +1,10 @@
 import { errorMessage } from '../shared/errors.js';
 import {
+  clearPendingAccountGroupModelRefresh,
   getAccountGroupModelRefreshState,
-  resetRequestStateForTests,
   resolveAccountGroupModelTtlMs,
   startAccountGroupModelRefresh,
+  waitForAccountGroupModelRefresh,
 } from './accountGroupModelService.js';
 
 /** 定时任务的轮询粒度：每分钟检查一次模型目录是否到了刷新周期。 */
@@ -67,13 +68,14 @@ export function startAccountGroupModelRefreshScheduler(
 
 export async function stopAccountGroupModelRefreshScheduler(): Promise<void> {
   clearSchedulerTimer();
+  clearPendingAccountGroupModelRefresh();
   if (refreshPassInFlight) {
     await refreshPassInFlight;
   }
+  await waitForAccountGroupModelRefresh();
 }
 
 export async function __resetAccountGroupModelRefreshSchedulerForTests(): Promise<void> {
   await stopAccountGroupModelRefreshScheduler();
   refreshPassInFlight = null;
-  resetRequestStateForTests();
 }

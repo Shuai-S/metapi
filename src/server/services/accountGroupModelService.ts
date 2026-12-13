@@ -3,8 +3,7 @@ import { config } from '../config.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { mapWithConcurrency } from '../shared/async.js';
 import { errorMessage } from '../shared/errors.js';
-import { isApiKeyConnection } from './accountExtraConfig.js';
-import { getAccountTokenGroupSnapshotView } from './accountTokenGroupService.js';
+import { loadAccountTokenGroupSnapshotIndex, type AccountSiteRow } from './accountTokenGroupSnapshot.js';
 import { listAccountTokenGroupModels } from './accountTokenModelPolicy.js';
 import { probeTokenModelsByTokenId, supportsTokenModelProbe } from './accountTokenModelProbeService.js';
 import { fetchModelPricingCatalog } from './modelPricingService.js';
@@ -41,10 +40,6 @@ export type AccountGroupModelRecord = {
 };
 
 type AccountGroupModelRow = typeof schema.accountGroupModels.$inferSelect;
-type AccountSiteRow = {
-  accounts: typeof schema.accounts.$inferSelect;
-  sites: typeof schema.sites.$inferSelect;
-};
 type TokenGroupRow = {
   id: number;
   token: string;
@@ -154,12 +149,7 @@ export async function waitForAccountGroupModelRefresh(): Promise<void> {
 export function resetAccountGroupModelRefreshStateForTests(): void {
   activeRefresh = null;
   lastRefreshAt = null;
-  lastRequestAt = 0;
-}
-
-/** 测试用：只重置「页面触发补刷」的节流时间戳。 */
-export function resetRequestStateForTests(): void {
-  lastRequestAt = 0;
+  clearPendingAccountGroupModelRefresh();
 }
 
 function isTokenUsable(token: TokenGroupRow): boolean {
@@ -171,17 +161,6 @@ function pickGroupToken(tokens: TokenGroupRow[], groupValue: string): TokenGroup
   if (candidates.length === 0) return null;
   const enabled = candidates.find((token) => token.enabled !== false);
   return enabled ?? candidates[0];
-}
-
-async function listAccountSiteRows(accountIds?: readonly number[]): Promise<AccountSiteRow[]> {
-  const ids = accountIds ? [...new Set(accountIds)] : null;
-  if (ids && ids.length === 0) return [];
-  const query = db.select()
-    .from(schema.accounts)
-    .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id));
-  return ids
-    ? await query.where(inArray(schema.accounts.id, ids)).all()
-    : await query.all();
 }
 
 async function listTokenRowsByAccount(accountIds: readonly number[]): Promise<Map<number, TokenGroupRow[]>> {
@@ -430,22 +409,14 @@ async function runRefresh(options: {
   const startedAt = Date.now();
   const now = options.now ?? startedAt;
   const ttlMs = resolveAccountGroupModelTtlMs();
-  const rows = (await listAccountSiteRows(options.accountIds))
-    .filter((row) => row.accounts && row.sites)
-    .filter((row) => !isApiKeyConnection(row.accounts))
-    // 站点停用时不发上游请求：旧结果继续展示，等站点恢复后再刷新。
-    .filter((row) => row.sites.status === 'active');
-
+  const { rows: eligibleRows, snapshotByAccountId } = await loadAccountTokenGroupSnapshotIndex({ accountIds: options.accountIds });
+  // 站点停用时不发上游请求：旧结果继续展示，等站点恢复后再刷新。
+  const rows = eligibleRows.filter((row) => row.sites.status === 'active');
   const accountIds = rows.map((row) => row.accounts.id);
-  const [snapshotView, tokensByAccount, existingByAccount] = await Promise.all([
-    getAccountTokenGroupSnapshotView({ ttlMs, now }),
+  const [tokensByAccount, existingByAccount] = await Promise.all([
     listTokenRowsByAccount(accountIds),
     listAccountGroupModelRecords(accountIds),
   ]);
-  const groupsByAccount = new Map<number, ApiTokenGroupInfo[]>();
-  for (const snapshot of snapshotView.snapshots) {
-    groupsByAccount.set(snapshot.accountId, snapshot.groups);
-  }
 
   let refreshedAccounts = 0;
   let writtenGroups = 0;
@@ -456,10 +427,12 @@ async function runRefresh(options: {
   await mapWithConcurrency(rows, ACCOUNT_GROUP_MODEL_REFRESH_CONCURRENCY, async (row) => {
     const accountId = row.accounts.id;
     try {
-      const { values: targetGroups } = resolveGroupTargets(groupsByAccount.get(accountId) ?? [], tokensByAccount.get(accountId) ?? []);
+      const groups = snapshotByAccountId.get(accountId)?.groups ?? [];
+      const tokens = tokensByAccount.get(accountId) ?? [];
+      const { values: targetGroups } = resolveGroupTargets(groups, tokens);
       const records = await refreshOneAccount(row, {
-        tokens: tokensByAccount.get(accountId) ?? [],
-        groups: groupsByAccount.get(accountId) ?? [],
+        tokens,
+        groups,
         existing: existingByAccount.get(accountId) ?? new Map(),
         force: options.force === true,
         now,
@@ -480,7 +453,8 @@ async function runRefresh(options: {
     return null;
   });
 
-  lastRefreshAt = Date.now();
+  // 局部补刷不改变全量巡检的到期时间。
+  if (!options.accountIds) lastRefreshAt = Date.now();
   return {
     scannedAccounts: rows.length,
     refreshedAccounts,
@@ -493,18 +467,39 @@ async function runRefresh(options: {
 }
 
 const REQUEST_THROTTLE_MS = 30_000;
-let lastRequestAt = 0;
+const pendingAccountIds = new Set<number>();
+let requestTimer: ReturnType<typeof setTimeout> | null = null;
+let lastRequestAt: number | null = null;
 
-/**
- * 页面发现某些账号还没有落库结果时调用：只在对应用户可见账号上补一次，
- * 30 秒内最多触发一次，避免每次翻页都打一轮上游。
- */
-export function requestAccountGroupModelRefresh(accountIds: readonly number[]): void {
-  if (accountIds.length === 0) return;
+export function clearPendingAccountGroupModelRefresh(): void {
+  if (requestTimer) clearTimeout(requestTimer);
+  requestTimer = null;
+  pendingAccountIds.clear();
+  lastRequestAt = null;
+}
+
+function flushPendingAccountGroupModelRefresh(): void {
+  if (activeRefresh || requestTimer || pendingAccountIds.size === 0) return;
   const now = Date.now();
-  if (activeRefresh || now - lastRequestAt < REQUEST_THROTTLE_MS) return;
+  const delay = lastRequestAt === null ? 0 : lastRequestAt + REQUEST_THROTTLE_MS - now;
+  if (delay > 0) {
+    requestTimer = setTimeout(() => {
+      requestTimer = null;
+      flushPendingAccountGroupModelRefresh();
+    }, delay);
+    requestTimer.unref();
+    return;
+  }
+  const accountIds = [...pendingAccountIds];
+  pendingAccountIds.clear();
   lastRequestAt = now;
   void startAccountGroupModelRefresh({ accountIds });
+}
+
+/** 快速翻页或已有任务在跑时合并下一批账号，页面补刷 30 秒内最多启动一次。 */
+export function requestAccountGroupModelRefresh(accountIds: readonly number[]): void {
+  for (const accountId of accountIds) pendingAccountIds.add(accountId);
+  flushPendingAccountGroupModelRefresh();
 }
 
 /** 启动一轮后台刷新；已有任务在跑时直接复用，绝不并发跑两轮。 */
@@ -537,6 +532,7 @@ export function startAccountGroupModelRefresh(options: {
     })
     .finally(() => {
       activeRefresh = null;
+      flushPendingAccountGroupModelRefresh();
     });
   return activeRefresh;
 }
