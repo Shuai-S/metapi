@@ -598,6 +598,8 @@ export type AccountTokenPageQuery = {
   page?: unknown;
   pageSize?: unknown;
   q?: unknown;
+  /** 模型关键词：命中该令牌所在分组已落库的模型名。 */
+  model?: unknown;
   accountId?: unknown;
   tokenGroup?: unknown;
   enabled?: unknown;
@@ -609,6 +611,7 @@ type NormalizedAccountTokenPageQuery = {
   page: number;
   pageSize: number;
   q: string;
+  model: string;
   accountId?: number;
   tokenGroup?: string;
   enabled?: boolean;
@@ -657,6 +660,7 @@ function normalizeAccountTokenPageQuery(input: AccountTokenPageQuery): Normalize
     page: parsePositiveInteger(input.page) ?? 1,
     pageSize: normalizeAccountTokenPageSize(input.pageSize),
     q: typeof input.q === 'string' ? input.q.trim() : '',
+    model: typeof input.model === 'string' ? input.model.trim() : '',
     sort: normalizeAccountTokenPageSort(input.sort),
     order: normalizeAccountTokenPageOrder(input.order),
   };
@@ -690,19 +694,24 @@ function buildAccountTokenPageWhere(query: NormalizedAccountTokenPageQuery): SQL
   }
   if (query.q) {
     const pattern = `%${escapeAccountTokenLikePattern(query.q.toLowerCase())}%`;
-    // 关键词同时搜「分组下的模型」：命中模型名时列出该分组的全部令牌。
-    const modelMatch = sql`exists (select 1 from ${schema.accountGroupModels}
-      where ${schema.accountGroupModels.accountId} = ${schema.accountTokens.accountId}
-        and lower(${schema.accountGroupModels.groupValue}) = lower(coalesce(nullif(trim(${schema.accountTokens.tokenGroup}), ''), 'default'))
-        and lower(${schema.accountGroupModels.models}) like ${pattern} escape '!')`;
+    // 关键词只搜令牌自身与所属账号/站点；模型名有独立输入框（query.model），
+    // 两个条件各自成条，避免把「搜模型」混进通用搜索。
     const search = or(
       sql`lower(${schema.accountTokens.name}) like ${pattern} escape '!'`,
       sql`lower(coalesce(${schema.accountTokens.tokenGroup}, '')) like ${pattern} escape '!'`,
       sql`lower(${schema.accounts.username}) like ${pattern} escape '!'`,
       sql`lower(${schema.sites.name}) like ${pattern} escape '!'`,
-      modelMatch,
     );
     if (search) conditions.push(search);
+  }
+  if (query.model) {
+    const modelPattern = `%${escapeAccountTokenLikePattern(query.model.toLowerCase())}%`;
+    // 模型名落在「账号 × 分组」快照上：命中时列出该分组的全部令牌。
+    const modelMatch = sql`exists (select 1 from ${schema.accountGroupModels}
+      where ${schema.accountGroupModels.accountId} = ${schema.accountTokens.accountId}
+        and lower(${schema.accountGroupModels.groupValue}) = lower(coalesce(nullif(trim(${schema.accountTokens.tokenGroup}), ''), 'default'))
+        and lower(${schema.accountGroupModels.models}) like ${modelPattern} escape '!')`;
+    if (modelMatch) conditions.push(modelMatch);
   }
   return and(...conditions);
 }

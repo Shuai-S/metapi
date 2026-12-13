@@ -41,6 +41,7 @@ describe('account token group page endpoint', { timeout: 20_000 }, () => {
   });
 
   beforeEach(async () => {
+    await db.delete(schema.accountGroupModels).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
   });
@@ -136,5 +137,37 @@ describe('account token group page endpoint', { timeout: 20_000 }, () => {
     const clampedBody = clamped.json() as GroupPageBody;
     expect(clampedBody.pageSize).toBe(20);
     expect(clampedBody.page).toBe(1);
+  });
+
+  it('filters by model names through the dedicated model param', async () => {
+    const site = await seedSite();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'model-user',
+      accessToken: '{{SECRET_7nlbkzvk}}',
+      credentialMode: 'session',
+      status: 'active',
+      extraConfig: storedGroups([
+        { value: 'vip', name: 'VIP', rateMultiplier: 1.5 },
+        { value: 'default', name: '默认', rateMultiplier: 1 },
+      ]),
+    }).returning().get();
+    await db.insert(schema.accountGroupModels).values([
+      { accountId: account.id, siteId: site.id, groupValue: 'vip', models: JSON.stringify(['claude-3', 'gpt-4o']), modelCount: 2, source: 'pricing', status: 'ready' },
+      { accountId: account.id, siteId: site.id, groupValue: 'default', models: JSON.stringify(['gemini-pro']), modelCount: 1, source: 'pricing', status: 'ready' },
+    ]).run();
+
+    const byModel = await app.inject({ method: 'GET', url: '/api/account-token-groups/page?model=gpt' });
+    const byModelBody = byModel.json() as GroupPageBody;
+    expect(byModelBody.total).toBe(1);
+    expect(byModelBody.items[0].group).toBe('vip');
+
+    // 模型名不再混进 q：关键词只看账号/站点/分组/描述。
+    const keywordOnly = await app.inject({ method: 'GET', url: '/api/account-token-groups/page?q=gpt' });
+    expect((keywordOnly.json() as GroupPageBody).total).toBe(0);
+
+    const combined = await app.inject({ method: 'GET', url: '/api/account-token-groups/page?q=model-user&model=gemini' });
+    const combinedBody = combined.json() as GroupPageBody;
+    expect(combinedBody.items.map((row) => row.group)).toEqual(['default']);
   });
 });

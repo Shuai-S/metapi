@@ -143,6 +143,16 @@ describe('account token paged route', () => {
     expect((await getPage('q=' + encodeURIComponent('%') + '&accountId=1')).total).toBe(0);
   });
 
+  it('matches model names only through the dedicated model param', async () => {
+    // 模型名不再混进 q：关键词搜索只看令牌名/分组/账号/站点。
+    expect((await getPage('q=' + encodeURIComponent('gpt-4o'))).total).toBe(0);
+    // model 命中「账号 × 分组」落库清单，分组下的令牌全部列出。
+    expect((await getPage('model=' + encodeURIComponent('gpt-4o'))).items.map((item) => item.id)).toEqual([5, 2, 1]);
+    expect((await getPage('model=' + encodeURIComponent('claude'))).items.map((item) => item.id)).toEqual([1]);
+    expect((await getPage('model=' + encodeURIComponent('claude') + '&q=alpha')).items.map((item) => item.id)).toEqual([1]);
+    expect((await getPage('model=' + encodeURIComponent('no-such-model'))).total).toBe(0);
+  });
+
   it('clamps out-of-range pages and keeps the pageSize whitelist', async () => {
     await db.delete(schema.accountTokens).run();
     const rows = Array.from({ length: 25 }, (_value, index) => ({

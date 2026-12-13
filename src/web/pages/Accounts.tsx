@@ -245,6 +245,7 @@ export default function Accounts() {
     resetKey: connectionListQueryKey(connectionsQuery),
   });
   const [groupSearch, setGroupSearch] = useState("");
+  const [groupModelSearch, setGroupModelSearch] = useState("");
   const [groupStatusFilter, setGroupStatusFilter] = useState("all");
   const [groupSiteFilter, setGroupSiteFilter] = useState("all");
   const [groupSort, setGroupSort] = useState<{
@@ -259,7 +260,7 @@ export default function Accounts() {
     total: groupPageTotal,
     defaultPageSize: 20,
     urlSync: activeSegment === "groups",
-    resetKey: `${groupSearch}|${groupStatusFilter}|${groupSiteFilter}|${groupSort.field}|${groupSort.order}`,
+    resetKey: `${groupSearch}|${groupModelSearch}|${groupStatusFilter}|${groupSiteFilter}|${groupSort.field}|${groupSort.order}`,
   });
   const [accountGroupsLoading, setAccountGroupsLoading] = useState(false);
   const [accountGroupsRefreshing, setAccountGroupsRefreshing] = useState(false);
@@ -608,6 +609,7 @@ export default function Accounts() {
         page: groupPagination.page,
         pageSize: groupPagination.pageSize,
         q: groupSearch.trim() || undefined,
+        model: groupModelSearch.trim() || undefined,
         siteId: groupSiteFilter === "all" ? undefined : Number(groupSiteFilter),
         status: groupStatusFilter === "all" ? undefined : groupStatusFilter,
         sort: groupSort.field,
@@ -677,7 +679,7 @@ export default function Accounts() {
     [groupPageItems],
   );
   const visibleGroupRows = groupPageRows;
-  const hasGroupSearch = groupSearch.trim().length > 0;
+  const hasGroupSearch = groupSearch.trim().length > 0 || groupModelSearch.trim().length > 0;
   const groupSummary = groupStats
     ? [
         `${groupStats.eligibleAccountCount ?? 0} 账号`,
@@ -708,6 +710,7 @@ export default function Accounts() {
     groupPagination.page,
     groupPagination.pageSize,
     groupSearch,
+    groupModelSearch,
     groupStatusFilter,
     groupSiteFilter,
     groupSort.field,
@@ -1968,10 +1971,11 @@ export default function Accounts() {
     </div>
   );
 
-  const connectionFilters: ToolbarFilter[] = [
+const connectionFilters: ToolbarFilter[] = [
     {
       key: "health",
       label: "全部连通性",
+      width: 150,
       value: connectionsQuery.health ?? "all",
       options: [
         { value: "all", label: "全部连通性" },
@@ -1986,6 +1990,7 @@ export default function Accounts() {
     {
       key: "balanceStatus",
       label: "全部余额状态",
+      width: 150,
       value: connectionsQuery.balanceStatus ?? "all",
       options: [
         { value: "all", label: "全部余额状态" },
@@ -2000,6 +2005,7 @@ export default function Accounts() {
     {
       key: "credentialMode",
       label: "全部连接方式",
+      width: 150,
       value: connectionsQuery.credentialMode ?? "all",
       options: [
         { value: "all", label: "全部连接方式" },
@@ -2011,6 +2017,7 @@ export default function Accounts() {
     {
       key: "checkin",
       label: "全部签到",
+      width: 150,
       value: connectionsQuery.checkin ?? "all",
       options: [
         { value: "all", label: "全部签到" },
@@ -2022,6 +2029,7 @@ export default function Accounts() {
     {
       key: "hideDisabled",
       label: "含已禁用",
+      width: 132,
       value: connectionsQuery.hideDisabled ? "enabled" : "all",
       options: [
         { value: "all", label: "含已禁用" },
@@ -2074,7 +2082,7 @@ export default function Accounts() {
         ? {
             value: groupSearch,
             onChange: setGroupSearch,
-            placeholder: "搜索账号 / 站点 / 分组 / 模型",
+            placeholder: "搜索账号 / 站点 / 分组",
             testId: "account-groups-search-input",
           }
         : {
@@ -2085,6 +2093,20 @@ export default function Accounts() {
             mobileTestId: "accounts-mobile-search-input",
           };
 
+  // 模型关键词单独一个输入框：令牌页与分组页都能按模型名过滤，连接页没有模型维度。
+  const toolbarSecondarySearch =
+    activeSegment === "tokens"
+      ? embeddedTokenToolbar?.modelSearch
+      : activeSegment === "groups"
+        ? {
+            value: groupModelSearch,
+            onChange: setGroupModelSearch,
+            placeholder: "搜索模型名称",
+            testId: "account-groups-model-search-input",
+            mobileTestId: "account-groups-mobile-model-search-input",
+          }
+        : undefined;
+
   const toolbarFilters: ToolbarFilter[] =
     activeSegment === "tokens"
       ? (embeddedTokenToolbar?.filters ?? [])
@@ -2093,6 +2115,7 @@ export default function Accounts() {
             {
               key: "site",
               label: "全部站点",
+              width: 150,
               value: groupSiteFilter,
               options: groupSiteOptions,
               onChange: setGroupSiteFilter,
@@ -2100,6 +2123,7 @@ export default function Accounts() {
             {
               key: "status",
               label: "全部状态",
+              width: 150,
               value: groupStatusFilter,
               options: [
                 { value: "all", label: "全部状态" },
@@ -2128,17 +2152,29 @@ export default function Accounts() {
         : connectionSummary;
 
   const toolbarDirty =
-    activeSegment !== "connections"
-      ? false
-      : accountSearch.trim() !== "" ||
+    activeSegment === "connections"
+      ? accountSearch.trim() !== "" ||
         connectionsQuery.health !== null ||
         connectionsQuery.balanceStatus !== null ||
         connectionsQuery.credentialMode !== null ||
         connectionsQuery.checkin !== null ||
         connectionsQuery.sort !== "custom" ||
-        connectionsQuery.order !== "asc";
+        connectionsQuery.order !== "asc"
+      : activeSegment === "groups"
+        ? groupSearch.trim() !== "" ||
+          groupModelSearch.trim() !== "" ||
+          groupSiteFilter !== "all" ||
+          groupStatusFilter !== "all"
+        : false;
 
   const handleToolbarReset = () => {
+    if (activeSegment === "groups") {
+      setGroupSearch("");
+      setGroupModelSearch("");
+      setGroupSiteFilter("all");
+      setGroupStatusFilter("all");
+      return;
+    }
     if (activeSegment !== "connections") return;
     updateConnectionQuery({
       q: "",
@@ -2200,6 +2236,7 @@ export default function Accounts() {
         primary={toolbarPrimary}
         tabs={segmentTabs}
         search={toolbarSearch}
+        secondarySearch={toolbarSecondarySearch}
         filters={toolbarFilters}
         more={toolbarMore}
         onReset={handleToolbarReset}

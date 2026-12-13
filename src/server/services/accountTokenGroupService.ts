@@ -364,6 +364,8 @@ export type AccountTokenGroupPageOptions = {
   page?: number;
   pageSize?: number;
   q?: string;
+  /** 模型关键词：命中该「账号 × 分组」已落库的模型名。 */
+  model?: string;
   sort?: string;
   order?: string;
   siteId?: number;
@@ -515,6 +517,7 @@ export async function getAccountTokenGroupPage(
   }
 
   const query = (options.q ?? '').trim().toLowerCase();
+  const modelQuery = (options.model ?? '').trim().toLowerCase();
   // 还没有落库模型的行立刻补一轮后台刷新（内部节流），本次响应先按 pending 返回。
   if (items.some((item) => item.modelStatus === 'pending' && item.group !== '')) {
     requestAccountGroupModelRefresh([...new Set(items.filter((item) => item.modelStatus === 'pending').map((item) => item.accountId))]);
@@ -533,7 +536,9 @@ export async function getAccountTokenGroupPage(
   const statusFilter = (ACCOUNT_TOKEN_GROUP_ROW_STATUSES as readonly string[]).includes(options.status ?? '')
     ? (options.status as AccountTokenGroupRowStatus)
     : null;
-  const matched = query
+  // 通用关键词只搜账号/站点/分组元信息；模型名走独立的 model 参数，
+  // 这样页面上「搜索」与「搜索模型」是两个输入框，互不干扰。
+  const keywordMatched = query
     ? items.filter((item) => [
         item.accountName,
         item.siteName,
@@ -542,9 +547,12 @@ export async function getAccountTokenGroupPage(
         item.description ?? '',
         item.platform,
         String(item.accountId),
-      ].some((value) => value.toLowerCase().includes(query))
-      || (modelsByRowKey.get(`${item.accountId}:${item.group}`) ?? []).some((model) => model.toLowerCase().includes(query)))
+      ].some((value) => value.toLowerCase().includes(query)))
     : items;
+  const matched = modelQuery
+    ? keywordMatched.filter((item) => (modelsByRowKey.get(`${item.accountId}:${item.group}`) ?? [])
+        .some((model) => model.toLowerCase().includes(modelQuery)))
+    : keywordMatched;
   const filtered = statusFilter
     ? matched.filter((item) => item.status === statusFilter)
     : matched;

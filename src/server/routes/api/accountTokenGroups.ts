@@ -8,6 +8,8 @@ type AccountTokenGroupPageQuery = {
   page?: string;
   pageSize?: string;
   q?: string;
+  /** 模型关键词：命中该「账号 × 分组」已落库的模型名。 */
+  model?: string;
   sort?: string;
   order?: string;
   siteId?: string;
@@ -37,6 +39,7 @@ export async function accountTokenGroupsRoutes(app: FastifyInstance) {
       page: toPositiveInteger(query.page),
       pageSize: toPositiveInteger(query.pageSize),
       q: query.q,
+      model: query.model,
       sort: query.sort,
       order: query.order,
       siteId: toPositiveInteger(query.siteId),

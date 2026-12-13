@@ -74,9 +74,10 @@ export default function GroupModelsModal({ target, onClose }: GroupModelsModalPr
     <CenteredModal
       open={Boolean(target)}
       onClose={onClose}
+      closeOnEscape
       title={`分组模型${target?.groupName ? ` · ${target.groupName}` : ''}`}
       maxWidth={640}
-      bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+      bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12, overflow: 'hidden', minHeight: 0, flex: '1 1 auto' }}
     >
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <span className="badge badge-muted" style={{ fontSize: 11 }}>
@@ -106,7 +107,8 @@ export default function GroupModelsModal({ target, onClose }: GroupModelsModalPr
           setPage(1);
         }}
       />
-      <div style={{ minHeight: 120, maxHeight: 'min(50vh, 440px)', overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
+      {/* 只有模型列表自己滚动：正文不滚、标题/搜索/分页不动，列表再用 maxHeight 限制高度。 */}
+      <div style={{ flex: '1 1 auto', minHeight: 0, maxHeight: 'min(50vh, 440px)', overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
         {loading ? (
           <div style={{ padding: 24, textAlign: 'center' }}><span className="spinner spinner-sm" /></div>
         ) : detail?.models.length ? (

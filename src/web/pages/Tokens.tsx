@@ -45,6 +45,8 @@ type SyncStatus = 'success' | 'skipped' | 'failed';
 /** 嵌入父页（Accounts「账号令牌」页签）时上报的工具栏描述，由 ListToolbar 统一渲染。 */
 export type TokensEmbeddedToolbar = {
   search: ToolbarSearch;
+  /** 模型关键词单独一个输入框：主搜索不再兼搜模型名。 */
+  modelSearch?: ToolbarSearch;
   filters: ToolbarFilter[];
   /** 排序已改为表头点击，工具栏不再有排序下拉。 */
   more?: { items: ToolbarMoreItem[] };
@@ -1046,9 +1048,16 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
     search: {
       value: tokenQuery.q,
       onChange: (next) => updateTokenQuery({ q: next }),
-      placeholder: '搜索令牌名称 / 分组 / 账号 / 站点 / 模型',
+      placeholder: '搜索令牌名称 / 分组 / 账号 / 站点',
       testId: 'tokens-search-input',
       mobileTestId: 'tokens-mobile-search-input',
+    },
+    modelSearch: {
+      value: tokenQuery.model,
+      onChange: (next) => updateTokenQuery({ model: next }),
+      placeholder: '搜索模型名称',
+      testId: 'tokens-model-search-input',
+      mobileTestId: 'tokens-mobile-model-search-input',
     },
     filters: [
       {
@@ -1828,9 +1837,10 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
       <CenteredModal
         open={Boolean(modelDetailTarget)}
         onClose={() => setModelDetailTarget(null)}
+        closeOnEscape
         title={`模型详情${modelDetailTarget?.name ? ` · ${modelDetailTarget.name}` : ''}`}
         maxWidth={640}
-        bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+        bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12, overflow: 'hidden', minHeight: 0, flex: '1 1 auto' }}
       >
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <span className="badge badge-muted" style={{ fontSize: 11 }}>
@@ -1860,7 +1870,8 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
             setModelDetailPage(1);
           }}
         />
-        <div style={{ minHeight: 120, maxHeight: 'min(50vh, 440px)', overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
+        {/* 只有模型列表自己滚动：正文不滚、标题/搜索/分页不动，列表再用 maxHeight 限制高度。 */}
+        <div style={{ flex: '1 1 auto', minHeight: 0, maxHeight: 'min(50vh, 440px)', overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
           {modelDetailLoading ? (
             <div style={{ padding: 24, textAlign: 'center' }}><span className="spinner spinner-sm" /></div>
           ) : (modelDetail?.items?.length ? (

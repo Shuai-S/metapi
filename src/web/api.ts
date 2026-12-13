@@ -784,6 +784,8 @@ export type AccountTokenPageQuery = {
   page?: number;
   pageSize?: number;
   q?: string;
+  /** 模型关键词：只看该令牌分组里有这些模型的行。 */
+  model?: string;
   accountId?: number;
   tokenGroup?: string;
   enabled?: boolean;
@@ -822,6 +824,8 @@ function buildAccountTokenPageSearch(query: AccountTokenPageQuery): string {
   if (Number.isFinite(query.pageSize) && Number(query.pageSize) > 0) params.set('pageSize', String(query.pageSize));
   const keyword = (query.q || '').trim();
   if (keyword) params.set('q', keyword);
+  const modelKeyword = (query.model || '').trim();
+  if (modelKeyword) params.set('model', modelKeyword);
   if (Number.isFinite(query.accountId) && Number(query.accountId) > 0) params.set('accountId', String(query.accountId));
   const tokenGroup = (query.tokenGroup || '').trim();
   if (tokenGroup) params.set('tokenGroup', tokenGroup);
@@ -1288,6 +1292,8 @@ export const api = {
       page?: number;
       pageSize?: number;
       q?: string;
+      /** 模型关键词：只看该「账号 × 分组」里有这些模型的行。 */
+      model?: string;
       sort?: string;
       order?: "asc" | "desc";
       siteId?: number;

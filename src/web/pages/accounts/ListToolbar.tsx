@@ -49,6 +49,11 @@ export type ListToolbarProps = {
   primary?: React.ReactNode;
   tabs: React.ReactNode;
   search: ToolbarSearch;
+  /**
+   * 第二条独立搜索框（用「模型」这类跨字段关键词）：不和主搜索混在同一个输入框里，
+   * 移动端也单独成一栏。
+   */
+  secondarySearch?: ToolbarSearch;
   filters?: ToolbarFilter[];
   sort?: ToolbarSort;
   more?: { items: ToolbarMoreItem[]; label?: string };
@@ -75,6 +80,7 @@ export default function ListToolbar({
   primary,
   tabs,
   search,
+  secondarySearch,
   filters = [],
   sort,
   more,
@@ -215,6 +221,18 @@ export default function ListToolbar({
     </div>
   );
 
+  const secondarySearchNode = (testId?: string) => (
+    <div className="list-toolbar-secondary-search">
+      <input
+        {...(testId ? { 'data-testid': testId } : {})}
+        value={secondarySearch?.value ?? ''}
+        onChange={(event) => secondarySearch?.onChange(event.target.value)}
+        placeholder={secondarySearch?.placeholder ?? ''}
+        style={SEARCH_STYLE}
+      />
+    </div>
+  );
+
   const moreButtons = more
     ? more.items.map((item) => (
         <button
@@ -240,6 +258,14 @@ export default function ListToolbar({
         <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>关键词查询</div>
         {searchNode(search.mobileTestId ?? search.testId)}
       </div>
+      {secondarySearch && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>模型名称</div>
+          {secondarySearchNode(
+            secondarySearch.mobileTestId ?? secondarySearch.testId ?? `${testIdPrefix}-mobile-model-search`,
+          )}
+        </div>
+      )}
       {filters.map((filter) => (
         <div
           key={`mobile-${filter.key}`}
@@ -321,11 +347,12 @@ export default function ListToolbar({
             </div>
           ) : null}
         </div>
+        {/* 页签与标题同一行：查询控件独占下一行，窄屏换行时不会把页签挤到半空。 */}
+        <div className="list-toolbar-tabs">{tabs}</div>
         {primary ? <div className="page-actions accounts-page-actions">{primary}</div> : null}
       </div>
 
       <div className="list-toolbar-row">
-        <div className="list-toolbar-tabs">{tabs}</div>
         {isMobile ? (
           <button
             type="button"
@@ -338,7 +365,10 @@ export default function ListToolbar({
           </button>
         ) : (
           <div className="list-toolbar-query">
-            {searchNode(search.testId)}
+            <div className="list-toolbar-search-group">
+              {searchNode(search.testId)}
+              {secondarySearch ? secondarySearchNode(secondarySearch.testId) : null}
+            </div>
             {filterNodes}
             {sortNode}
             {moreNode}

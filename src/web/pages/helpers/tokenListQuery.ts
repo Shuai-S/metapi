@@ -3,6 +3,8 @@ import { toPositiveInteger } from '../../numberFormat.js';
 import type { AccountTokenPageQuery } from '../../api.js';
 
 export const TOKEN_SEARCH_PARAM = 'q';
+/** 模型关键词单独一个参数：搜索框与「搜索模型」是两个独立输入框。 */
+export const TOKEN_MODEL_PARAM = 'model';
 export const TOKEN_ACCOUNT_ID_PARAM = 'accountId';
 export const TOKEN_GROUP_PARAM = 'group';
 export const TOKEN_ENABLED_PARAM = 'enabled';
@@ -28,6 +30,7 @@ export type TokenEnabledFilter = (typeof TOKEN_ENABLED_FILTERS)[number];
 
 export type TokenListQuery = {
   q: string;
+  model: string;
   accountId: number | null;
   group: string | null;
   enabled: TokenEnabledFilter | null;
@@ -37,6 +40,7 @@ export type TokenListQuery = {
 
 export const DEFAULT_TOKEN_LIST_QUERY: TokenListQuery = {
   q: '',
+  model: '',
   accountId: null,
   group: null,
   enabled: null,
@@ -60,6 +64,7 @@ export function readTokenListQuery(search: string): TokenListQuery {
   const params = new URLSearchParams(search);
   return {
     q: params.get(TOKEN_SEARCH_PARAM) ?? '',
+    model: params.get(TOKEN_MODEL_PARAM) ?? '',
     accountId: readPositiveIntParam(params.get(TOKEN_ACCOUNT_ID_PARAM)),
     group: (params.get(TOKEN_GROUP_PARAM) ?? '').trim() || null,
     enabled: readEnumParam(params.get(TOKEN_ENABLED_PARAM), TOKEN_ENABLED_FILTERS),
@@ -72,6 +77,7 @@ export function readTokenListQuery(search: string): TokenListQuery {
 export function tokenListQueryKey(query: TokenListQuery): string {
   return [
     query.q.trim(),
+    query.model.trim(),
     query.accountId ?? '',
     query.group ?? '',
     query.enabled ?? '',
@@ -103,6 +109,7 @@ export function writeTokenListQuery(
   const params = new URLSearchParams(search);
   const next: TokenListQuery = { ...readTokenListQuery(search), ...patch };
   setOrDelete(params, TOKEN_SEARCH_PARAM, next.q.trim());
+  setOrDelete(params, TOKEN_MODEL_PARAM, next.model.trim());
   setOrDelete(params, TOKEN_ACCOUNT_ID_PARAM, next.accountId ? String(next.accountId) : null);
   setOrDelete(params, TOKEN_GROUP_PARAM, next.group);
   setOrDelete(params, TOKEN_ENABLED_PARAM, next.enabled);
@@ -121,6 +128,7 @@ export function writeTokenListQuery(
 export function resetTokenListQuery(search: string): string {
   const params = new URLSearchParams(search);
   params.delete(TOKEN_SEARCH_PARAM);
+  params.delete(TOKEN_MODEL_PARAM);
   params.delete(TOKEN_ACCOUNT_ID_PARAM);
   params.delete(TOKEN_GROUP_PARAM);
   params.delete(TOKEN_ENABLED_PARAM);
@@ -149,6 +157,8 @@ export function buildTokenPageQuery(
   const params: AccountTokenPageQuery = { page: pagination.page, pageSize: pagination.pageSize };
   const keyword = query.q.trim();
   if (keyword) params.q = keyword;
+  const modelKeyword = query.model.trim();
+  if (modelKeyword) params.model = modelKeyword;
   if (query.accountId) params.accountId = query.accountId;
   if (query.group) params.tokenGroup = query.group;
   if (query.enabled === 'enabled') params.enabled = true;

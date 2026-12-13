@@ -47,7 +47,7 @@ function renderToolbar(overrides: Record<string, any> = {}) {
 }
 
 describe('ListToolbar', () => {
-  it('renders one header row and one tab + query row on desktop', () => {
+  it('renders one header row with tabs and one query row on desktop', () => {
     const { root } = renderToolbar();
     const headers = root.root.findAll((node) =>
       typeof node.props?.className === 'string' && node.props.className.split(/\s+/).includes('page-header'));
@@ -56,6 +56,25 @@ describe('ListToolbar', () => {
     expect(root.root.findAll((node) => node.props['data-testid'] === 'demo-search').length).toBeGreaterThan(0);
     expect(root.root.find((node) => node.props['data-testid'] === 'demo-tabs')).toBeTruthy();
     expect(root.root.findAll((node) => node.props['data-testid'] === 'demo-filter-health').length).toBeGreaterThan(0);
+    root.unmount();
+  });
+
+  it('renders the extra model keyword input next to the main search', () => {
+    const onModelChange = vi.fn();
+    const { root } = renderToolbar({
+      secondarySearch: {
+        value: 'gpt',
+        onChange: onModelChange,
+        placeholder: '搜索模型名称',
+        testId: 'demo-model-search',
+        mobileTestId: 'demo-mobile-model-search',
+      },
+    });
+    const modelInput = root.root.findAll((node) => node.props['data-testid'] === 'demo-model-search')[0];
+    expect(modelInput.props.value).toBe('gpt');
+    expect(modelInput.props.placeholder).toBe('搜索模型名称');
+    act(() => modelInput.props.onChange({ target: { value: 'claude' } }));
+    expect(onModelChange).toHaveBeenCalledWith('claude');
     root.unmount();
   });
 

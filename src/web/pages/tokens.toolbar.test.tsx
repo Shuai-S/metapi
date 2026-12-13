@@ -81,8 +81,17 @@ function ToolbarHost() {
           <input
             data-testid={toolbar.search.testId}
             value={toolbar.search.value}
+            placeholder={toolbar.search.placeholder}
             onChange={(event) => toolbar.search.onChange(event.target.value)}
           />
+          {toolbar.modelSearch ? (
+            <input
+              data-testid={toolbar.modelSearch.testId}
+              value={toolbar.modelSearch.value}
+              placeholder={toolbar.modelSearch.placeholder}
+              onChange={(event) => toolbar.modelSearch?.onChange(event.target.value)}
+            />
+          ) : null}
           {toolbar.filters.map((filter) => (
             <select
               key={filter.key}
@@ -240,6 +249,35 @@ describe('Tokens embedded toolbar', () => {
       expect(keywordPages).toEqual([1]);
       expect(apiMock.getAccountTokensPage).toHaveBeenLastCalledWith({ page: 1, pageSize: 10, q: 'alpha' });
       expect(locationState.search).toContain('q=alpha');
+      expect(locationState.search).not.toContain('page=');
+    } finally {
+      root?.unmount();
+    }
+  });
+
+  it('keeps the model keyword in its own input and sends it as model param', async () => {
+    apiMock.getAccountTokensPage.mockImplementation(async (query: { page?: number; pageSize?: number }) => (
+      buildPageResult([41], 40, query.page ?? 1, query.pageSize ?? 20)
+    ));
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = buildRoot('/accounts?tab=tokens&page=2&pageSize=10');
+      });
+      await flushMicrotasks();
+
+      const modelInput = findByTestId(root, 'tokens-model-search-input')[0];
+      expect(modelInput.props.placeholder).toBe('搜索模型名称');
+      expect(findByTestId(root, 'tokens-search-input')[0].props.placeholder).toBe('搜索令牌名称 / 分组 / 账号 / 站点');
+
+      await act(async () => {
+        modelInput.props.onChange({ target: { value: 'gpt-4o' } });
+      });
+      await flushMicrotasks();
+
+      expect(apiMock.getAccountTokensPage).toHaveBeenLastCalledWith({ page: 1, pageSize: 10, model: 'gpt-4o' });
+      expect(locationState.search).toContain('model=gpt-4o');
+      expect(locationState.search).not.toContain('q=');
       expect(locationState.search).not.toContain('page=');
     } finally {
       root?.unmount();
