@@ -107,6 +107,7 @@ type AccountGroupRow = {
 type AccountTokenGroupPageRow = {
   accountId: number;
   accountName: string;
+  accountStatus?: string | null;
   siteId: number;
   siteName: string;
   platform: string;
@@ -650,7 +651,7 @@ export default function Accounts() {
         key: `${row.accountId}:${row.group || "__status"}`,
         accountId: row.accountId,
         accountName: row.accountName,
-        accountStatus: "",
+        accountStatus: row.accountStatus ?? "",
         siteId: row.siteId,
         siteName: row.siteName,
         sitePlatform: row.platform,
@@ -2489,7 +2490,8 @@ export default function Accounts() {
                             color: "var(--color-text-muted)",
                           }}
                         >
-                          #{row.accountId} · {row.accountStatus}
+                          #{row.accountId}
+                          {row.accountStatus ? ` · ${row.accountStatus}` : ""}
                         </div>
                       </td>
                       <td>

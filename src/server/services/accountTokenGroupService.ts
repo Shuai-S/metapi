@@ -342,6 +342,8 @@ export type AccountTokenGroupRowStatus = (typeof ACCOUNT_TOKEN_GROUP_ROW_STATUSE
 export type AccountTokenGroupPageRow = {
   accountId: number;
   accountName: string;
+  /** 账号自身状态（active/expired/disabled），列表里显示在账号名下方。 */
+  accountStatus: string | null;
   siteId: number;
   siteName: string;
   platform: string;
@@ -469,6 +471,7 @@ export async function getAccountTokenGroupPage(
       items.push({
         accountId: account.id,
         accountName,
+        accountStatus: account.status,
         siteId: site.id,
         siteName: site.name,
         platform: site.platform,
@@ -493,6 +496,7 @@ export async function getAccountTokenGroupPage(
       items.push({
         accountId: account.id,
         accountName,
+        accountStatus: account.status,
         siteId: site.id,
         siteName: site.name,
         platform: site.platform,

@@ -880,6 +880,7 @@ export type AccountGroupModelsPageResult = {
 export type AccountTokenGroupPageRowPayload = {
   accountId: number;
   accountName: string;
+  accountStatus?: string;
   siteId: number;
   siteName: string;
   platform: string;
