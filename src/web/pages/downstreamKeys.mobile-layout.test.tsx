@@ -4,6 +4,8 @@ import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import MobileBatchBar from '../components/MobileBatchBar.js';
+import PageHeader from '../components/PageHeader.js';
+import ResponsiveFormGrid from '../components/ResponsiveFormGrid.js';
 import DownstreamKeys from './DownstreamKeys.js';
 
 const { apiMock } = vi.hoisted(() => ({
@@ -164,6 +166,33 @@ describe('DownstreamKeys mobile layout', () => {
   afterEach(() => {
     vi.clearAllMocks();
     delete (globalThis as any).document;
+  });
+
+  it('opens the mobile batch group and tag editor without hiding the list commands', async () => {
+    let renderer!: WebTestRenderer;
+    try {
+      await act(async () => {
+        renderer = create(<MemoryRouter><ToastProvider><DownstreamKeys /></ToastProvider></MemoryRouter>);
+      });
+      await flushMicrotasks(3);
+      const { root } = renderer;
+      expect(root.findByType(PageHeader).findAllByType('button').map(collectText))
+        .toEqual(expect.arrayContaining(['刷新', '+ 新增下游密钥']));
+      const card = root.findAllByProps({ className: 'mobile-card' })[0];
+      expect(card.findAllByType('button').map(collectText))
+        .toEqual(expect.arrayContaining(['查看', '编辑', '清零用量', '删除']));
+      await act(async () => { findButtonByText(root, '全选可见').props.onClick(); });
+      const bar = root.findByType(MobileBatchBar);
+      await act(async () => { findButtonByText(bar, '归类/标签').props.onClick(); });
+      const editor = root.findByType(ResponsiveFormGrid);
+      expect(collectText(editor)).toContain('主分组操作');
+      expect(collectText(editor)).toContain('标签操作');
+      await act(async () => { findButtonByText(root, '取消').props.onClick(); });
+      expect(collectText(bar)).toContain('已选 2 个密钥');
+      expect(apiMock.batchDownstreamApiKeys).not.toHaveBeenCalled();
+    } finally {
+      renderer?.unmount();
+    }
   });
 
   it.each([

@@ -3,6 +3,8 @@ import { act, create } from 'react-test-renderer';
 import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
+import PageHeader from '../components/PageHeader.js';
+import MobileBatchBar from '../components/MobileBatchBar.js';
 import Sites from './Sites.js';
 
 const { apiMock } = vi.hoisted(() => ({
@@ -67,7 +69,10 @@ describe('Sites mobile actions', () => {
       });
       await flushMicrotasks();
 
-      const selectAllButton = root.root.find((node) => node.props['data-testid'] === 'sites-mobile-select-all');
+      const header = root.root.findByType(PageHeader);
+      expect(header.findAllByType('button').map(collectText))
+        .toEqual(expect.arrayContaining(['排序与操作', '全选可见项', '+ 添加站点']));
+      const selectAllButton = header.findByProps({ 'data-testid': 'sites-mobile-select-all' });
       await act(async () => {
         selectAllButton.props.onClick();
       });
@@ -87,7 +92,11 @@ describe('Sites mobile actions', () => {
       });
       await flushMicrotasks();
 
-      const batchButton = root.root.find((node) => node.props['data-testid'] === 'sites-batch-enable-system-proxy');
+      const bar = root.root.findByType(MobileBatchBar);
+      expect(bar.findAllByType('button').map(collectText)).toEqual(expect.arrayContaining([
+        '批量开启系统代理', '批量关闭系统代理', '批量启用', '批量禁用', '批量删除',
+      ]));
+      const batchButton = bar.findByProps({ 'data-testid': 'sites-batch-enable-system-proxy' });
       await act(async () => {
         batchButton.props.onClick();
       });

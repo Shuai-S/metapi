@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
+import PageHeader from '../components/PageHeader.js';
 import { useToast } from '../components/Toast.js';
 import { clearFocusParams, readFocusAnnouncementId } from './helpers/navigationFocus.js';
 import {
@@ -40,6 +41,7 @@ export default function SiteAnnouncements() {
   const [refreshing, setRefreshing] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [serverTimeZone, setServerTimeZone] = useState<string | undefined>(undefined);
   const [highlightAnnouncementId, setHighlightAnnouncementId] = useState<number | null>(null);
   const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -146,51 +148,57 @@ export default function SiteAnnouncements() {
   };
 
   const triggerSync = async () => {
+    setSyncing(true);
     try {
       await api.syncSiteAnnouncements();
       toast.success('公告同步任务已启动');
     } catch (error: any) {
       toast.error(error?.message || '启动同步失败');
+    } finally {
+      setSyncing(false);
     }
   };
 
   return (
     <div className="animate-fade-in">
-      <div className="page-header">
-        <h2 className="page-title">{tr('站点公告')}</h2>
-        <div className="page-actions">
-          <button
-            onClick={() => load(true)}
-            disabled={refreshing}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-          >
-            {refreshing ? <><span className="spinner spinner-sm" /> 刷新中...</> : '刷新'}
-          </button>
-          <button
-            onClick={markAllRead}
-            disabled={markingAll}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-          >
-            {markingAll ? <><span className="spinner spinner-sm" /> 标记中...</> : '全部已读'}
-          </button>
-          <button
-            onClick={triggerSync}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-          >
-            手动同步
-          </button>
-          <button
-            onClick={clearAll}
-            disabled={clearing}
-            className="btn btn-link btn-link-danger"
-          >
-            {clearing ? <><span className="spinner spinner-sm" /> 清空中...</> : '清空公告'}
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        title={tr('站点公告')}
+        actions={(
+          <>
+            <button
+              onClick={() => load(true)}
+              disabled={refreshing}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
+            >
+              {refreshing ? <><span className="spinner spinner-sm" /> 刷新中...</> : '刷新'}
+            </button>
+            <button
+              onClick={markAllRead}
+              disabled={markingAll}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
+            >
+              {markingAll ? <><span className="spinner spinner-sm" /> 标记中...</> : '全部已读'}
+            </button>
+            <button
+              onClick={triggerSync}
+              disabled={syncing}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
+            >
+              {syncing ? <><span className="spinner spinner-sm" /> 同步中...</> : '手动同步'}
+            </button>
+            <button
+              onClick={clearAll}
+              disabled={clearing}
+              className="btn btn-link btn-link-danger"
+            >
+              {clearing ? <><span className="spinner spinner-sm" /> 清空中...</> : '清空公告'}
+            </button>
+          </>
+        )}
+      />
 
       <div className="card" style={{ padding: 0 }}>
         {loading ? (
@@ -222,7 +230,7 @@ export default function SiteAnnouncements() {
                   <span
                     className="badge badge-muted"
                     title={siteNameById.get(row.siteId) || `站点 #${row.siteId}`}
-                    style={{ display: 'block', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    style={{ maxWidth: '100%', whiteSpace: 'normal', overflowWrap: 'anywhere' }}
                   >{siteNameById.get(row.siteId) || `站点 #${row.siteId}`}</span>
                   <span className="badge badge-info" style={{ whiteSpace: 'nowrap' }}>{row.platform}</span>
                   <span className={`badge ${row.readAt ? 'badge-muted' : 'badge-warning'}`} style={{ whiteSpace: 'nowrap' }}>{row.readAt ? '已读' : '未读'}</span>

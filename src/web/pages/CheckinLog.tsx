@@ -1,6 +1,7 @@
 import { formatDateTimeInputValue } from "../dateTime.js";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.js";
+import PageHeader from "../components/PageHeader.js";
 import { MobileCard, MobileField } from "../components/MobileCard.js";
 import ResponsiveFilterPanel from "../components/ResponsiveFilterPanel.js";
 import { useToast } from "../components/Toast.js";
@@ -253,7 +254,7 @@ export default function CheckinLog() {
   );
 
   const filterTabs = (
-    <div className="pill-tabs">
+    <div className="pill-tabs" style={{ flexWrap: "wrap", maxWidth: "100%" }}>
       {[
         { key: "all" as const, label: "全部", count: timeFilteredLogs.length },
         { key: "success" as const, label: "成功", count: countBy("success") },
@@ -263,6 +264,7 @@ export default function CheckinLog() {
         <button
           key={tab.key}
           className={`pill-tab ${filter === tab.key ? "active" : ""}`}
+          aria-pressed={filter === tab.key}
           onClick={() => setFilter(tab.key)}
         >
           {tab.label}{" "}
@@ -276,23 +278,25 @@ export default function CheckinLog() {
 
   return (
     <div className="animate-fade-in">
-      <div className="page-header">
-        <h2 className="page-title">{tr("签到记录")}</h2>
-        <button
-          onClick={handleTriggerAll}
-          disabled={triggering}
-          className="btn btn-soft-primary"
-        >
-          {triggering ? (
-            <>
-              <span className="spinner spinner-sm" />
-              触发中...
-            </>
-          ) : (
-            "运行所有签到"
-          )}
-        </button>
-      </div>
+      <PageHeader
+        title={tr("签到记录")}
+        actions={(
+          <button
+            onClick={handleTriggerAll}
+            disabled={triggering}
+            className="btn btn-soft-primary"
+          >
+            {triggering ? (
+              <>
+                <span className="spinner spinner-sm" />
+                触发中...
+              </>
+            ) : (
+              "运行所有签到"
+            )}
+          </button>
+        )}
+      />
 
       <ResponsiveFilterPanel
         isMobile={isMobile}
@@ -316,7 +320,7 @@ export default function CheckinLog() {
             <div style={{ minWidth: 280 }}>{filterTabs}</div>
             <div
               style={{
-                flex: "0 0 auto",
+                minWidth: 0,
                 display: "flex",
                 alignItems: "center",
                 gap: 10,
@@ -387,6 +391,7 @@ export default function CheckinLog() {
                     <button
                       type="button"
                       className="btn btn-link"
+                      aria-expanded={isExpanded}
                       onClick={() =>
                         setExpandedLogId(isExpanded ? null : logId)
                       }

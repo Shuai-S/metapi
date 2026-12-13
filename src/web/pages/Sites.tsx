@@ -12,6 +12,7 @@ import { api, type SiteCheckinPreset } from '../api.js';
 import { getAuthToken } from '../authSession.js';
 import { getBrand } from '../components/BrandIcon.js';
 import CenteredModal from '../components/CenteredModal.js';
+import PageHeader from '../components/PageHeader.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
 import EnabledOnlyToggle from '../components/EnabledOnlyToggle.js';
 import { useStoredBoolean } from '../components/useStoredBoolean.js';
@@ -1226,22 +1227,66 @@ export default function Sites() {
     toggleSiteSelection(siteId, !isSelected);
   };
 
+  const enabledToggle = <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />;
+  const sortSelect = (
+    <ModernSelect
+      size={isMobile ? undefined : 'sm'}
+      value={sortMode}
+      onChange={(nextValue) => setSortMode(nextValue as SortMode)}
+      options={[
+        { value: 'custom', label: '自定义排序' },
+        { value: 'balance-desc', label: '余额高到低' },
+        { value: 'balance-asc', label: '余额低到高' },
+      ]}
+      placeholder="自定义排序"
+    />
+  );
+
   return (
     <div className="animate-fade-in">
-      <div className="page-header">
-        <h2 className="page-title">{tr('站点管理')}</h2>
-        <div className="page-actions sites-page-actions">
-          {!isMobile && <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />}
-          {isMobile ? (
-            <>
-              <button
-                type="button"
-                onClick={() => setShowMobileTools(true)}
-                className="btn btn-ghost"
-                style={{ border: '1px solid var(--color-border)' }}
-              >
-                排序与操作
-              </button>
+      <PageHeader
+        title={tr('站点管理')}
+        actionsClassName="sites-page-actions"
+        actions={(
+          <>
+            <ResponsiveFilterPanel
+              isMobile={isMobile}
+              mobileOpen={showMobileTools}
+              onMobileClose={() => setShowMobileTools(false)}
+              mobileTitle="站点排序与操作"
+              onMobileOpen={() => setShowMobileTools(true)}
+              mobileTriggerLabel="排序与操作"
+              mobileTriggerWrapperClassName=""
+              mobileContent={(
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {enabledToggle}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>排序方式</div>
+                    {sortSelect}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      selectVisibleSites(!allVisibleSitesSelected);
+                      setShowMobileTools(false);
+                    }}
+                    className="btn btn-ghost"
+                    style={{ border: '1px solid var(--color-border)' }}
+                  >
+                    {allVisibleSitesSelected ? '取消全选可见项' : '全选可见项'}
+                  </button>
+                </div>
+              )}
+              desktopContent={(
+                <>
+                  {enabledToggle}
+                  <div className="sites-sort-select" style={{ minWidth: 156, position: 'relative', zIndex: 20 }}>
+                    {sortSelect}
+                  </div>
+                </>
+              )}
+            />
+            {isMobile && (
               <button
                 type="button"
                 data-testid="sites-mobile-select-all"
@@ -1251,61 +1296,11 @@ export default function Sites() {
               >
                 {allVisibleSitesSelected ? '取消全选' : '全选可见项'}
               </button>
-            </>
-          ) : (
-            <div className="sites-sort-select" style={{ minWidth: 156, position: 'relative', zIndex: 20 }}>
-              <ModernSelect
-                size="sm"
-                value={sortMode}
-                onChange={(nextValue) => setSortMode(nextValue as SortMode)}
-                options={[
-                  { value: 'custom', label: '自定义排序' },
-                  { value: 'balance-desc', label: '余额高到低' },
-                  { value: 'balance-asc', label: '余额低到高' },
-                ]}
-                placeholder="自定义排序"
-              />
-            </div>
-          )}
-          <button onClick={openAdd} className="btn btn-primary">
-            {isAdding ? '取消' : '+ 添加站点'}
-          </button>
-        </div>
-      </div>
-
-      <ResponsiveFilterPanel
-        isMobile={isMobile}
-        mobileOpen={showMobileTools}
-        onMobileClose={() => setShowMobileTools(false)}
-        mobileTitle="站点排序与操作"
-        mobileContent={(
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <EnabledOnlyToggle checked={enabledOnly} onChange={setEnabledOnly} />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>排序方式</div>
-              <ModernSelect
-                value={sortMode}
-                onChange={(nextValue) => setSortMode(nextValue as SortMode)}
-                options={[
-                  { value: 'custom', label: '自定义排序' },
-                  { value: 'balance-desc', label: '余额高到低' },
-                  { value: 'balance-asc', label: '余额低到高' },
-                ]}
-                placeholder="自定义排序"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                selectVisibleSites(!allVisibleSitesSelected);
-                setShowMobileTools(false);
-              }}
-              className="btn btn-ghost"
-              style={{ border: '1px solid var(--color-border)' }}
-            >
-              {allVisibleSitesSelected ? '取消全选可见项' : '全选可见项'}
+            )}
+            <button onClick={openAdd} className="btn btn-primary">
+              {isAdding ? '取消' : '+ 添加站点'}
             </button>
-          </div>
+          </>
         )}
       />
 

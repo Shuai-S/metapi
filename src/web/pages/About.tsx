@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 
 import { api, type UpdateCenterStatus } from '../api.js';
 import { tr } from '../i18n.js';
+import PageHeader from '../components/PageHeader.js';
 import { SITE_DOCS_URL } from '../docsLink.js';
 import { buildUpdateReminder } from './helpers/updateCenterPresentation.js';
 
@@ -68,10 +69,7 @@ export default function About() {
 
   return (
     <div className="animate-fade-in" style={{ maxWidth: 860 }}>
-      {/* Header */}
-      <div className="page-header">
-        <h2 className="page-title">{tr('关于 Metapi')}</h2>
-      </div>
+      <PageHeader title={tr('关于 Metapi')} />
 
       {/* Hero card */}
       <div className="card animate-slide-up stagger-1 surface-card" style={{ marginBottom: 16 }}>
@@ -104,7 +102,7 @@ export default function About() {
         <div style={{ display: 'grid', gap: 8, fontSize: 13 }}>
           <div>所选通道最新版本：{latestReleaseVersion || '暂无数据'}</div>
           <div>
-            <Link to="/settings" style={{ color: 'var(--color-primary)', textDecoration: 'none', fontWeight: 600 }}>
+            <Link to="/settings" style={{ display: 'inline-flex', alignItems: 'center', minHeight: 40, color: 'var(--color-primary)', textDecoration: 'none', fontWeight: 600 }}>
               前往更新中心
             </Link>
           </div>

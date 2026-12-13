@@ -1,3 +1,5 @@
+import { formatMessage } from "../i18n.js";
+import PageHeader from "../components/PageHeader.js";
 import { formatDateTimeInputValue, pad2 } from "../dateTime.js";
 import { PiStatus } from "../components/PiMascot.js";
 import { useSnapshotFreshness } from "../components/useSnapshotFreshness.js";
@@ -469,9 +471,7 @@ export default function Dashboard({
   if (error && !data) {
     return (
       <div className="animate-fade-in">
-        <h2 className="greeting" style={{ marginBottom: 24 }}>
-          {getGreeting() + "\uFF0C" + normalizedAdminName}
-        </h2>
+        <PageHeader className="dashboard-heading" title={getGreeting() + "，" + normalizedAdminName} />
         <PiStatus {...piStatus} observedAt={snapshotGeneratedAt} />
         <div className="card" style={{ padding: 48, textAlign: "center" }}>
           <div
@@ -599,18 +599,10 @@ export default function Dashboard({
 
   return (
     <div className="animate-fade-in">
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          marginBottom: 24,
-        }}
-      >
-        <h2 className="greeting">
-          {getGreeting() + "\uFF0C" + normalizedAdminName}
-        </h2>
-        <div style={{ display: "flex", gap: 8 }}>
+      <PageHeader
+        className="dashboard-heading"
+        title={getGreeting() + "，" + normalizedAdminName}
+        actions={
           <button
             onClick={() => {
               void load(true);
@@ -640,8 +632,8 @@ export default function Dashboard({
               />
             </svg>
           </button>
-        </div>
-      </div>
+        }
+      />
 
       <PiStatus {...piStatus} observedAt={snapshotGeneratedAt} />
       <div className="dashboard-stat-grid">
@@ -997,6 +989,8 @@ export default function Dashboard({
           display: "flex",
           alignItems: "center",
           justifyContent: "space-between",
+          flexWrap: "wrap",
+          gap: 8,
           marginBottom: 12,
           marginTop: 8,
         }}
@@ -1027,10 +1021,12 @@ export default function Dashboard({
           </svg>
           站点分析
         </div>
-        <div style={{ display: "flex", gap: 4 }}>
+        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
           {[7, 30, 90].map((d) => (
             <button
               key={d}
+              type="button"
+              aria-pressed={trendDays === d}
               onClick={() => setTrendDays(d)}
               style={{
                 padding: "4px 12px",
@@ -1046,7 +1042,7 @@ export default function Dashboard({
                 transition: "all 0.2s ease",
               }}
             >
-              {d}天
+              {formatMessage("{days}天", { days: d })}
             </button>
           ))}
         </div>

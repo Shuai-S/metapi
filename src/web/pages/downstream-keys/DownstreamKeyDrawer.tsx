@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api, type DownstreamApiKeyTrendResponse } from '../../api.js';
 import { useToast } from '../../components/Toast.js';
+import ResponsiveFormGrid from '../../components/ResponsiveFormGrid.js';
 import { useAnimatedVisibility } from '../../components/useAnimatedVisibility.js';
 import { readClientTimeZone } from '../helpers/siteAnnouncementPresentation.js';
 import {
@@ -126,7 +127,7 @@ export default function DownstreamKeyDrawer({
         }}
       >
         <div className="modal-header" style={{ paddingTop: 18, paddingBottom: 12, display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, overflowWrap: 'anywhere' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <span>{item?.name || '--'}</span>
               <StatusBadge enabled={!!item?.enabled} />
@@ -135,7 +136,7 @@ export default function DownstreamKeyDrawer({
               {item?.keyMasked || '****'}
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
-              <span className={`badge ${item?.groupName ? 'badge-info' : 'badge-muted'}`} style={{ fontSize: 11 }}>
+              <span className={`badge ${item?.groupName ? 'badge-info' : 'badge-muted'}`} style={{ fontSize: 11, whiteSpace: 'normal' }}>
                 {item?.groupName ? `主分组 · ${item.groupName}` : '未分组'}
               </span>
               <TagChips tags={item?.tags || []} accent maxVisible={4} />
@@ -161,14 +162,14 @@ export default function DownstreamKeyDrawer({
             </Suspense>
           </div>
 
-          <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+          <div className="card" style={{ padding: 16, fontSize: 12, overflowWrap: 'anywhere', marginBottom: 16 }}>
             <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-primary)', marginBottom: 10 }}>
               基础信息
             </div>
             {overviewLoading ? (
               <div className="skeleton" style={{ width: '100%', height: 72, borderRadius: 'var(--radius-sm)' }} />
             ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, fontSize: 12 }}>
+              <ResponsiveFormGrid>
                 <div>
                   <div style={{ color: 'var(--color-text-muted)', marginBottom: 4 }}>最近使用</div>
                   <div style={{ color: 'var(--color-text-primary)', fontWeight: 600 }}>{formatIso(item?.lastUsedAt)}</div>
@@ -193,15 +194,15 @@ export default function DownstreamKeyDrawer({
                   <div style={{ color: 'var(--color-text-muted)', marginBottom: 6 }}>标签</div>
                   <TagChips tags={item?.tags || []} accent maxVisible={6} />
                 </div>
-              </div>
+              </ResponsiveFormGrid>
             )}
           </div>
 
-          <div className="card" style={{ padding: 16 }}>
+          <div className="card" style={{ padding: 16, fontSize: 12, overflowWrap: 'anywhere' }}>
             <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-primary)', marginBottom: 10 }}>
               当前范围汇总
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, fontSize: 12 }}>
+            <ResponsiveFormGrid>
               <div>
                 <div style={{ color: 'var(--color-text-muted)', marginBottom: 4 }}>Tokens</div>
                 <div style={{ color: 'var(--color-text-primary)', fontWeight: 700 }}>{formatCompactTokens(currentRangeUsage?.totalTokens || 0)}</div>
@@ -218,15 +219,15 @@ export default function DownstreamKeyDrawer({
                 <div style={{ color: 'var(--color-text-muted)', marginBottom: 4 }}>成本</div>
                 <div style={{ color: 'var(--color-text-primary)', fontWeight: 700 }}>{formatMoney(currentRangeUsage?.totalCost || 0)}</div>
               </div>
-            </div>
+            </ResponsiveFormGrid>
           </div>
 
           {overview?.usage ? (
-            <div className="card" style={{ padding: 16, marginTop: 16 }}>
+            <div className="card" style={{ padding: 16, fontSize: 12, overflowWrap: 'anywhere', marginTop: 16 }}>
               <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-primary)', marginBottom: 10 }}>
                 固定窗口对比
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12, fontSize: 12 }}>
+              <ResponsiveFormGrid columns={3}>
                 {[
                   { label: '24h', data: overview.usage.last24h },
                   { label: '7d', data: overview.usage.last7d },
@@ -242,7 +243,7 @@ export default function DownstreamKeyDrawer({
                     <div style={{ color: 'var(--color-text-primary)', fontWeight: 700 }}>{section.data?.successRate == null ? '--' : `${section.data.successRate}%`}</div>
                   </div>
                 ))}
-              </div>
+              </ResponsiveFormGrid>
             </div>
           ) : null}
         </div>

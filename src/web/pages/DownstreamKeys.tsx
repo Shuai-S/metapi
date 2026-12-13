@@ -21,6 +21,8 @@ import { api } from '../api.js';
 import CenteredModal from '../components/CenteredModal.js';
 import DeleteConfirmModal from '../components/DeleteConfirmModal.js';
 import { MobileCard, MobileField } from '../components/MobileCard.js';
+import PageHeader from '../components/PageHeader.js';
+import ResponsiveFormGrid from '../components/ResponsiveFormGrid.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
 import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
 import { useToast } from '../components/Toast.js';
@@ -867,9 +869,9 @@ export default function DownstreamKeys() {
 
   const filterControls = (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div className="toolbar" style={{ marginBottom: 0, alignItems: 'center' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 420px', minWidth: 280, flexWrap: 'wrap' }}>
-          <div className="toolbar-search" style={{ maxWidth: 'unset', flex: '1 1 320px' }}>
+      <div className="toolbar" style={{ marginBottom: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: isMobile ? 'none' : '1 1 420px', minWidth: 0, flexWrap: 'wrap' }}>
+          <div className="toolbar-search" style={{ maxWidth: 'unset', minWidth: 0, flex: '1 1 320px' }}>
             <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
@@ -881,10 +883,10 @@ export default function DownstreamKeys() {
           </div>
           <InlineToggle value={tagMatchMode} onChange={setTagMatchMode} />
         </div>
-        <div style={{ minWidth: 170 }}>
+        <div style={{ minWidth: isMobile ? 0 : 170 }}>
           <ModernSelect value={status} onChange={(value) => setStatus((value as Status) || 'all')} options={statusOptions} />
         </div>
-        <div style={{ minWidth: 170 }}>
+        <div style={{ minWidth: isMobile ? 0 : 170 }}>
           <ModernSelect value={groupFilter} onChange={(value) => setGroupFilter(value || '__all__')} options={groupFilterOptions} />
         </div>
         <button className="btn btn-ghost" style={{ border: '1px solid var(--color-border)' }} onClick={() => { setSearchInput(''); setStatus('all'); setGroupFilter('__all__'); setSelectedTags([]); setTagMatchMode('any'); }}>
@@ -931,22 +933,22 @@ export default function DownstreamKeys() {
   const empty = !loading && visibleItems.length === 0;
 
   return (
-    <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div className="page-header" style={{ marginBottom: 'calc(var(--page-header-gap) - 12px)' }}>
-        <div>
-          <h2 className="page-title">下游密钥</h2>
-          <div className="page-subtitle">统一管理分发给下游项目的密钥、主分组、标签、额度、模型白名单、群组范围与历史用量。</div>
-        </div>
-        <div className="page-actions">
-          <RangeToggle range={range} onChange={setRange} />
-          <button className="btn btn-ghost" style={{ border: '1px solid var(--color-border)' }} onClick={() => void load()} disabled={loading}>
-            {loading ? <><span className="spinner spinner-sm" /> 刷新中...</> : '刷新'}
-          </button>
-          <button className="btn btn-primary" onClick={openCreate}>+ 新增下游密钥</button>
-        </div>
-      </div>
+    <div className="animate-fade-in">
+      <PageHeader
+        title="下游密钥"
+        description="统一管理分发给下游项目的密钥、主分组、标签、额度、模型白名单、群组范围与历史用量。"
+        actions={(
+          <>
+            <RangeToggle range={range} onChange={setRange} />
+            <button className="btn btn-ghost" style={{ border: '1px solid var(--color-border)' }} onClick={() => void load()} disabled={loading}>
+              {loading ? <><span className="spinner spinner-sm" /> 刷新中...</> : '刷新'}
+            </button>
+            <button className="btn btn-primary" onClick={openCreate}>+ 新增下游密钥</button>
+          </>
+        )}
+      />
 
-      <div className="card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div className="card" style={{ padding: 14, marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <div>
             <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-text-primary)' }}>范围概览</div>
@@ -978,6 +980,7 @@ export default function DownstreamKeys() {
         <ResponsiveBatchActionBar
           isMobile={isMobile}
           info={`已选 ${selectedIds.length} 个密钥`}
+          desktopStyle={{ marginBottom: 12 }}
           infoStyle={{ color: 'var(--color-text-primary)' }}
         >
           <button className="btn btn-ghost" style={{ border: '1px solid var(--color-border)' }} onClick={openBatchMetadata} disabled={batchActionLoading}>{isMobile ? '归类/标签' : '批量归类/标签'}</button>
@@ -1209,7 +1212,7 @@ export default function DownstreamKeys() {
         <div className="info-tip" style={{ marginBottom: 0 }}>
           本次会对已选中的 {selectedIds.length} 个密钥批量设置主分组，并追加标签。不会改动模型白名单、群组范围、额度和倍率。
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+        <ResponsiveFormGrid>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>主分组操作</div>
             <ModernSelect
@@ -1249,7 +1252,7 @@ export default function DownstreamKeys() {
               />
             </div>
           </div>
-        </div>
+        </ResponsiveFormGrid>
       </CenteredModal>
 
       <DeleteConfirmModal

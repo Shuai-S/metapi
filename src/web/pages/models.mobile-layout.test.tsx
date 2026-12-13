@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
 import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import ModernSelect from '../components/ModernSelect.js';
 import { ToastProvider } from '../components/Toast.js';
 import Models from './Models.js';
 
@@ -116,6 +117,52 @@ describe('Models mobile layout', () => {
     }
   });
 
+  it('paginates filtered cards locally without changing the route or refetching the marketplace', async () => {
+    function LocationProbe() {
+      return <output>{useLocation().search}</output>;
+    }
+    const query = '?page=2&pageSize=50&q=gpt';
+    apiMock.getModelsMarketplace.mockResolvedValue({
+      models: Array.from({ length: 23 }, (_, index) => ({
+        name: `gpt-test-${String(index).padStart(2, '0')}`,
+        accountCount: 1, tokenCount: 1, avgLatency: 10, successRate: 100,
+        tags: [], supportedEndpointTypes: [], pricingSources: [], accounts: [],
+      })),
+    });
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(
+          <MemoryRouter initialEntries={[`/models${query}`]}>
+            <LocationProbe />
+            <ToastProvider><Models /></ToastProvider>
+          </MemoryRouter>,
+        );
+      });
+      const cards = () => root.root.findAllByProps({ className: 'model-card' });
+      const next = () => root.root.findByProps({ 'aria-label': '模型列表下一页' });
+      expect(cards()).toHaveLength(20);
+      await act(async () => { next().props.onClick(); });
+      expect(cards()).toHaveLength(3);
+      expect(next().props.disabled).toBe(true);
+      const select = root.root.findByType(ModernSelect);
+      expect(select.props.options.map((option: { value: string }) => option.value)).toEqual(['10', '20', '50']);
+      await act(async () => { select.props.onChange('10'); });
+      expect(cards()).toHaveLength(10);
+      await act(async () => { next().props.onClick(); });
+      const input = root.root.findByProps({ placeholder: '搜索模型（支持名称片段）' });
+      await act(async () => { input.props.onChange({ target: { value: 'gpt-test' } }); });
+      expect(root.root.findByProps({ 'aria-label': '模型列表上一页' }).props.disabled).toBe(true);
+      await act(async () => { input.props.onChange({ target: { value: 'test-22' } }); });
+      expect(cards()).toHaveLength(1);
+      expect(collectText(cards()[0])).toContain('gpt-test-22');
+      expect(collectText(root.root.findByType('output'))).toBe(query);
+      expect(apiMock.getModelsMarketplace).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => { root?.unmount(); });
+    }
+  });
+
   it('renders stacked account detail cards instead of tables when a mobile card expands', async () => {
     let root!: WebTestRenderer;
 
@@ -144,6 +191,11 @@ describe('Models mobile layout', () => {
       await flushMicrotasks();
 
       expect(collectText(root!.root)).toContain('账号明细');
+      const collapse = modelCard.findByProps({ 'aria-label': '收起' });
+      expect(collapse.props['aria-expanded']).toBe(true);
+      await act(async () => { collapse.props.onClick(); });
+      expect(collectText(root.root)).not.toContain('账号明细');
+      await act(async () => { modelCard.findByProps({ 'aria-label': '展开' }).props.onClick(); });
       expect(collectText(root!.root)).toContain('站点 A');
       expect(collectText(root!.root)).toContain('alice');
       expect(root!.root.findAll((node) => node.type === 'table')).toHaveLength(0);

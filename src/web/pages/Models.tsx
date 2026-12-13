@@ -4,7 +4,9 @@ import { api } from '../api.js';
 import { BrandGlyph, getBrand, hashColor, BrandIcon, type BrandInfo } from '../components/BrandIcon.js';
 import SiteBadgeLink from '../components/SiteBadgeLink.js';
 import { useToast } from '../components/Toast.js';
-import ModernSelect from '../components/ModernSelect.js';
+import { PaginationBar } from '../components/PaginationBar.js';
+import PageHeader from '../components/PageHeader.js';
+import { usePagination } from '../components/usePagination.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
 import { useAnimatedVisibility } from '../components/useAnimatedVisibility.js';
 import { useIsMobile } from '../components/useIsMobile.js';
@@ -162,8 +164,6 @@ export default function Models() {
   const [activeBrand, setActiveBrand] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('card');
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
   const [copied, setCopied] = useState<string | null>(null);
   const [filterCollapsed, setFilterCollapsed] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
@@ -370,11 +370,12 @@ export default function Models() {
   }, [filteredModels, activeSite, sortBy, sortDir]);
 
   /* ---- pagination ---- */
-  const totalPages = Math.max(1, Math.ceil(detailModels.length / pageSize));
-  const safePageVal = Math.min(page, totalPages);
-  const paged = detailModels.slice((safePageVal - 1) * pageSize, safePageVal * pageSize);
-
-  useEffect(() => { setPage(1); }, [search, activeSite, activeBrand, pageSize]);
+  const { page, pageSize, setPage, setPageSize, range } = usePagination({
+    total: detailModels.length,
+    urlSync: false,
+    resetKey: JSON.stringify([search, activeSite, activeBrand]),
+  });
+  const paged = detailModels.slice(range.from - 1, range.to);
 
   /* ---- stats ---- */
   const totalCoverageSlots = detailModels.reduce((s, m) => s + m.accountCount, 0);
@@ -494,6 +495,21 @@ export default function Models() {
     </>
   );
 
+  const filterTrigger = (
+    <button
+      type="button"
+      className="btn btn-ghost"
+      style={{ border: '1px solid var(--color-border)', padding: '6px 12px' }}
+      onClick={() => {
+        if (isMobile) setShowFilters(true);
+        else setFilterCollapsed(false);
+      }}
+    >
+      <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" /></svg>
+      {tr('筛选')}
+    </button>
+  );
+
   /* ---- loading skeleton ---- */
   if (loading) {
     return (
@@ -504,24 +520,11 @@ export default function Models() {
           </div>
         )}
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div className="page-header">
-            <div>
-              <div className="skeleton" style={{ width: 220, height: 28, marginBottom: 8 }} />
-              <div className="skeleton" style={{ width: 160, height: 16 }} />
-            </div>
-            <div className="page-actions">
-              {isMobile && (
-                <button
-                  className="btn btn-ghost"
-                  style={{ border: '1px solid var(--color-border)', padding: '6px 12px' }}
-                  onClick={() => setShowFilters(true)}
-                >
-                  <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" /></svg>
-                  {tr('筛选')}
-                </button>
-              )}
-            </div>
-          </div>
+          <PageHeader
+            title={<span className="skeleton" style={{ display: 'block', width: 220, height: 28 }} />}
+            description={<span className="skeleton" style={{ display: 'block', width: 160, height: 16 }} />}
+            actions={isMobile ? filterTrigger : null}
+          />
           <ResponsiveFilterPanel
             isMobile={isMobile}
             mobileOpen={showFilters}
@@ -553,57 +556,46 @@ export default function Models() {
       {/* ====== RIGHT: Content Area ====== */}
       <div style={{ flex: 1, minWidth: 0 }}>
         {/* Header */}
-        <div className="page-header">
-          <div>
-            <h2 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <PageHeader
+          title={
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               {activeBrand || activeSite || tr('模型广场')}
               <span className="badge badge-info" style={{ fontSize: 12, fontWeight: 500 }}>
                 {tr('共')} {filteredModels.length} {tr('个模型')}
               </span>
-            </h2>
-            {(activeBrand || activeSite) && (
-              <p style={{ fontSize: 12, color: 'var(--color-text-muted)', margin: '4px 0 0' }}>
-                {activeBrand && activeBrand !== '__other__' ? `${tr('查看')} ${activeBrand} ${tr('品牌的所有模型')}` : activeSite ? `${tr('来自供应商')} ${activeSite} ${tr('的模型')}` : tr('其他未归类的模型')}
-              </p>
-            )}
-          </div>
-          <div className="page-actions">
-            {(isMobile || filterCollapsed) && (
-              <button
-                className="btn btn-ghost"
-                style={{ border: '1px solid var(--color-border)', padding: '6px 12px' }}
-                onClick={() => {
-                  if (isMobile) {
-                    setShowFilters(true);
-                    return;
-                  }
-                  setFilterCollapsed(false);
-                }}
-              >
-                <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" /></svg>
-                {tr('筛选')}
+            </span>
+          }
+          description={activeBrand || activeSite ? (
+            activeBrand && activeBrand !== '__other__'
+              ? `${tr('查看')} ${activeBrand} ${tr('品牌的所有模型')}`
+              : activeSite
+                ? `${tr('来自供应商')} ${activeSite} ${tr('的模型')}`
+                : tr('其他未归类的模型')
+          ) : null}
+          actions={
+            <>
+              {(isMobile || filterCollapsed) && filterTrigger}
+              <button aria-label={tr('刷新模型')} onClick={handleRefresh} className="btn btn-ghost" style={{ border: '1px solid var(--color-border)', padding: '6px 12px' }}>
+                <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                </svg>
               </button>
-            )}
-            <button onClick={handleRefresh} className="btn btn-ghost" style={{ border: '1px solid var(--color-border)', padding: '6px 12px' }}>
-              <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-              </svg>
-            </button>
-            {metadataHydrating && (
-              <span className="badge badge-muted" style={{ fontSize: 11 }}>{tr('加载元数据中...')}</span>
-            )}
-            {!isMobile && (
-              <div className="view-toggle">
-                <button className={`view-toggle-btn ${viewMode === 'card' ? 'active' : ''}`} onClick={() => setViewMode('card')} data-tooltip={tr('卡片视图')} aria-label={tr('卡片视图')}>
-                  <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 10h16M4 14h16M4 18h16" /></svg>
-                </button>
-                <button className={`view-toggle-btn ${viewMode === 'table' ? 'active' : ''}`} onClick={() => setViewMode('table')} data-tooltip={tr('表格视图')} aria-label={tr('表格视图')}>
-                  <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M3 14h18M3 6h18M3 18h18M10 3v18M14 3v18" /></svg>
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
+              {metadataHydrating && (
+                <span className="badge badge-muted" style={{ fontSize: 11 }}>{tr('加载元数据中...')}</span>
+              )}
+              {!isMobile && (
+                <div className="view-toggle">
+                  <button className={`view-toggle-btn ${viewMode === 'card' ? 'active' : ''}`} onClick={() => setViewMode('card')} data-tooltip={tr('卡片视图')} aria-label={tr('卡片视图')}>
+                    <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 10h16M4 14h16M4 18h16" /></svg>
+                  </button>
+                  <button className={`view-toggle-btn ${viewMode === 'table' ? 'active' : ''}`} onClick={() => setViewMode('table')} data-tooltip={tr('表格视图')} aria-label={tr('表格视图')}>
+                    <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M3 14h18M3 6h18M3 18h18M10 3v18M14 3v18" /></svg>
+                  </button>
+                </div>
+              )}
+            </>
+          }
+        />
 
         <ResponsiveFilterPanel
           isMobile={isMobile}
@@ -626,7 +618,7 @@ export default function Models() {
             />
           </div>
           {/* Quick stats */}
-          <div style={{ display: 'flex', gap: 16, fontSize: 12, color: 'var(--color-text-muted)', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: isMobile ? 8 : 16, flexWrap: 'wrap', fontSize: 12, color: 'var(--color-text-muted)', alignItems: 'center' }}>
             <span data-tooltip={tr('所有模型 accountCount 累计值，同一账号在多个模型中会重复计数')}>
               {tr('覆盖档位')} <b style={{ color: 'var(--color-text-primary)' }}>{totalCoverageSlots}</b>
             </span>
@@ -653,8 +645,9 @@ export default function Models() {
           <div>
             {paged.map((m) => {
               const isExpanded = expanded === m.name;
+              const toggleExpanded = () => setExpanded(isExpanded ? null : m.name);
               return (
-              <div key={m.name} className="model-card" onClick={() => setExpanded(isExpanded ? null : m.name)}>
+              <div key={m.name} className="model-card" onClick={toggleExpanded}>
                 <div className="model-card-header">
                   <BrandIcon model={m.name} size={44} />
                   <div className="model-card-info">
@@ -693,7 +686,10 @@ export default function Models() {
                       )}
                     </button>
                     <button
+                      type="button"
                       className="model-card-action-btn"
+                      onClick={toggleExpanded}
+                      aria-expanded={isExpanded}
                       data-tooltip={isExpanded ? tr('收起') : tr('展开')}
                       aria-label={isExpanded ? tr('收起') : tr('展开')}
                     >
@@ -1018,44 +1014,16 @@ export default function Models() {
         )}
 
         {/* Pagination */}
-        {filteredModels.length > 0 && (
-          <div className="pagination">
-            <button className="pagination-btn" disabled={safePageVal <= 1} onClick={() => setPage(p => p - 1)}>
-              <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
-            </button>
-            {Array.from({ length: Math.min(totalPages, 7) }, (_, i) => {
-              let pageNum: number;
-              if (totalPages <= 7) {
-                pageNum = i + 1;
-              } else if (safePageVal <= 4) {
-                pageNum = i + 1;
-              } else if (safePageVal >= totalPages - 3) {
-                pageNum = totalPages - 6 + i;
-              } else {
-                pageNum = safePageVal - 3 + i;
-              }
-              return (
-                <button key={pageNum} className={`pagination-btn ${safePageVal === pageNum ? 'active' : ''}`} onClick={() => setPage(pageNum)}>
-                  {pageNum}
-                </button>
-              );
-            })}
-            <button className="pagination-btn" disabled={safePageVal >= totalPages} onClick={() => setPage(p => p + 1)}>
-              <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" /></svg>
-            </button>
-            <div className="pagination-size">
-              {tr('每页条数')}:
-              <div style={{ minWidth: 86 }}>
-                <ModernSelect
-                  size="sm"
-                  value={String(pageSize)}
-                  onChange={(nextValue) => setPageSize(Number(nextValue))}
-                  options={PAGE_SIZES.map((s) => ({ value: String(s), label: String(s) }))}
-                  placeholder={String(pageSize)}
-                />
-              </div>
-            </div>
-          </div>
+        {detailModels.length > 0 && (
+          <PaginationBar
+            labelPrefix={tr('模型列表')}
+            page={page}
+            pageSize={pageSize}
+            pageSizeOptions={PAGE_SIZES}
+            total={detailModels.length}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+          />
         )}
       </div>
     </div>

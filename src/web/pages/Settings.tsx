@@ -1,4 +1,7 @@
+import PageHeader from '../components/PageHeader.js';
 import { formInputStyle } from '../components/formStyles.js';
+import ScheduleSettingsSection, { resolveScheduleSettings } from './settings/ScheduleSettingsSection.js';
+import { SettingsCard, SettingsSaveButton } from './settings/SettingsControls.js';
 import { showOperationResult } from './helpers/operationFeedback.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
@@ -43,17 +46,6 @@ const ROUTE_COOLDOWN_UNIT_OPTIONS = [
   { value: 'hour', label: '小时', multiplierSec: 60 * 60 },
   { value: 'day', label: '天', multiplierSec: SECONDS_PER_DAY },
 ] as const;
-const CHECKIN_SCHEDULE_MODE_OPTIONS = [
-  { value: 'cron', label: 'Cron' },
-  { value: 'interval', label: '间隔签到' },
-] as const;
-const CHECKIN_INTERVAL_OPTIONS = Array.from({ length: 24 }, (_, index) => {
-  const hour = index + 1;
-  return {
-    value: String(hour),
-    label: `${hour} 小时`,
-  };
-});
 type DbDialect = 'sqlite' | 'mysql' | 'postgres';
 type RouteCooldownUnit = typeof ROUTE_COOLDOWN_UNIT_OPTIONS[number]['value'];
 type SettingsPillTone = 'neutral' | 'primary' | 'danger' | 'warning';
@@ -61,18 +53,6 @@ type PayloadRulesEditorSectionKey = PayloadRuleAction;
 type PayloadRulesEditorDrafts = Record<PayloadRulesEditorSectionKey, string>;
 
 type RuntimeSettings = {
-  checkinCron: string;
-  checkinScheduleMode: 'cron' | 'interval';
-  checkinIntervalHours: number;
-  balanceRefreshCron: string;
-  /** 令牌分组快照的后台刷新周期（分钟）。 */
-  accountTokenGroupRefreshIntervalMinutes: number;
-  /** 令牌模型目录（account_group_models）的后台刷新周期（分钟）。 */
-  accountTokenModelRefreshIntervalMinutes: number;
-  logCleanupCron: string;
-  logCleanupUsageLogsEnabled: boolean;
-  logCleanupProgramLogsEnabled: boolean;
-  logCleanupRetentionDays: number;
   modelAvailabilityProbeEnabled: boolean;
   codexUpstreamWebsocketEnabled: boolean;
   responsesCompactFallbackToResponsesEnabled: boolean;
@@ -339,22 +319,6 @@ function resolveRouteCooldownInput(seconds: number | null | undefined): {
 }
 
 /** 后台刷新周期：5–1440 分钟，非法/缺省回落 60。 */
-const REFRESH_INTERVAL_MIN = 5;
-const REFRESH_INTERVAL_MAX = 24 * 60;
-const REFRESH_INTERVAL_DEFAULT = 60;
-
-function resolveRefreshIntervalMinutes(raw: unknown): number {
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value < REFRESH_INTERVAL_MIN) return REFRESH_INTERVAL_DEFAULT;
-  return Math.min(REFRESH_INTERVAL_MAX, Math.trunc(value));
-}
-
-function clampRefreshIntervalMinutes(raw: string, fallback: number): number {
-  const value = Number(raw);
-  if (!Number.isFinite(value)) return fallback;
-  return Math.min(REFRESH_INTERVAL_MAX, Math.max(REFRESH_INTERVAL_MIN, Math.trunc(value)));
-}
-
 function toRouteCooldownSeconds(value: number, unit: RouteCooldownUnit): number {
   const normalizedValue = Number.isFinite(value) && value > 0 ? Math.max(1, Math.trunc(value)) : 1;
   const unitConfig = ROUTE_COOLDOWN_UNIT_OPTIONS.find((option) => option.value === unit) || ROUTE_COOLDOWN_UNIT_OPTIONS[0];
@@ -363,17 +327,8 @@ function toRouteCooldownSeconds(value: number, unit: RouteCooldownUnit): number 
 
 export default function Settings() {
   const isMobile = useIsMobile();
+  const [initialSchedule, setInitialSchedule] = useState(() => resolveScheduleSettings({}));
   const [runtime, setRuntime] = useState<RuntimeSettings>({
-    checkinCron: '0 8 * * *',
-    checkinScheduleMode: 'cron',
-    checkinIntervalHours: 6,
-    balanceRefreshCron: '0 * * * *',
-    accountTokenGroupRefreshIntervalMinutes: 60,
-    accountTokenModelRefreshIntervalMinutes: 60,
-    logCleanupCron: '0 6 * * *',
-    logCleanupUsageLogsEnabled: false,
-    logCleanupProgramLogsEnabled: false,
-    logCleanupRetentionDays: 30,
     modelAvailabilityProbeEnabled: false,
     codexUpstreamWebsocketEnabled: false,
     responsesCompactFallbackToResponsesEnabled: false,
@@ -393,8 +348,6 @@ export default function Settings() {
   const [proxyErrorKeywordsText, setProxyErrorKeywordsText] = useState('');
   const [maskedToken, setMaskedToken] = useState('');
   const [loading, setLoading] = useState(true);
-  const [savingSchedule, setSavingSchedule] = useState(false);
-  const [testingCheckin, setTestingCheckin] = useState(false);
   const [savingToken, setSavingToken] = useState(false);
   const [savingSystemProxy, setSavingSystemProxy] = useState(false);
   const [savingModelAvailabilityProbe, setSavingModelAvailabilityProbe] = useState(false);
@@ -605,21 +558,8 @@ export default function Settings() {
       ]);
       setMaskedToken(authInfo.masked || '****');
       const routeCooldownInput = resolveRouteCooldownInput(runtimeInfo.tokenRouterFailureCooldownMaxSec);
+      setInitialSchedule(resolveScheduleSettings(runtimeInfo));
       setRuntime({
-        checkinCron: runtimeInfo.checkinCron || '0 8 * * *',
-        checkinScheduleMode: runtimeInfo.checkinScheduleMode === 'interval' ? 'interval' : 'cron',
-        checkinIntervalHours: Number(runtimeInfo.checkinIntervalHours) >= 1
-          ? Math.min(24, Math.trunc(Number(runtimeInfo.checkinIntervalHours)))
-          : 6,
-        balanceRefreshCron: runtimeInfo.balanceRefreshCron || '0 * * * *',
-        accountTokenGroupRefreshIntervalMinutes: resolveRefreshIntervalMinutes(runtimeInfo.accountTokenGroupRefreshIntervalMinutes),
-        accountTokenModelRefreshIntervalMinutes: resolveRefreshIntervalMinutes(runtimeInfo.accountTokenModelRefreshIntervalMinutes),
-        logCleanupCron: runtimeInfo.logCleanupCron || '0 6 * * *',
-        logCleanupUsageLogsEnabled: !!runtimeInfo.logCleanupUsageLogsEnabled,
-        logCleanupProgramLogsEnabled: !!runtimeInfo.logCleanupProgramLogsEnabled,
-        logCleanupRetentionDays: Number(runtimeInfo.logCleanupRetentionDays) >= 1
-          ? Math.trunc(Number(runtimeInfo.logCleanupRetentionDays))
-          : 30,
         modelAvailabilityProbeEnabled: !!runtimeInfo.modelAvailabilityProbeEnabled,
         codexUpstreamWebsocketEnabled: !!runtimeInfo.codexUpstreamWebsocketEnabled,
         responsesCompactFallbackToResponsesEnabled: !!runtimeInfo.responsesCompactFallbackToResponsesEnabled,
@@ -724,41 +664,6 @@ export default function Settings() {
     .split(/\r?\n|,/g)
     .map((item) => item.trim())
     .filter((item) => item.length > 0);
-
-  const saveSchedule = async () => {
-    setSavingSchedule(true);
-    try {
-      const result = await api.updateRuntimeSettings({
-        checkinCron: runtime.checkinCron,
-        checkinScheduleMode: runtime.checkinScheduleMode,
-        checkinIntervalHours: runtime.checkinIntervalHours,
-        balanceRefreshCron: runtime.balanceRefreshCron,
-        accountTokenGroupRefreshIntervalMinutes: runtime.accountTokenGroupRefreshIntervalMinutes,
-        accountTokenModelRefreshIntervalMinutes: runtime.accountTokenModelRefreshIntervalMinutes,
-        logCleanupCron: runtime.logCleanupCron,
-        logCleanupUsageLogsEnabled: runtime.logCleanupUsageLogsEnabled,
-        logCleanupProgramLogsEnabled: runtime.logCleanupProgramLogsEnabled,
-        logCleanupRetentionDays: runtime.logCleanupRetentionDays,
-      });
-      showOperationResult(toast, result, '定时任务设置已保存');
-    } catch (err: any) {
-      toast.error(err?.message || '保存失败');
-    } finally {
-      setSavingSchedule(false);
-    }
-  };
-
-  const triggerScheduleCheckin = async () => {
-    setTestingCheckin(true);
-    try {
-      await api.triggerCheckinAll();
-      toast.success('已开始全部签到，请稍后查看签到日志');
-    } catch (err: any) {
-      toast.error(err?.message || '触发签到失败');
-    } finally {
-      setTestingCheckin(false);
-    }
-  };
 
   const saveProxyToken = async () => {
     const suffix = proxyTokenSuffix.trim();
@@ -1236,13 +1141,10 @@ export default function Settings() {
 
   return (
     <div className="animate-fade-in">
-      <div className="page-header">
-        <h2 className="page-title">系统设置</h2>
-      </div>
+      <PageHeader title="系统设置" />
 
       <div style={{ maxWidth: 720, display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <div className="card animate-slide-up stagger-1 surface-card">
-          <div className="card-title">管理员登录令牌</div>
+        <SettingsCard stagger={1} title="管理员登录令牌">
           <code style={{ display: 'block', padding: '10px 14px', background: 'var(--color-bg)', borderRadius: 'var(--radius-sm)', fontSize: 13, fontFamily: 'var(--font-mono)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border-light)', marginBottom: 12 }}>
             {maskedToken || '****'}
           </code>
@@ -1254,166 +1156,15 @@ export default function Settings() {
               api.getAuthInfo().then((r: any) => setMaskedToken(r.masked || '****')).catch(() => { });
             }}
           />
-        </div>
+        </SettingsCard>
 
-        <div className="card animate-slide-up stagger-2 surface-card">
-          <div className="card-title">定时任务</div>
-          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '180px 180px auto', gap: 12, alignItems: 'end', marginBottom: 12 }}>
-            <div>
-              <div className="field-label">签到方式</div>
-              <ModernSelect
-                value={runtime.checkinScheduleMode}
-                onChange={(value) => setRuntime((prev) => ({
-                  ...prev,
-                  checkinScheduleMode: value === 'interval' ? 'interval' : 'cron',
-                }))}
-                options={CHECKIN_SCHEDULE_MODE_OPTIONS.map((item) => ({ ...item }))}
-              />
-            </div>
-            <div>
-              <div className="field-label">签到间隔</div>
-              <ModernSelect
-                value={String(runtime.checkinIntervalHours)}
-                onChange={(value) => setRuntime((prev) => ({
-                  ...prev,
-                  checkinIntervalHours: Math.min(24, Math.max(1, Math.trunc(Number(value) || 1))),
-                }))}
-                disabled={runtime.checkinScheduleMode !== 'interval'}
-                options={CHECKIN_INTERVAL_OPTIONS}
-              />
-            </div>
-            <button
-              onClick={triggerScheduleCheckin}
-              disabled={testingCheckin}
-              className="btn btn-ghost"
-              style={{ border: '1px solid var(--color-border)', whiteSpace: 'nowrap' }}
-            >
-              {testingCheckin ? '触发中...' : '测试一次签到'}
-            </button>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 12 }}>
-            <div>
-              <div className="field-label">签到 Cron</div>
-              <input
-                value={runtime.checkinCron}
-                onChange={(e) => setRuntime((prev) => ({ ...prev, checkinCron: e.target.value }))}
-                style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
-                disabled={runtime.checkinScheduleMode !== 'cron'}
-              />
-            </div>
-            <div>
-              <div className="field-label">余额刷新 Cron</div>
-              <input
-                value={runtime.balanceRefreshCron}
-                onChange={(e) => setRuntime((prev) => ({ ...prev, balanceRefreshCron: e.target.value }))}
-                style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
-              />
-            </div>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 12, marginTop: 12 }}>
-            <div>
-              <div className="field-label">令牌分组刷新周期（分钟）</div>
-              <input
-                type="number"
-                min={5}
-                max={1440}
-                data-testid="settings-token-group-refresh-interval"
-                value={runtime.accountTokenGroupRefreshIntervalMinutes}
-                onChange={(e) => setRuntime((prev) => ({
-                  ...prev,
-                  accountTokenGroupRefreshIntervalMinutes: clampRefreshIntervalMinutes(e.target.value, prev.accountTokenGroupRefreshIntervalMinutes),
-                }))}
-                style={inputStyle}
-              />
-            </div>
-            <div>
-              <div className="field-label">模型目录刷新周期（分钟）</div>
-              <input
-                type="number"
-                min={5}
-                max={1440}
-                data-testid="settings-token-model-refresh-interval"
-                value={runtime.accountTokenModelRefreshIntervalMinutes}
-                onChange={(e) => setRuntime((prev) => ({
-                  ...prev,
-                  accountTokenModelRefreshIntervalMinutes: clampRefreshIntervalMinutes(e.target.value, prev.accountTokenModelRefreshIntervalMinutes),
-                }))}
-                style={inputStyle}
-              />
-            </div>
-          </div>
-          <div
-            style={{
-              marginTop: 16,
-              paddingTop: 16,
-              borderTop: '1px solid var(--color-border-light)',
-              display: 'grid',
-              gap: 12,
-            }}
-          >
-            <div style={{ fontWeight: 600, fontSize: 13 }}>自动清理日志</div>
-            <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 160px', gap: 12 }}>
-              <div>
-                <div className="field-label">清理 Cron</div>
-                <input
-                  value={runtime.logCleanupCron}
-                  onChange={(e) => setRuntime((prev) => ({ ...prev, logCleanupCron: e.target.value }))}
-                  style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
-                />
-              </div>
-              <div>
-                <div className="field-label">保留天数</div>
-                <input
-                  type="number"
-                  min={1}
-                  value={runtime.logCleanupRetentionDays}
-                  onChange={(e) => setRuntime((prev) => {
-                    const nextValue = Number(e.target.value);
-                    return {
-                      ...prev,
-                      logCleanupRetentionDays: Number.isFinite(nextValue) && nextValue >= 1
-                        ? Math.trunc(nextValue)
-                        : prev.logCleanupRetentionDays,
-                    };
-                  })}
-                  style={inputStyle}
-                />
-              </div>
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16 }}>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--color-text-secondary)' }}>
-                <input
-                  type="checkbox"
-                  checked={runtime.logCleanupUsageLogsEnabled}
-                  onChange={(e) => setRuntime((prev) => ({ ...prev, logCleanupUsageLogsEnabled: e.target.checked }))}
-                />
-                清理使用日志
-              </label>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--color-text-secondary)' }}>
-                <input
-                  type="checkbox"
-                  checked={runtime.logCleanupProgramLogsEnabled}
-                  onChange={(e) => setRuntime((prev) => ({ ...prev, logCleanupProgramLogsEnabled: e.target.checked }))}
-                />
-                清理程序日志
-              </label>
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)', lineHeight: 1.6 }}>
-              默认每天早上 6 点执行。按每次定时任务执行时间，清理早于“保留天数”的日志；两个选项都不勾选时不会实际删除日志。
-            </div>
-          </div>
-          <div style={{ marginTop: 12 }}>
-            <button onClick={saveSchedule} disabled={savingSchedule} className="btn btn-primary">
-              {savingSchedule ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存定时任务'}
-            </button>
-          </div>
-        </div>
+        <ScheduleSettingsSection initial={initialSchedule} isMobile={isMobile} />
 
-        <div className="card animate-slide-up stagger-3 surface-card">
-          <div className="card-title">系统代理</div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
-            配置一个全局出站代理地址，站点页可按站点决定是否启用系统代理。
-          </div>
+        <SettingsCard
+          stagger={3}
+          title="系统代理"
+          description="配置一个全局出站代理地址，站点页可按站点决定是否启用系统代理。"
+        >
           <input
             value={runtime.systemProxyUrl}
             onChange={(e) => {
@@ -1424,9 +1175,7 @@ export default function Settings() {
             style={{ ...inputStyle, fontFamily: 'var(--font-mono)', marginBottom: 10 }}
           />
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-            <button onClick={saveSystemProxy} disabled={savingSystemProxy} className="btn btn-primary">
-              {savingSystemProxy ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存系统代理'}
-            </button>
+            <SettingsSaveButton onClick={saveSystemProxy} saving={savingSystemProxy}>保存系统代理</SettingsSaveButton>
             <button
               onClick={testSystemProxy}
               disabled={testingSystemProxy}
@@ -1449,13 +1198,13 @@ export default function Settings() {
               {systemProxyTestState.text}
             </div>
           )}
-        </div>
+        </SettingsCard>
 
-        <div className="card animate-slide-up stagger-4 surface-card">
-          <div className="card-title">代理失败判定</div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
-            命中任一关键词或空内容时判定失败，可触发重试。
-          </div>
+        <SettingsCard
+          stagger={4}
+          title="代理失败判定"
+          description="命中任一关键词或空内容时判定失败，可触发重试。"
+        >
           <textarea
             value={proxyErrorKeywordsText}
             onChange={(e) => setProxyErrorKeywordsText(e.target.value)}
@@ -1477,11 +1226,9 @@ export default function Settings() {
             空内容（completion=0，即使 prompt 有 token 也算）判定失败
           </label>
           <div>
-            <button onClick={saveProxyFailureRules} disabled={savingProxyFailureRules} className="btn btn-primary">
-              {savingProxyFailureRules ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存失败规则'}
-            </button>
+            <SettingsSaveButton onClick={saveProxyFailureRules} saving={savingProxyFailureRules}>保存失败规则</SettingsSaveButton>
           </div>
-        </div>
+        </SettingsCard>
 
         <div className="card animate-slide-up stagger-4" style={settingsModernCardStyle} data-settings-card="payload-rules">
           <div style={settingsModernHeaderStyle}>
@@ -1727,9 +1474,7 @@ export default function Settings() {
             </div>
           </div>
           <div style={settingsModernActionsStyle}>
-            <button onClick={savePayloadRules} disabled={savingPayloadRules} className="btn btn-primary">
-              {savingPayloadRules ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存 Payload 规则'}
-            </button>
+            <SettingsSaveButton onClick={savePayloadRules} saving={savingPayloadRules}>保存 Payload 规则</SettingsSaveButton>
           </div>
         </div>
 
@@ -1824,9 +1569,7 @@ export default function Settings() {
             </div>
           </ResponsiveFormGrid>
           <div style={settingsModernActionsStyle}>
-            <button onClick={saveProxyTransportSettings} disabled={savingProxyTransport} className="btn btn-primary">
-              {savingProxyTransport ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存传输与并发'}
-            </button>
+            <SettingsSaveButton onClick={saveProxyTransportSettings} saving={savingProxyTransport}>保存传输与并发</SettingsSaveButton>
           </div>
         </div>
 
@@ -1895,17 +1638,15 @@ export default function Settings() {
             </div>
           </ResponsiveFormGrid>
           <div style={settingsModernActionsStyle}>
-            <button onClick={saveModelAvailabilityProbeSettings} disabled={savingModelAvailabilityProbe} className="btn btn-primary">
-              {savingModelAvailabilityProbe ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存批量测活设置'}
-            </button>
+            <SettingsSaveButton onClick={saveModelAvailabilityProbeSettings} saving={savingModelAvailabilityProbe}>保存批量测活设置</SettingsSaveButton>
           </div>
         </div>
 
-        <div className="card animate-slide-up stagger-4 surface-card">
-          <div className="card-title">下游访问令牌（PROXY_TOKEN）</div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
-            用于下游站点或客户端访问本服务代理接口。前缀 sk- 固定不可修改，只需填写后缀。
-          </div>
+        <SettingsCard
+          stagger={4}
+          title="下游访问令牌（PROXY_TOKEN）"
+          description="用于下游站点或客户端访问本服务代理接口。前缀 sk- 固定不可修改，只需填写后缀。"
+        >
           <code style={{ display: 'block', padding: '10px 14px', background: 'var(--color-bg)', borderRadius: 'var(--radius-sm)', fontSize: 13, fontFamily: 'var(--font-mono)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border-light)', marginBottom: 10 }}>
             当前：{runtime.proxyTokenMasked || '未设置'}
           </code>
@@ -1989,16 +1730,10 @@ export default function Settings() {
               随机生成
             </button>
           </div>
-          <button onClick={saveProxyToken} disabled={savingToken} className="btn btn-primary">
-            {savingToken ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '更新下游访问令牌'}
-          </button>
-        </div>
+          <SettingsSaveButton onClick={saveProxyToken} saving={savingToken}>更新下游访问令牌</SettingsSaveButton>
+        </SettingsCard>
 
-        <div className="card animate-slide-up stagger-5 surface-card">
-          <div className="card-title">路由策略</div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
-            先选择预设策略，只有需要精调时再展开高级参数。
-          </div>
+        <SettingsCard stagger={5} title="路由策略" description="先选择预设策略，只有需要精调时再展开高级参数。">
           <div style={{ marginBottom: 12, maxWidth: 280 }}>
             <div className="field-label">
                 无实测/配置/目录价时默认单价
@@ -2184,15 +1919,12 @@ export default function Settings() {
           </div>
 
           <div style={{ marginTop: 12 }}>
-            <button onClick={saveRouting} disabled={savingRouting} className="btn btn-primary">
-              {savingRouting ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存路由策略'}
-            </button>
+            <SettingsSaveButton onClick={saveRouting} saving={savingRouting}>保存路由策略</SettingsSaveButton>
           </div>
-        </div>
+        </SettingsCard>
 
         {/* Global Brand Filter */}
-        <div className="card animate-slide-up stagger-6 surface-card">
-          <div className="card-title">全局品牌屏蔽</div>
+        <SettingsCard stagger={6} title="全局品牌屏蔽">
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12, lineHeight: 1.6 }}>
             屏蔽选定品牌后，路由重建时将自动跳过匹配该品牌的所有模型。点击品牌切换屏蔽状态，保存后自动触发路由重建。
           </div>
@@ -2234,14 +1966,11 @@ export default function Settings() {
               已屏蔽 {blockedBrands.length} 个品牌：{blockedBrands.join('、')}
             </div>
           )}
-          <button onClick={() => saveModelFilter('globalBlockedBrands')} disabled={savingBrandFilter} className="btn btn-primary" style={{ fontSize: 12, padding: '6px 16px' }}>
-            {savingBrandFilter ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存品牌屏蔽'}
-          </button>
-        </div>
+          <SettingsSaveButton onClick={() => saveModelFilter('globalBlockedBrands')} saving={savingBrandFilter}>保存品牌屏蔽</SettingsSaveButton>
+        </SettingsCard>
 
         {/* Global Allowed Models Whitelist */}
-        <div className="card animate-slide-up stagger-7 surface-card">
-          <div className="card-title">全局模型白名单</div>
+        <SettingsCard stagger={7} title="全局模型白名单">
           <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12, lineHeight: 1.6 }}>
             配置白名单后，路由重建和候选生成将只针对白名单中的模型。留空表示允许所有模型（向后兼容）。保存后自动触发路由重建。
           </div>
@@ -2345,16 +2074,15 @@ export default function Settings() {
               </div>
             )}
           </div>
-          <button onClick={() => saveModelFilter('globalAllowedModels')} disabled={savingAllowedModels} className="btn btn-primary" style={{ fontSize: 12, padding: '6px 16px' }}>
-            {savingAllowedModels ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存模型白名单'}
-          </button>
-        </div>
+          <SettingsSaveButton onClick={() => saveModelFilter('globalAllowedModels')} saving={savingAllowedModels}>保存模型白名单</SettingsSaveButton>
+        </SettingsCard>
 
-        <div className="card animate-slide-up stagger-8 surface-card database-settings-card">
-          <div className="card-title">数据库迁移（SQLite / MySQL / PostgreSQL）</div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
-            可先测试连接，再迁移数据；迁移完成后可保存为运行数据库配置（重启容器后生效）。
-          </div>
+        <SettingsCard
+          stagger={8}
+          title="数据库迁移（SQLite / MySQL / PostgreSQL）"
+          description="可先测试连接，再迁移数据；迁移完成后可保存为运行数据库配置（重启容器后生效）。"
+          className="database-settings-card"
+        >
 
           <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '180px 1fr', gap: 10, marginBottom: 10, alignItems: 'center' }}>
             <ModernSelect
@@ -2519,12 +2247,11 @@ export default function Settings() {
               <div>迁移结果：站点 {migrationSummary.rows.sites} / 账号 {migrationSummary.rows.accounts} / 令牌 {migrationSummary.rows.accountTokens} / 路由 {migrationSummary.rows.tokenRoutes} / 通道 {migrationSummary.rows.routeChannels} / 设置 {migrationSummary.rows.settings}</div>
             </div>
           )}
-        </div>
+        </SettingsCard>
 
         <UpdateCenterSection />
 
-        <div className="card animate-slide-up stagger-6 surface-card">
-          <div className="card-title">维护工具</div>
+        <SettingsCard stagger={6} title="维护工具">
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button onClick={handleClearCache} disabled={clearingCache} className="btn btn-ghost" style={{ border: '1px solid var(--color-border)' }}>
               {clearingCache ? <><span className="spinner spinner-sm" /> 清理中...</> : '清除缓存并重建路由'}
@@ -2533,7 +2260,7 @@ export default function Settings() {
               {clearingUsage ? <><span className="spinner spinner-sm" /> 清理中...</> : '清除占用与使用日志'}
             </button>
           </div>
-        </div>
+        </SettingsCard>
 
         <div className="card animate-slide-up stagger-7 surface-card" style={{ border: '1px solid color-mix(in srgb, var(--color-danger) 30%, var(--color-border))' }}>
           <div className="card-title" style={{ color: 'var(--color-danger)' }}>危险操作</div>
@@ -2548,11 +2275,11 @@ export default function Settings() {
           </button>
         </div>
 
-        <div className="card animate-slide-up stagger-7 surface-card">
-          <div className="card-title">会话与安全</div>
-          <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
-            登录会话默认 12 小时自动过期。可选配置管理端 IP 白名单，支持每行一个 IP 或 IPv4 CIDR 网段。
-          </div>
+        <SettingsCard
+          stagger={7}
+          title="会话与安全"
+          description="登录会话默认 12 小时自动过期。可选配置管理端 IP 白名单，支持每行一个 IP 或 IPv4 CIDR 网段。"
+        >
           <div className="field-label">
             当前识别到的管理端 IP（由服务端判定）：
           </div>
@@ -2567,9 +2294,7 @@ export default function Settings() {
             style={{ ...inputStyle, fontFamily: 'var(--font-mono)', resize: 'vertical', marginBottom: 10 }}
           />
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button onClick={saveSecuritySettings} disabled={savingSecurity} className="btn btn-primary">
-              {savingSecurity ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存安全设置'}
-            </button>
+            <SettingsSaveButton onClick={saveSecuritySettings} saving={savingSecurity}>保存安全设置</SettingsSaveButton>
             <button
               onClick={() => {
                 clearAuthSession(localStorage);
@@ -2580,7 +2305,7 @@ export default function Settings() {
               退出登录
             </button>
           </div>
-        </div>
+        </SettingsCard>
       </div>
       <FactoryResetModal
         presence={factoryResetPresence}

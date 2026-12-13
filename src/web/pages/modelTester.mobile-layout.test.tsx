@@ -35,4 +35,11 @@ it('桌面并排的对话、设置和调试面板在手机上按阅读顺序排�
   expect(videoFields.style.gridTemplateColumns).toBe('1fr');
   expect(search.parentElement!.style.flexDirection).toBe('column');
   expect([chat.style.order, settings.style.order, debug.style.order]).toEqual(['1', '2', '3']);
+  const actions = page.querySelector('.page-header .page-actions')!;
+  const toggle = buttonByText(actions, '隐藏调试');
+  expect(toggle.getAttribute('aria-pressed')).toBe('true');
+  expect(buttonByText(actions, '重试').disabled).toBe(true);
+  expect(buttonByText(actions, '停止').disabled).toBe(true);
+  await act(async () => toggle.click());
+  expect(buttonByText(actions, '显示调试').getAttribute('aria-pressed')).toBe('false');
 });

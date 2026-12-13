@@ -1,6 +1,7 @@
 import { useRowLoading } from '../components/useRowLoading.js';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
+import PageHeader from '../components/PageHeader.js';
 import { MobileCard, MobileField } from '../components/MobileCard.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
 import { useToast } from '../components/Toast.js';
@@ -88,69 +89,81 @@ function eventStatusLabel(row: ProgramEvent) {
 
 export default function ProgramLogs() {
   const [events, setEvents] = useState<ProgramEvent[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [pending, setPending] = useState<'load' | 'append' | 'refresh' | null>('load');
+  const request = useRef<AbortController | null>(null);
+  const loading = pending === 'load';
+  const refreshing = pending === 'refresh';
+  const loadingMore = pending === 'append';
   const [filterType, setFilterType] = useState('');
   const [onlyUnread, setOnlyUnread] = useState(false);
-  const [offset, setOffset] = useState(0);
-  const [hasMore, setHasMore] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const [clearing, setClearing] = useState(false);
   const { rowLoading, withRowLoading } = useRowLoading();
   const [showFilters, setShowFilters] = useState(false);
   const isMobile = useIsMobile();
   const toast = useToast();
+  const mutating = markingAll || clearing || Object.values(rowLoading).some(Boolean);
+  const busy = pending !== null || mutating;
 
-  const load = async (silent = false, append = false) => {
-    if (append) setLoadingMore(true);
-    else if (silent) setRefreshing(true);
-    else setLoading(true);
+  const load = async (mode: 'load' | 'append' | 'refresh' = 'load') => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setPending(mode);
+    if (mode === 'load') {
+      setEvents([]);
+      setHasMore(false);
+    }
 
     try {
-      const nextOffset = append ? offset : 0;
+      // 仅看未读时，标记已读会缩短列表，下一页从剩余行数继续。
+      const nextOffset = mode === 'append' ? events.length : 0;
       const params = new URLSearchParams();
       params.set('limit', String(PAGE_SIZE));
       params.set('offset', String(nextOffset));
       if (filterType) params.set('type', filterType);
       if (onlyUnread) params.set('read', 'false');
-      const rows = await api.getEvents(params.toString());
+      const rows = await api.getEvents(params.toString(), { signal: controller.signal });
+      if (controller.signal.aborted) return;
       const safeRows = Array.isArray(rows) ? rows : [];
-      setEvents((prev) => (append ? [...prev, ...safeRows] : safeRows));
-      const loaded = append ? nextOffset + safeRows.length : safeRows.length;
-      setOffset(loaded);
+      setEvents((prev) => (mode === 'append' ? [...prev, ...safeRows] : safeRows));
       setHasMore(safeRows.length >= PAGE_SIZE);
     } catch (e: any) {
-      toast.error(e.message || '加载程序日志失败');
+      if (!controller.signal.aborted) toast.error(e.message || '加载程序日志失败');
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
-      setRefreshing(false);
+      if (!controller.signal.aborted) setPending(null);
     }
   };
 
   useEffect(() => {
-    load();
+    void load();
+    return () => request.current?.abort();
   }, [filterType, onlyUnread]);
 
-  const visibleRows = useMemo(() => events, [events]);
-
   const markOneRead = async (id: number) => {
-    await withRowLoading(id, async () => {
-      await api.markEventRead(id);
-      setEvents((prev) => {
-        if (onlyUnread) return prev.filter((item) => item.id !== id);
-        return prev.map((item) => (item.id === id ? { ...item, read: true } : item));
+    try {
+      await withRowLoading(id, async () => {
+        await api.markEventRead(id);
+        setEvents((prev) => onlyUnread
+          ? prev.filter((item) => item.id !== id)
+          : prev.map((item) => (item.id === id ? { ...item, read: true } : item)));
       });
-    });
+    } catch (e: any) {
+      toast.error(e.message || '标记失败');
+    }
   };
 
   const markAllRead = async () => {
     setMarkingAll(true);
     try {
       await api.markAllEventsRead();
-      if (onlyUnread) setEvents([]);
-      else setEvents((prev) => prev.map((item) => ({ ...item, read: true })));
+      if (onlyUnread) {
+        setEvents([]);
+        setHasMore(false);
+      } else {
+        setEvents((prev) => prev.map((item) => ({ ...item, read: true })));
+      }
       toast.success('已标记全部为已读');
     } catch (e: any) {
       toast.error(e.message || '标记失败');
@@ -164,7 +177,6 @@ export default function ProgramLogs() {
     try {
       await api.clearEvents();
       setEvents([]);
-      setOffset(0);
       setHasMore(false);
       toast.success('日志已清空');
     } catch (e: any) {
@@ -174,36 +186,66 @@ export default function ProgramLogs() {
     }
   };
 
+  const filters = (
+    <>
+      <div style={{ minWidth: 170 }}>
+        <ModernSelect
+          size="sm"
+          aria-label="日志类型"
+          value={filterType}
+          disabled={mutating}
+          onChange={setFilterType}
+          options={TYPE_OPTIONS}
+          placeholder="全部类型"
+        />
+      </div>
+      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--color-text-secondary)' }}>
+        <input
+          type="checkbox"
+          checked={onlyUnread}
+          disabled={mutating}
+          onChange={(event) => setOnlyUnread(event.target.checked)}
+        />
+        仅看未读
+      </label>
+      <div style={{ marginLeft: isMobile ? undefined : 'auto', fontSize: 12, color: 'var(--color-text-muted)' }}>
+        共 {events.length} 条
+      </div>
+    </>
+  );
+
   return (
     <div className="animate-fade-in">
-      <div className="page-header">
-        <h2 className="page-title">{tr('程序日志')}</h2>
-        <div className="page-actions">
-          <button
-            onClick={() => load(true)}
-            disabled={refreshing}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-          >
-            {refreshing ? <><span className="spinner spinner-sm" /> 刷新中...</> : '刷新'}
-          </button>
-          <button
-            onClick={markAllRead}
-            disabled={markingAll}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-          >
-            {markingAll ? <><span className="spinner spinner-sm" /> 标记中...</> : '全部已读'}
-          </button>
-          <button
-            onClick={clearAll}
-            disabled={clearing}
-            className="btn btn-link btn-link-danger"
-          >
-            {clearing ? <><span className="spinner spinner-sm" /> 清空中...</> : '清空日志'}
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        title={tr('程序日志')}
+        actions={(
+          <>
+            <button
+              onClick={() => load('refresh')}
+              disabled={busy}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
+            >
+              {refreshing ? <><span className="spinner spinner-sm" /> 刷新中...</> : '刷新'}
+            </button>
+            <button
+              onClick={markAllRead}
+              disabled={busy}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
+            >
+              {markingAll ? <><span className="spinner spinner-sm" /> 标记中...</> : '全部已读'}
+            </button>
+            <button
+              onClick={clearAll}
+              disabled={busy}
+              className="btn btn-link btn-link-danger"
+            >
+              {clearing ? <><span className="spinner spinner-sm" /> 清空中...</> : '清空日志'}
+            </button>
+          </>
+        )}
+      />
 
       <ResponsiveFilterPanel
         isMobile={isMobile}
@@ -211,80 +253,32 @@ export default function ProgramLogs() {
         onMobileOpen={() => setShowFilters(true)}
         onMobileClose={() => setShowFilters(false)}
         mobileTitle="筛选程序日志"
-        mobileContent={(
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <ModernSelect
-              size="sm"
-              value={filterType}
-              onChange={(nextValue) => setFilterType(nextValue)}
-              options={TYPE_OPTIONS.map((item) => ({
-                value: item.value,
-                label: item.label,
-              }))}
-              placeholder="全部类型"
-            />
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--color-text-secondary)' }}>
-              <input
-                type="checkbox"
-                checked={onlyUnread}
-                onChange={(e) => {
-                  setOffset(0);
-                  setHasMore(true);
-                  setOnlyUnread(e.target.checked);
-                }}
-              />
-              仅看未读
-            </label>
-            <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
-              共 {visibleRows.length} 条
-            </div>
-          </div>
-        )}
+        mobileContent={filters}
         desktopContent={(
-          <div className="card" style={{ padding: 14, marginBottom: 12, display: 'flex', gap: 10, alignItems: 'center' }}>
-            <div style={{ minWidth: 170 }}>
-              <ModernSelect
-                size="sm"
-                value={filterType}
-                onChange={(nextValue) => setFilterType(nextValue)}
-                options={TYPE_OPTIONS.map((item) => ({
-                  value: item.value,
-                  label: item.label,
-                }))}
-                placeholder="全部类型"
-              />
-            </div>
-
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--color-text-secondary)' }}>
-              <input
-                type="checkbox"
-                checked={onlyUnread}
-                onChange={(e) => {
-                  setOffset(0);
-                  setHasMore(true);
-                  setOnlyUnread(e.target.checked);
-                }}
-              />
-              仅看未读
-            </label>
-
-            <div style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--color-text-muted)' }}>
-              共 {visibleRows.length} 条
-            </div>
+          <div className="card" style={{ padding: 14, marginBottom: 12, display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+            {filters}
           </div>
         )}
       />
 
-      <div className="card" style={{ overflowX: 'auto' }}>
+      <div className={isMobile ? undefined : 'card'} style={{ overflowX: 'auto' }}>
         {loading ? (
           <div style={{ padding: 20 }}>
             <div className="skeleton" style={{ width: '100%', height: 34, marginBottom: 8 }} />
             <div className="skeleton" style={{ width: '100%', height: 34, marginBottom: 8 }} />
             <div className="skeleton" style={{ width: '100%', height: 34 }} />
           </div>
+        ) : events.length === 0 ? (
+          <div className="empty-state">
+            <svg className="empty-state-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+            </svg>
+            <div className="empty-state-title">暂无日志</div>
+            <div className="empty-state-desc">当前筛选条件下没有程序日志。</div>
+          </div>
         ) : isMobile ? (
           <div className="mobile-card-list">
-            {visibleRows.length > 0 ? visibleRows.map((row) => {
+            {events.map((row) => {
               const level = levelLabel(row.level || 'info');
               const eventStatus = eventStatusLabel(row);
               return (
@@ -303,7 +297,7 @@ export default function ProgramLogs() {
                       <button
                         type="button"
                         onClick={() => markOneRead(row.id)}
-                        disabled={!!rowLoading[row.id]}
+                        disabled={busy}
                         className="btn btn-link btn-link-primary"
                       >
                         {rowLoading[row.id] ? <span className="spinner spinner-sm" /> : '标记已读'}
@@ -318,17 +312,9 @@ export default function ProgramLogs() {
                   <MobileField label="内容" value={row.message || '-'} stacked />
                 </MobileCard>
               );
-            }) : (
-              <div className="empty-state">
-                <svg className="empty-state-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                <div className="empty-state-title">暂无日志</div>
-                <div className="empty-state-desc">当前筛选条件下没有程序日志。</div>
-              </div>
-            )}
+            })}
           </div>
-        ) : visibleRows.length > 0 ? (
+        ) : (
           <table className="data-table program-logs-table">
             <colgroup>
               <col style={{ width: 170 }} />
@@ -351,7 +337,7 @@ export default function ProgramLogs() {
               </tr>
             </thead>
             <tbody>
-              {visibleRows.map((row, idx) => {
+              {events.map((row, idx) => {
                 const level = levelLabel(row.level || 'info');
                 const eventStatus = eventStatusLabel(row);
                 return (
@@ -390,7 +376,7 @@ export default function ProgramLogs() {
                         {!row.read && (
                           <button
                             onClick={() => markOneRead(row.id)}
-                            disabled={!!rowLoading[row.id]}
+                            disabled={busy}
                             className="btn btn-link btn-link-primary"
                           >
                             {rowLoading[row.id] ? <span className="spinner spinner-sm" /> : '标记已读'}
@@ -403,23 +389,15 @@ export default function ProgramLogs() {
               })}
             </tbody>
           </table>
-        ) : (
-          <div className="empty-state">
-            <svg className="empty-state-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-            </svg>
-            <div className="empty-state-title">暂无日志</div>
-            <div className="empty-state-desc">当前筛选条件下没有程序日志。</div>
-          </div>
         )}
       </div>
 
-      {!loading && visibleRows.length > 0 && hasMore && (
+      {!loading && hasMore && (
         <div style={{ marginTop: 12, display: 'flex', justifyContent: 'center' }}>
           <button
             className="btn btn-ghost"
-            onClick={() => load(false, true)}
-            disabled={loadingMore}
+            onClick={() => load('append')}
+            disabled={busy}
             style={{ border: '1px solid var(--color-border)', padding: '8px 16px' }}
           >
             {loadingMore ? <><span className="spinner spinner-sm" /> 加载中...</> : '加载更多'}

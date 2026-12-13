@@ -13,6 +13,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
+import PageHeader from '../components/PageHeader.js';
 import CenteredModal from '../components/CenteredModal.js';
 import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
@@ -21,6 +22,7 @@ import ModernSelect from '../components/ModernSelect.js';
 import { useToast } from '../components/Toast.js';
 import { useAnimatedVisibility } from '../components/useAnimatedVisibility.js';
 import { useIsMobile } from '../components/useIsMobile.js';
+import OAuthQuota from './oauth/OAuthQuota.js';
 import OAuthModelsModal, { type OAuthModelItem } from './oauth/OAuthModelsModal.js';
 import {
   api,
@@ -29,7 +31,6 @@ import {
   type OAuthRouteParticipation,
   type OAuthRouteUnitStrategy,
   type OAuthQuotaInfo,
-  type OAuthQuotaWindowInfo,
   type OAuthStartInstructions,
 } from '../api.js';
 
@@ -342,16 +343,6 @@ function resolveConnectionStatusLabel(status?: string): string {
   return status === 'abnormal' ? '异常' : '正常';
 }
 
-function resolveQuotaStatusLabel(status?: OAuthQuotaInfo['status']): string {
-  if (status === 'unsupported') return '不支持';
-  if (status === 'error') return '获取失败';
-  return '支持';
-}
-
-function resolveQuotaSourceLabel(source?: OAuthQuotaInfo['source']): string {
-  return source === 'official' ? '官方' : '响应头推断';
-}
-
 function resolveModelSyncStatusText(connection: OAuthConnectionInfo): string {
   const failureText = normalizeOauthMessage(connection.lastModelSyncError || '');
   if (failureText) return '获取失败';
@@ -406,46 +397,6 @@ function compactAccountKey(value?: string | null): string {
   const text = asTrimmedString(value);
   if (!text || text.length <= 24) return text;
   return `${text.slice(0, 8)}...${text.slice(-6)}`;
-}
-
-function formatResetLabel(value?: string | null): string {
-  const text = asTrimmedString(value);
-  if (!text) return '';
-  const date = new Date(text);
-  if (Number.isNaN(date.getTime())) return text;
-  const diffMs = date.getTime() - Date.now();
-  if (diffMs <= 0) return '现在';
-  const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
-  const diffMinutes = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-  if (diffHours >= 24) {
-    const days = Math.floor(diffHours / 24);
-    return `${days}d ${diffHours % 24}h`;
-  }
-  if (diffHours > 0) return `${diffHours}h ${diffMinutes}m`;
-  return `${Math.max(1, diffMinutes)}m`;
-}
-
-function resolveQuotaWindowPercent(window?: OAuthQuotaWindowInfo | null): number | null {
-  if (!window?.supported) return null;
-  if (typeof window.used === 'number' && typeof window.limit === 'number' && window.limit > 0) {
-    return Math.max(0, Math.min(100, Math.round((window.used / window.limit) * 100)));
-  }
-  if (typeof window.remaining === 'number' && typeof window.limit === 'number' && window.limit > 0) {
-    return Math.max(0, Math.min(100, Math.round(((window.limit - window.remaining) / window.limit) * 100)));
-  }
-  return null;
-}
-
-function resolveQuotaWindowSummary(window?: OAuthQuotaWindowInfo | null): string {
-  if (!window || !window.supported) return '';
-  if (typeof window.used === 'number' && typeof window.limit === 'number') {
-    return `${window.used} / ${window.limit}`;
-  }
-  if (typeof window.remaining === 'number' && typeof window.limit === 'number') {
-    return `剩余 ${window.remaining} / ${window.limit}`;
-  }
-  if (typeof window.limit === 'number') return `总量 ${window.limit}`;
-  return window.message || '官方未提供';
 }
 
 function resolveProxyProjectSummary(connection: OAuthConnectionInfo): string {
@@ -517,44 +468,6 @@ function renderGuideCard(title: string, description: string, children?: ReactNod
         <div className="oauth-guide-copy">{description}</div>
       </div>
       {children}
-    </div>
-  );
-}
-
-function QuotaWindowRow({
-  label,
-  window,
-}: {
-  label: string;
-  window?: OAuthQuotaWindowInfo | null;
-}) {
-  const percent = resolveQuotaWindowPercent(window);
-  const summary = resolveQuotaWindowSummary(window);
-  const tone = percent != null && percent >= 90
-    ? 'var(--color-danger)'
-    : percent != null && percent >= 70
-      ? 'var(--color-warning)'
-      : 'var(--color-primary)';
-
-  return (
-    <div className="oauth-window-row">
-      <div className="oauth-window-row-header">
-        <span className="oauth-window-pill">{label}</span>
-        <div className="oauth-window-meter">
-          <div
-            className="oauth-window-meter-fill"
-            style={{
-              width: `${percent ?? 0}%`,
-              background: percent == null ? 'var(--color-border)' : tone,
-            }}
-          />
-        </div>
-        <span className="oauth-window-value">{percent == null ? 'N/A' : `${percent}%`}</span>
-        {summary && percent == null ? <span className="oauth-window-summary">{summary}</span> : null}
-        {window?.resetAt ? (
-          <span className="oauth-window-reset">重置 {formatResetLabel(window.resetAt)}</span>
-        ) : null}
-      </div>
     </div>
   );
 }
@@ -1820,14 +1733,7 @@ export default function OAuthManagement() {
                 <td className="oauth-col-quota">
                   {quota ? (
                     <div className="oauth-quota-stack">
-                      <div className="oauth-quota-meta">
-                        <span className={`badge oauth-badge ${quota.status === 'error' ? 'badge-warning' : quota.status === 'unsupported' ? 'badge-muted' : 'badge-info'}`}>
-                          {resolveQuotaStatusLabel(quota.status)}
-                        </span>
-                        <span className="oauth-cell-tertiary">{resolveQuotaSourceLabel(quota.source)}</span>
-                      </div>
-                      <QuotaWindowRow label="5h" window={quota.windows.fiveHour} />
-                      <QuotaWindowRow label="7d" window={quota.windows.sevenDay} />
+                      <OAuthQuota quota={quota} />
                     </div>
                   ) : (
                     <span className="oauth-cell-secondary">--</span>
@@ -1962,16 +1868,7 @@ export default function OAuthManagement() {
             <div className="oauth-mobile-section">
               <div className="oauth-mobile-section-label">Usage / Quota</div>
               {quota ? (
-                <>
-                  <div className="oauth-quota-meta">
-                    <span className={`badge oauth-badge ${quota.status === 'error' ? 'badge-warning' : quota.status === 'unsupported' ? 'badge-muted' : 'badge-info'}`}>
-                      {resolveQuotaStatusLabel(quota.status)}
-                    </span>
-                    <span className="oauth-cell-tertiary">{resolveQuotaSourceLabel(quota.source)}</span>
-                  </div>
-                  <QuotaWindowRow label="5h" window={quota.windows.fiveHour} />
-                  <QuotaWindowRow label="7d" window={quota.windows.sevenDay} />
-                </>
+                <OAuthQuota quota={quota} />
               ) : (
                 <div className="oauth-cell-secondary">--</div>
               )}
@@ -2001,24 +1898,30 @@ export default function OAuthManagement() {
 
   return (
     <div className="page-container animate-fade-in">
-      <div className="page-header">
-        <div>
-          <h2 className="page-title">OAuth 管理</h2>
-          <div className="page-subtitle">
-            统一管理需要浏览器授权的官方上游连接。OAuth 账号以后只在这里维护，不再和普通连接管理页重复显示。
-          </div>
-        </div>
-        {!isMobile ? (
-          <div className="page-actions">
+      <PageHeader
+        title="OAuth 管理"
+        description="统一管理需要浏览器授权的官方上游连接。OAuth 账号以后只在这里维护，不再和普通连接管理页重复显示。"
+        actions={
+          <>
+            {isMobile && (
+              <button
+                type="button"
+                className="btn btn-ghost oauth-outline-button"
+                aria-expanded={showMobileFilters}
+                onClick={() => setShowMobileFilters(true)}
+              >
+                筛选与操作
+              </button>
+            )}
             <button type="button" className="btn btn-ghost oauth-outline-button" onClick={openImportModal}>
               导入 JSON
             </button>
             <button type="button" className="btn btn-primary" onClick={() => openCreateDrawer()}>
               新建 OAuth 连接
             </button>
-          </div>
-        ) : null}
-      </div>
+          </>
+        }
+      />
 
       {sessionFeedback ? (
         <div className={`card oauth-page-message oauth-page-message-${sessionFeedback.tone}`.trim()}>
@@ -2046,25 +1949,10 @@ export default function OAuthManagement() {
       <ResponsiveFilterPanel
         isMobile={isMobile}
         mobileOpen={showMobileFilters}
-        onMobileOpen={() => setShowMobileFilters(true)}
         onMobileClose={() => setShowMobileFilters(false)}
         mobileTitle="OAuth 筛选与操作"
         mobileContent={mobileFilterContent}
         desktopContent={filterBar}
-        mobileTrigger={
-          <div className="mobile-filter-row oauth-mobile-trigger-row">
-            <button
-              type="button"
-              className="btn btn-ghost oauth-outline-button"
-              onClick={() => setShowMobileFilters(true)}
-            >
-              筛选与操作
-            </button>
-            <button type="button" className="btn btn-primary" onClick={() => openCreateDrawer()}>
-              新建 OAuth 连接
-            </button>
-          </div>
-        }
       />
 
       <div className="card oauth-workbench-card">

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
+import PageHeader from '../components/PageHeader.js';
 import { useToast } from '../components/Toast.js';
 import { useAnimatedVisibility } from '../components/useAnimatedVisibility.js';
 import { tr } from '../i18n.js';
@@ -104,42 +105,42 @@ export default function Monitors() {
 
   return (
     <div className="animate-fade-in monitor-page">
-      <div className="monitor-toolbar page-header">
-        <div>
-          <h2 className="page-title">{tr('监控内嵌')}</h2>
-          <div className="page-subtitle">
-            在 metapi 内查看外部站点监控页面。
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)' }}
-            onClick={() => setReloadSeed((prev) => prev + 1)}
-            data-tooltip="重新加载当前站点"
-            aria-label="重新加载当前站点"
-          >
-            刷新
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => window.open(directSiteUrl, '_blank', 'noopener,noreferrer')}
-            data-tooltip="在新窗口直接打开目标站点"
-            aria-label="在新窗口直接打开目标站点"
-          >
-            新窗口打开
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        title={tr('监控内嵌')}
+        className="monitor-toolbar"
+        description="在 metapi 内查看外部站点监控页面。"
+        actions={(
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)' }}
+              onClick={() => setReloadSeed((prev) => prev + 1)}
+              data-tooltip="重新加载当前站点"
+              aria-label="重新加载当前站点"
+            >
+              刷新
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => window.open(directSiteUrl, '_blank', 'noopener,noreferrer')}
+              data-tooltip="在新窗口直接打开目标站点"
+              aria-label="在新窗口直接打开目标站点"
+            >
+              新窗口打开
+            </button>
+          </>
+        )}
+      />
 
-      <div className="monitor-tabs card">
+      <div className="monitor-tabs card" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))' }}>
         {MONITOR_SITES.map((site) => (
           <button
             key={site.id}
             type="button"
             className={`monitor-tab ${site.id === activeSite.id ? 'active' : ''}`}
+            aria-pressed={site.id === activeSite.id}
             onClick={() => setActiveSiteId(site.id)}
           >
             <span>{site.name}</span>
@@ -174,6 +175,8 @@ export default function Monitors() {
               value={cookieInput}
               onChange={(e) => setCookieInput(e.target.value)}
               placeholder="粘贴 ld_auth_session 或 ld_auth_session=xxx"
+              aria-label="LDOH Cookie"
+              style={{ minWidth: 'min(280px, 100%)' }}
               className="monitor-cookie-input"
             />
             <button

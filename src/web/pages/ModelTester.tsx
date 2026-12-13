@@ -22,11 +22,8 @@ import {
   createConversationUserMessage,
   extractConversationUploadedFilesFromMessage,
   filterModelTesterModelNames,
-  finalizeIncompleteMessage,
-  findLastLoadingAssistantIndex,
   parseCustomRequestBody,
   parseModelTesterSession,
-  processThinkTags,
   resolveConversationReplayFiles,
   serializeModelTesterSession,
   syncCustomRequestBodyToMessages,
@@ -50,6 +47,20 @@ import {
   isConversationUploadedFileSupported,
   resolveConversationFileCapability,
 } from './helpers/conversationFileCapabilities.js';
+import PageHeader from '../components/PageHeader.js';
+import {
+  extractErrorMessage,
+  formatJson,
+  parseAnyStreamDelta,
+  parseStreamErrorText,
+} from './model-tester/assistantResponse.js';
+import {
+  applyAssistantDelta,
+  applyAssistantError,
+  applyAssistantStopped,
+  applyAssistantSuccess,
+  finishAssistantStream,
+} from './model-tester/assistantMessages.js';
 import ConversationComposer from './model-tester/ConversationComposer.js';
 import DebugPanel from './model-tester/DebugPanel.js';
 import ModernSelect from '../components/ModernSelect.js';
@@ -106,454 +117,6 @@ const readFileAsDataUrl = (file: File): Promise<string> => new Promise((resolve,
   reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
   reader.readAsDataURL(file);
 });
-
-const formatJson = (value: unknown): string => {
-  if (typeof value === 'string') {
-    try {
-      return JSON.stringify(JSON.parse(value), null, 2);
-    } catch {
-      return value;
-    }
-  }
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-};
-
-const extractErrorMessage = (error: unknown): string => {
-  const data = error as any;
-  return data?.error?.message || data?.message || 'request failed';
-};
-
-const extractClaudeMessageContent = (result: any): { content: string; reasoningContent: string } => {
-  const blocks = Array.isArray(result?.content) ? result.content : [];
-  const contentParts: string[] = [];
-  const reasoningParts: string[] = [];
-
-  for (const block of blocks) {
-    if (!block || typeof block !== 'object') continue;
-    if (block.type === 'text' && typeof block.text === 'string') {
-      contentParts.push(block.text);
-      continue;
-    }
-    if (block.type === 'thinking' && typeof block.thinking === 'string') {
-      reasoningParts.push(block.thinking);
-      continue;
-    }
-    if (typeof block.text === 'string') {
-      contentParts.push(block.text);
-    }
-  }
-
-  return {
-    content: contentParts.join(''),
-    reasoningContent: reasoningParts.join('\n\n'),
-  };
-};
-
-const extractResponsesContent = (result: any): { content: string; reasoningContent: string } => {
-  const contentParts: string[] = [];
-  const reasoningParts: string[] = [];
-
-  const pushContent = (value: unknown) => {
-    if (typeof value === 'string' && value.length > 0) contentParts.push(value);
-  };
-  const pushReasoning = (value: unknown) => {
-    if (typeof value === 'string' && value.length > 0) reasoningParts.push(value);
-  };
-
-  const directOutputText = result?.output_text;
-  if (typeof directOutputText === 'string') {
-    pushContent(directOutputText);
-  } else if (Array.isArray(directOutputText)) {
-    for (const item of directOutputText) {
-      if (typeof item === 'string') {
-        pushContent(item);
-        continue;
-      }
-      if (item && typeof item === 'object' && typeof (item as any).text === 'string') {
-        pushContent((item as any).text);
-      }
-    }
-  }
-
-  const outputs = Array.isArray(result?.output)
-    ? result.output
-    : (result && typeof result === 'object' && (Array.isArray(result?.content) || typeof result?.type === 'string'))
-      ? [result]
-      : [];
-  for (const item of outputs) {
-    if (!item || typeof item !== 'object') continue;
-    const itemType = typeof item.type === 'string' ? item.type : '';
-
-    if (itemType === 'output_text') {
-      pushContent(item.text);
-      continue;
-    }
-
-    if (itemType === 'reasoning') {
-      if (typeof item.summary_text === 'string') pushReasoning(item.summary_text);
-      if (typeof item.reasoning === 'string') pushReasoning(item.reasoning);
-      if (Array.isArray(item.summary)) {
-        for (const summaryItem of item.summary) {
-          if (summaryItem && typeof summaryItem === 'object' && typeof (summaryItem as any).text === 'string') {
-            pushReasoning((summaryItem as any).text);
-          }
-        }
-      }
-    }
-
-    const content = Array.isArray((item as any).content) ? (item as any).content : [];
-    for (const block of content) {
-      if (!block || typeof block !== 'object') continue;
-      const blockType = typeof (block as any).type === 'string' ? (block as any).type : '';
-      if (blockType === 'output_text' || blockType === 'text') {
-        pushContent((block as any).text);
-        continue;
-      }
-      if (blockType.includes('reasoning')) {
-        pushReasoning((block as any).text);
-      }
-    }
-  }
-
-  return {
-    content: contentParts.join(''),
-    reasoningContent: reasoningParts.join('\n\n'),
-  };
-};
-
-const extractAssistantResult = (result: unknown): { content: string; reasoningContent: string } => {
-  const data = result as any;
-  let content = '';
-  let reasoning = '';
-
-  if (Array.isArray(data?.choices)) {
-    const choice = data.choices[0];
-    const maybeContent = choice?.message?.content ?? choice?.text ?? '';
-    content = typeof maybeContent === 'string'
-      ? maybeContent
-      : Array.isArray(maybeContent)
-        ? maybeContent
-          .map((item) => item?.text ?? '')
-          .join('')
-        : '';
-    reasoning = choice?.message?.reasoning_content || choice?.message?.reasoning || '';
-  } else if (data?.type === 'message' && Array.isArray(data?.content)) {
-    const parsedClaude = extractClaudeMessageContent(data);
-    content = parsedClaude.content;
-    reasoning = parsedClaude.reasoningContent;
-  } else if (data?.object === 'response' || Array.isArray(data?.output) || typeof data?.output_text === 'string') {
-    const parsedResponses = extractResponsesContent(data);
-    content = parsedResponses.content;
-    reasoning = parsedResponses.reasoningContent;
-  } else if (Array.isArray(data?.candidates)) {
-    const parts = data?.candidates?.[0]?.content?.parts;
-    if (Array.isArray(parts)) {
-      content = parts
-        .filter((item: any) => !(item?.thought === true))
-        .map((item: any) => (typeof item?.text === 'string' ? item.text : ''))
-        .join('');
-      reasoning = parts
-        .filter((item: any) => item?.thought === true)
-        .map((item: any) => (typeof item?.text === 'string' ? item.text : ''))
-        .join('');
-    }
-  }
-
-  const processed = processThinkTags(content, reasoning);
-
-  if (!processed.content && processed.reasoningContent) {
-    return {
-      content: '[Only reasoning returned]',
-      reasoningContent: processed.reasoningContent,
-    };
-  }
-  if (!processed.content && !processed.reasoningContent) {
-    return {
-      content: formatJson(result),
-      reasoningContent: '',
-    };
-  }
-
-  return processed;
-};
-
-const replaceMessageAt = (messages: ChatMessage[], index: number, nextMessage: ChatMessage): ChatMessage[] => [
-  ...messages.slice(0, index),
-  nextMessage,
-  ...messages.slice(index + 1),
-];
-
-const applyAssistantSuccess = (messages: ChatMessage[], result: unknown): ChatMessage[] => {
-  const { content, reasoningContent } = extractAssistantResult(result);
-  const targetIndex = findLastLoadingAssistantIndex(messages);
-
-  if (targetIndex === -1) {
-    return [...messages, createMessage('assistant', content, {
-      status: MESSAGE_STATUS.COMPLETE,
-      reasoningContent: reasoningContent || null,
-      isThinkingComplete: true,
-      isReasoningExpanded: false,
-      hasAutoCollapsed: true,
-    })];
-  }
-
-  const current = messages[targetIndex];
-  return replaceMessageAt(messages, targetIndex, {
-    ...current,
-    content,
-    reasoningContent: reasoningContent || null,
-    status: MESSAGE_STATUS.COMPLETE,
-    isThinkingComplete: true,
-    isReasoningExpanded: false,
-    hasAutoCollapsed: true,
-  });
-};
-
-const applyAssistantError = (messages: ChatMessage[], errorMessage: string): ChatMessage[] => {
-  const targetIndex = findLastLoadingAssistantIndex(messages);
-  if (targetIndex === -1) {
-    return [...messages, createMessage('assistant', errorMessage, {
-      status: MESSAGE_STATUS.ERROR,
-      isThinkingComplete: true,
-    })];
-  }
-
-  const current = messages[targetIndex];
-  return replaceMessageAt(messages, targetIndex, {
-    ...current,
-    content: errorMessage,
-    status: MESSAGE_STATUS.ERROR,
-    isThinkingComplete: true,
-  });
-};
-
-const applyAssistantStopped = (messages: ChatMessage[]): ChatMessage[] => {
-  const targetIndex = findLastLoadingAssistantIndex(messages);
-  if (targetIndex === -1) return messages;
-
-  const current = messages[targetIndex];
-  return replaceMessageAt(messages, targetIndex, finalizeIncompleteMessage({
-    ...current,
-    content: current.content || 'Generation stopped.',
-  }));
-};
-
-const applyAssistantDelta = (
-  messages: ChatMessage[],
-  delta: { contentDelta?: string; reasoningDelta?: string },
-): ChatMessage[] => {
-  const targetIndex = findLastLoadingAssistantIndex(messages);
-  if (targetIndex === -1) return messages;
-
-  const current = messages[targetIndex];
-  let next: ChatMessage = {
-    ...current,
-    status: MESSAGE_STATUS.INCOMPLETE,
-  };
-
-  const toIncrementalText = (existingText: string, incomingText?: string): string => {
-    if (!incomingText) return '';
-    if (!existingText) return incomingText;
-
-    if (incomingText === existingText) return '';
-    if (incomingText.startsWith(existingText)) {
-      return incomingText.slice(existingText.length);
-    }
-    if (existingText.endsWith(incomingText)) return '';
-
-    const maxOverlap = Math.min(existingText.length, incomingText.length);
-    const MIN_OVERLAP = 8;
-    for (let overlap = maxOverlap; overlap >= MIN_OVERLAP; overlap -= 1) {
-      if (existingText.slice(-overlap) === incomingText.slice(0, overlap)) {
-        return incomingText.slice(overlap);
-      }
-    }
-
-    return incomingText;
-  };
-
-  if (delta.reasoningDelta) {
-    const existingReasoning = next.reasoningContent || '';
-    const reasoningAppend = toIncrementalText(existingReasoning, delta.reasoningDelta);
-    if (reasoningAppend) {
-      next = {
-        ...next,
-        reasoningContent: existingReasoning + reasoningAppend,
-        isThinkingComplete: false,
-      };
-    }
-  }
-
-  if (delta.contentDelta) {
-    const existingContent = next.content;
-    const contentAppend = toIncrementalText(existingContent, delta.contentDelta);
-    if (!contentAppend) {
-      return replaceMessageAt(messages, targetIndex, next);
-    }
-
-    const hasReasoning = Boolean(next.reasoningContent);
-    const shouldAutoCollapse = hasReasoning && !next.hasAutoCollapsed;
-    next = {
-      ...next,
-      content: existingContent + contentAppend,
-      isReasoningExpanded: shouldAutoCollapse ? false : next.isReasoningExpanded,
-      hasAutoCollapsed: shouldAutoCollapse || next.hasAutoCollapsed,
-    };
-  }
-
-  return replaceMessageAt(messages, targetIndex, next);
-};
-
-const parseStreamErrorText = async (response: Response): Promise<string> => {
-  try {
-    const text = await response.text();
-    if (!text) return `HTTP ${response.status}`;
-    try {
-      const parsed = JSON.parse(text);
-      return extractErrorMessage(parsed);
-    } catch {
-      return text;
-    }
-  } catch {
-    return `HTTP ${response.status}`;
-  }
-};
-
-const parseAnyStreamDelta = (eventPayload: any): {
-  contentDelta?: string;
-  reasoningDelta?: string;
-  done?: boolean;
-} => {
-  if (!eventPayload || typeof eventPayload !== 'object') return {};
-
-  if (eventPayload.type === 'response.failed' || eventPayload.response?.status === 'failed') {
-    throw new Error(extractErrorMessage(eventPayload.response || eventPayload));
-  }
-
-  if (Array.isArray(eventPayload.choices)) {
-    const choice = eventPayload.choices[0];
-    const delta = choice?.delta || {};
-    const reasoningDelta = typeof delta.reasoning_content === 'string'
-      ? delta.reasoning_content
-      : typeof delta.reasoning === 'string'
-        ? delta.reasoning
-        : '';
-    const contentDelta = typeof delta.content === 'string'
-      ? delta.content
-      : typeof choice?.message?.content === 'string'
-        ? choice.message.content
-        : '';
-
-    return {
-      contentDelta: contentDelta || undefined,
-      reasoningDelta: reasoningDelta || undefined,
-      done: Boolean(choice?.finish_reason),
-    };
-  }
-
-  if (typeof eventPayload.type === 'string') {
-    // Responses stream emits a full-text summary again in several "done" events
-    // (output_text.done/content_part.done/output_item.done/response.completed).
-    // Treat those as structural events only; otherwise UI appends duplicate text.
-    if (eventPayload.type === 'response.output_item.added' || eventPayload.type === 'response.output_item.done') {
-      return {};
-    }
-
-    if (eventPayload.type === 'response.content_part.added' || eventPayload.type === 'response.content_part.done') {
-      return {};
-    }
-
-    if (eventPayload.type === 'response.content_part.delta') {
-      const delta = eventPayload.delta;
-      if (typeof delta === 'string') return { contentDelta: delta || undefined };
-      if (delta && typeof delta === 'object') {
-        const parsed = extractResponsesContent(delta);
-        if (parsed.content || parsed.reasoningContent) {
-          return {
-            contentDelta: parsed.content || undefined,
-            reasoningDelta: parsed.reasoningContent || undefined,
-          };
-        }
-        const text = typeof (delta as any).text === 'string' ? (delta as any).text : '';
-        return { contentDelta: text || undefined };
-      }
-    }
-
-    if (eventPayload.type === 'response.output_text.delta') {
-      const text = typeof eventPayload.delta === 'string'
-        ? eventPayload.delta
-        : typeof eventPayload.text === 'string'
-          ? eventPayload.text
-          : '';
-      return { contentDelta: text || undefined };
-    }
-
-    if (eventPayload.type === 'response.reasoning_summary_text.delta' || eventPayload.type === 'response.reasoning.delta') {
-      const text = typeof eventPayload.delta === 'string'
-        ? eventPayload.delta
-        : typeof eventPayload.text === 'string'
-          ? eventPayload.text
-          : '';
-      return { reasoningDelta: text || undefined };
-    }
-
-    if (eventPayload.type === 'response.output_text.done') return {};
-
-    if (eventPayload.type === 'response.completed') {
-      return { done: true };
-    }
-
-    if (eventPayload.type === 'content_block_delta') {
-      const delta = eventPayload.delta || {};
-      const deltaType = typeof delta.type === 'string' ? delta.type : '';
-      const text = typeof delta.text === 'string' ? delta.text : '';
-      if (deltaType === 'thinking_delta') {
-        return { reasoningDelta: text || undefined };
-      }
-      return { contentDelta: text || undefined };
-    }
-
-    if (eventPayload.type === 'content_block_start') {
-      const block = eventPayload.content_block || {};
-      const text = typeof block.text === 'string' ? block.text : '';
-      return { contentDelta: text || undefined };
-    }
-
-    if (eventPayload.type === 'message_delta') {
-      const stopReason = eventPayload?.delta?.stop_reason || eventPayload?.stop_reason;
-      return { done: Boolean(stopReason) };
-    }
-
-    if (eventPayload.type === 'message_stop') {
-      return { done: true };
-    }
-  }
-
-  if (Array.isArray(eventPayload.candidates)) {
-    const parts = eventPayload?.candidates?.[0]?.content?.parts;
-    if (Array.isArray(parts)) {
-      const reasoningDelta = parts
-        .filter((item: any) => item?.thought === true)
-        .map((item: any) => (typeof item?.text === 'string' ? item.text : ''))
-        .join('');
-      const contentDelta = parts
-        .filter((item: any) => !(item?.thought === true))
-        .map((item: any) => (typeof item?.text === 'string' ? item.text : ''))
-        .join('');
-      return {
-        contentDelta: contentDelta || undefined,
-        reasoningDelta: reasoningDelta || undefined,
-        done: Boolean(eventPayload?.candidates?.[0]?.finishReason),
-      };
-    }
-  }
-
-  return {};
-};
 
 const splitCsvOrLines = (value: string): string[] =>
   value
@@ -1603,24 +1166,7 @@ export default function ModelTester() {
 
       const emptyOutput = !hasAnyContent && !hasAnyReasoning;
 
-      setMessages((prev) => {
-        const idx = findLastLoadingAssistantIndex(prev);
-        if (idx === -1) return prev;
-        const finalized = finalizeIncompleteMessage(prev[idx]);
-        if (emptyOutput && !finalized.content.trim() && !(finalized.reasoningContent || '').trim()) {
-          return replaceMessageAt(prev, idx, {
-            ...finalized,
-            content: '空回复（上游未返回任何内容）',
-            status: MESSAGE_STATUS.ERROR,
-            isThinkingComplete: true,
-          });
-        }
-        return replaceMessageAt(prev, idx, {
-          ...finalized,
-          status: MESSAGE_STATUS.COMPLETE,
-          isThinkingComplete: true,
-        });
-      });
+      setMessages((prev) => finishAssistantStream(prev, emptyOutput));
 
       setPendingPayload(null);
       if (emptyOutput) {
@@ -1761,24 +1307,7 @@ export default function ModelTester() {
 
       const emptyOutput = !hasAnyContent && !hasAnyReasoning;
 
-      setMessages((prev) => {
-        const idx = findLastLoadingAssistantIndex(prev);
-        if (idx === -1) return prev;
-        const finalized = finalizeIncompleteMessage(prev[idx]);
-        if (emptyOutput && !finalized.content.trim() && !(finalized.reasoningContent || '').trim()) {
-          return replaceMessageAt(prev, idx, {
-            ...finalized,
-            content: '空回复（上游未返回任何内容）',
-            status: MESSAGE_STATUS.ERROR,
-            isThinkingComplete: true,
-          });
-        }
-        return replaceMessageAt(prev, idx, {
-          ...finalized,
-          status: MESSAGE_STATUS.COMPLETE,
-          isThinkingComplete: true,
-        });
-      });
+      setMessages((prev) => finishAssistantStream(prev, emptyOutput));
 
       if (emptyOutput) {
         const message = '上游返回空内容';
@@ -2319,47 +1848,50 @@ export default function ModelTester() {
 
   return (
     <div className="animate-fade-in">
-      <div className="page-header">
-        <div>
-          <h2 className="page-title">{tr('模型测试')}</h2>
-          <p className="page-subtitle">
-            支持流式输出、任务模式、自定义请求体和调试面板。
-          </p>
-        </div>
-        <div className="page-actions">
-          <button
-            onClick={() => setShowDebugPanel((prev) => !prev)}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-          >
-            {showDebugPanel ? '隐藏调试' : '显示调试'}
-          </button>
-          <button
-            onClick={() => { void retryPending(); }}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-            disabled={sending || !!pendingJobId || !pendingPayload}
-          >
-            重试
-          </button>
-          <button
-            onClick={() => { void stopGenerating(); }}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-            disabled={!sending && !pendingJobId && !streamAbortRef.current}
-          >
-            停止
-          </button>
-          <button
-            onClick={clearChat}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-            disabled={messages.length === 0 && !pendingPayload && !pendingJobId}
-          >
-            清除
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        title={tr('模型测试')}
+        description="支持流式输出、任务模式、自定义请求体和调试面板。"
+        actions={
+          <>
+            <button
+              type="button"
+              aria-pressed={showDebugPanel}
+              onClick={() => setShowDebugPanel((prev) => !prev)}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
+            >
+              {showDebugPanel ? '隐藏调试' : '显示调试'}
+            </button>
+            <button
+              type="button"
+              onClick={() => { void retryPending(); }}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
+              disabled={sending || !!pendingJobId || !pendingPayload}
+            >
+              重试
+            </button>
+            <button
+              type="button"
+              onClick={() => { void stopGenerating(); }}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
+              disabled={!sending && !pendingJobId && !streamAbortRef.current}
+            >
+              停止
+            </button>
+            <button
+              type="button"
+              onClick={clearChat}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
+              disabled={messages.length === 0 && !pendingPayload && !pendingJobId}
+            >
+              清除
+            </button>
+          </>
+        }
+      />
       <PiStatus {...requestPi} />
 
       <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(4, 1fr)', gap: 12, marginBottom: 16 }} className="animate-slide-up stagger-1">

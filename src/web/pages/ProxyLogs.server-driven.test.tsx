@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
 import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import ModernSelect from '../components/ModernSelect.js';
 import { ToastProvider } from '../components/Toast.js';
 import ProxyLogs from './ProxyLogs.js';
@@ -24,6 +24,12 @@ const { apiMock } = vi.hoisted(() => ({
 vi.mock('../api.js', () => ({
   api: apiMock,
 }));
+
+function RouteProbe() {
+  const { search, hash } = useLocation();
+  const navigate = useNavigate();
+  return <button aria-label="back" onClick={() => navigate(-1)}>{search}{hash}</button>;
+}
 
 function buildListResponse(overrides?: Partial<{
   items: any[];
@@ -237,6 +243,76 @@ describe('ProxyLogs server-driven page', () => {
     vi.clearAllMocks();
   });
 
+  it('uses the requested page immediately, preserves other parameters and restores filters on back', async () => {
+    const entries = [
+      '/logs?page=3&pageSize=20&client=family%3Acodex&siteId=9&status=failed&q=gpt',
+      '/logs?tab=recent&page=2&pageSize=100#requests',
+    ];
+    apiMock.getProxyLogs.mockResolvedValue(buildListResponse({ total: 380 }));
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(
+          <MemoryRouter initialEntries={entries}>
+            <RouteProbe />
+            <ToastProvider><ProxyLogs /></ToastProvider>
+          </MemoryRouter>,
+        );
+      });
+      const back = root.root.findByProps({ 'aria-label': 'back' });
+      expect(apiMock.getProxyLogsQuery).toHaveBeenCalledTimes(1);
+      expect(apiMock.getProxyLogsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 100, offset: 100 }));
+      expect(collectText(root.root)).toContain('显示第 101 - 200 条，共 380 条');
+
+      await act(async () => {
+        root.root.findByProps({ 'aria-label': '使用日志下一页' }).props.onClick();
+      });
+      expect(collectText(back)).toBe('?tab=recent&page=3&pageSize=100#requests');
+      expect(apiMock.getProxyLogsMeta).toHaveBeenCalledTimes(1);
+      const size = root.root.findAllByType(ModernSelect)
+        .find((select) => select.props['aria-label'] === '使用日志每页条数');
+      expect(size?.props.options.map((option: { value: string }) => option.value)).toEqual(['20', '50', '100']);
+      await act(async () => { size!.props.onChange('50'); });
+      expect(collectText(back)).toBe('?tab=recent#requests');
+      expect(apiMock.getProxyLogsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 50, offset: 0 }));
+      await act(async () => { back.props.onClick(); });
+      expect(apiMock.getProxyLogsQuery).toHaveBeenLastCalledWith({
+        limit: 20, offset: 40, client: 'family:codex', siteId: 9, status: 'failed', search: 'gpt',
+      });
+      expect(apiMock.getProxyLogsMeta).toHaveBeenCalledTimes(2);
+      expect(collectText(root.root)).toContain('显示第 41 - 60 条，共 380 条');
+    } finally {
+      await act(async () => { root?.unmount(); });
+    }
+  });
+
+  it('ignores a stale response and clamps only after receiving the requested page total', async () => {
+    let resolveLate!: (value: ReturnType<typeof buildListResponse>) => void;
+    apiMock.getProxyLogsQuery
+      .mockReturnValueOnce(new Promise((resolve) => { resolveLate = resolve; }))
+      .mockResolvedValue(buildListResponse({ total: 64 }));
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(
+          <MemoryRouter initialEntries={['/logs?page=8&pageSize=20', '/logs?page=9&pageSize=20']}>
+            <RouteProbe />
+            <ToastProvider><ProxyLogs /></ToastProvider>
+          </MemoryRouter>,
+        );
+      });
+      const back = root.root.findByProps({ 'aria-label': 'back' });
+      expect(collectText(back)).toBe('?page=9&pageSize=20');
+      await act(async () => { back.props.onClick(); });
+      await act(async () => { resolveLate(buildListResponse({ items: [], total: 0 })); });
+      expect(apiMock.getProxyLogsQuery.mock.calls.map(([query]) => query.offset)).toEqual([160, 140, 60]);
+      expect(collectText(back)).toBe('?page=4&pageSize=20');
+      expect(collectText(root.root)).toContain('显示第 61 - 64 条，共 64 条');
+    } finally {
+      await act(async () => { root?.unmount(); });
+    }
+  });
+
   it('requests paginated data from the server and renders server summary counts', async () => {
     let root!: WebTestRenderer;
 
@@ -293,6 +369,15 @@ describe('ProxyLogs server-driven page', () => {
       const summary = card.findByProps({ className: 'mobile-summary-grid' });
       expect(collectText(summary)).toContain('输入10');
       expect(collectText(summary)).toContain('输出5');
+
+      const expand = card.find((node) => node.type === 'button' && collectText(node) === '详情');
+      await act(async () => { expand.props.onClick(); });
+      expect(expand.props['aria-expanded']).toBe(true);
+      const details = collectText(card.findByProps({ 'aria-label': '日志详情' }));
+      expect(details).toContain('模型倍率 1');
+      expect(details).toContain('提示价格：$1 / 1M tokens');
+      expect(details).toContain('下游请求路径');
+      expect(details).toContain('主分组: 项目A');
 
       const filter = root.root.find((node) => node.type === 'button' && collectText(node) === '筛选');
       await act(async () => { filter.props.onClick(); });
@@ -382,7 +467,8 @@ describe('ProxyLogs server-driven page', () => {
     }
   });
 
-  it('paginates debug traces in groups of five instead of rendering the whole trace list at once', async () => {
+  it('keeps five-trace local pages independent of server log pages', async () => {
+    apiMock.getProxyLogs.mockResolvedValue(buildListResponse({ total: 80 }));
     apiMock.getProxyDebugTraces.mockResolvedValue({
       items: Array.from({ length: 7 }, (_, index) => ({
         id: 701 + index,
@@ -434,6 +520,14 @@ describe('ProxyLogs server-driven page', () => {
       expect(collectText(root.root)).toContain('显示第 6 - 7 条，共 7 条');
       expect(collectText(root.root)).toContain('sess-debug-6');
       expect(collectText(root.root)).not.toContain('sess-debug-1');
+      expect(apiMock.getProxyLogsQuery).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        root.root.findByProps({ 'aria-label': '使用日志下一页' }).props.onClick();
+      });
+      expect(apiMock.getProxyLogsQuery).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 50 }));
+      expect(apiMock.getProxyDebugTraces).toHaveBeenCalledTimes(1);
+      expect(collectText(root.root)).toContain('显示第 51 - 80 条，共 80 条');
+      expect(collectText(root.root)).toContain('显示第 6 - 7 条，共 7 条');
     } finally {
       root?.unmount();
     }

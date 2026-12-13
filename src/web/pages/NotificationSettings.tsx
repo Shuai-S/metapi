@@ -1,4 +1,8 @@
+import { Link, Mail, MessageCircle, Send } from 'lucide-react';
+import PageHeader from '../components/PageHeader.js';
 import ResponsiveFormGrid from '../components/ResponsiveFormGrid.js';
+import { SettingsCard, SettingsSaveButton } from './settings/SettingsControls.js';
+import { ChannelToggle, NotificationChannelCard } from './settings/NotificationChannelCard.js';
 import { formInputStyle } from '../components/formStyles.js';
 import { useEffect, useState } from 'react';
 import { api, type RuntimeSettingsPayload } from '../api.js';
@@ -170,26 +174,25 @@ export default function NotificationSettings() {
 
     return (
         <div className="animate-fade-in" style={{ paddingBottom: 40 }}>
-            {/* 头部标题与操作 */}
-            <div className="page-header">
-                <h2 className="page-title">{tr('通知设置')}</h2>
-                <div className="page-actions">
-                    <button onClick={testNotify} disabled={testingNotify} className="btn btn-success">
-                        {testingNotify ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 发送中...</> : '发送测试通知'}
-                    </button>
-                    <button onClick={saveNotify} disabled={savingNotify} className="btn btn-primary">
-                        {savingNotify ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 保存中...</> : '保存通知设置'}
-                    </button>
-                </div>
-            </div>
+            <PageHeader
+                title={tr('通知设置')}
+                actions={
+                    <>
+                        <button onClick={testNotify} disabled={testingNotify} className="btn btn-success">
+                            {testingNotify ? <><span className="spinner spinner-sm" style={{ borderTopColor: 'white', borderColor: 'rgba(255,255,255,0.3)' }} /> 发送中...</> : '发送测试通知'}
+                        </button>
+                        <SettingsSaveButton onClick={saveNotify} saving={savingNotify}>保存通知设置</SettingsSaveButton>
+                    </>
+                }
+            />
 
             <div style={{ maxWidth: 860, display: 'flex', flexDirection: 'column', gap: 16 }}>
 
-                <div className="card animate-slide-up stagger-1 surface-card">
-                    <div className="card-title">告警去噪与冷静期</div>
-                    <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginBottom: 12 }}>
-                        相同告警在冷静期内不会重复推送；冷静期结束后会自动合并重复条数。
-                    </div>
+                <SettingsCard
+                    stagger={1}
+                    title="告警去噪与冷静期"
+                    description="相同告警在冷静期内不会重复推送；冷静期结束后会自动合并重复条数。"
+                >
                     <div style={{ maxWidth: 260 }}>
                         <div className="field-label">
                             冷静期（秒）
@@ -205,43 +208,29 @@ export default function NotificationSettings() {
                             style={inputStyle}
                         />
                     </div>
-                </div>
+                </SettingsCard>
 
-                {/* 卡片：Webhook & Bark */}
-                <div className="card animate-slide-up stagger-2 surface-card" style={{ border: (runtime.webhookEnabled || runtime.barkEnabled) ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
-                    <div className="notification-card-header">
-                        <div className="notification-card-heading">
-                            <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--color-primary-light)', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" /></svg>
-                            </div>
-                            <div>
-                                <div className="card-title" style={{ marginBottom: 0 }}>Webhook & Bark</div>
-                                <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>通过 HTTP URL 推送消息通知（自动识别企业微信、飞书格式）</div>
-                            </div>
-                        </div>
-
-                        <div className="notification-card-toggles">
-                            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                                <span style={{ fontSize: 13, fontWeight: 500, color: runtime.webhookEnabled ? 'var(--color-primary)' : 'var(--color-text-muted)' }}>启用 Webhook</span>
-                                <input
-                                    type="checkbox"
-                                    style={{ width: 16, height: 16, cursor: 'pointer' }}
-                                    checked={runtime.webhookEnabled}
-                                    onChange={(e) => setRuntime((prev) => ({ ...prev, webhookEnabled: e.target.checked }))}
-                                />
-                            </label>
-                            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                                <span style={{ fontSize: 13, fontWeight: 500, color: runtime.barkEnabled ? 'var(--color-primary)' : 'var(--color-text-muted)' }}>启用 Bark</span>
-                                <input
-                                    type="checkbox"
-                                    style={{ width: 16, height: 16, cursor: 'pointer' }}
-                                    checked={runtime.barkEnabled}
-                                    onChange={(e) => setRuntime((prev) => ({ ...prev, barkEnabled: e.target.checked }))}
-                                />
-                            </label>
-                        </div>
-                    </div>
-
+                <NotificationChannelCard
+                    stagger={2}
+                    title="Webhook & Bark"
+                    description="通过 HTTP URL 推送消息通知（自动识别企业微信、飞书格式）"
+                    icon={<Link size={18} />}
+                    enabled={runtime.webhookEnabled || runtime.barkEnabled}
+                    toggles={
+                        <>
+                            <ChannelToggle
+                                label="启用 Webhook"
+                                checked={runtime.webhookEnabled}
+                                onChange={(checked) => setRuntime((prev) => ({ ...prev, webhookEnabled: checked }))}
+                            />
+                            <ChannelToggle
+                                label="启用 Bark"
+                                checked={runtime.barkEnabled}
+                                onChange={(checked) => setRuntime((prev) => ({ ...prev, barkEnabled: checked }))}
+                            />
+                        </>
+                    }
+                >
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                         <div style={{ opacity: runtime.webhookEnabled ? 1 : 0.6, transition: 'opacity 0.2s' }}>
                             <div className="field-label">Webhook URL</div>
@@ -264,32 +253,23 @@ export default function NotificationSettings() {
                             />
                         </div>
                     </div>
-                </div>
+                </NotificationChannelCard>
 
-                {/* 卡片：Server酱 */}
-                <div className="card animate-slide-up stagger-3 surface-card" style={{ border: runtime.serverChanEnabled ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
-                    <div className="notification-card-header">
-                        <div className="notification-card-heading">
-                            <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--color-warning-soft)', color: 'var(--color-warning)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" /></svg>
-                            </div>
-                            <div>
-                                <div className="card-title" style={{ marginBottom: 0 }}>Server酱 (SendKey)</div>
-                                <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>微信推送消息支持</div>
-                            </div>
-                        </div>
-
-                        <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                            <span style={{ fontSize: 13, fontWeight: 500, color: runtime.serverChanEnabled ? 'var(--color-primary)' : 'var(--color-text-muted)' }}>启用 Server酱</span>
-                            <input
-                                type="checkbox"
-                                style={{ width: 16, height: 16, cursor: 'pointer' }}
-                                checked={runtime.serverChanEnabled}
-                                onChange={(e) => setRuntime((prev) => ({ ...prev, serverChanEnabled: e.target.checked }))}
-                            />
-                        </label>
-                    </div>
-
+                <NotificationChannelCard
+                    stagger={3}
+                    title="Server酱 (SendKey)"
+                    description="微信推送消息支持"
+                    icon={<MessageCircle size={18} />}
+                    enabled={runtime.serverChanEnabled}
+                    warning
+                    toggles={
+                        <ChannelToggle
+                            label="启用 Server酱"
+                            checked={runtime.serverChanEnabled}
+                            onChange={(checked) => setRuntime((prev) => ({ ...prev, serverChanEnabled: checked }))}
+                        />
+                    }
+                >
                     <div style={{ opacity: runtime.serverChanEnabled ? 1 : 0.6, transition: 'opacity 0.2s' }}>
                         <code style={{ display: 'block', padding: '10px 14px', background: 'var(--color-bg)', borderRadius: 'var(--radius-sm)', fontSize: 13, fontFamily: 'var(--font-mono)', color: 'var(--color-text-secondary)', border: '1px solid var(--color-border-light)', marginBottom: 10 }}>
                             当前配置: {runtime.serverChanKeyMasked || '未设置'}
@@ -303,43 +283,29 @@ export default function NotificationSettings() {
                             disabled={!runtime.serverChanEnabled}
                         />
                     </div>
-                </div>
+                </NotificationChannelCard>
 
-                {/* 卡片：Telegram */} 
-                <div className="card animate-slide-up stagger-4 surface-card" style={{ border: runtime.telegramEnabled ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
-                    <div className="notification-card-header">
-                        <div className="notification-card-heading">
-                            <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--color-primary-light)', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 11l18-8-6 18-3-7-9-3z" /></svg>
-                            </div>
-                            <div>
-                                <div className="card-title" style={{ marginBottom: 0 }}>Telegram Bot</div>
-                                <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>通过 Telegram 机器人推送消息通知</div>
-                            </div>
-                        </div>
-
-                        <div className="notification-card-toggles">
-                            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                                <span style={{ fontSize: 13, fontWeight: 500, color: runtime.telegramUseSystemProxy ? 'var(--color-primary)' : 'var(--color-text-muted)' }}>使用系统代理</span>
-                                <input
-                                    type="checkbox"
-                                    style={{ width: 16, height: 16, cursor: 'pointer' }}
-                                    checked={runtime.telegramUseSystemProxy}
-                                    onChange={(e) => setRuntime((prev) => ({ ...prev, telegramUseSystemProxy: e.target.checked }))}
-                                />
-                            </label>
-                            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                                <span style={{ fontSize: 13, fontWeight: 500, color: runtime.telegramEnabled ? 'var(--color-primary)' : 'var(--color-text-muted)' }}>启用 Telegram</span>
-                                <input
-                                    type="checkbox"
-                                    style={{ width: 16, height: 16, cursor: 'pointer' }}
-                                    checked={runtime.telegramEnabled}
-                                    onChange={(e) => setRuntime((prev) => ({ ...prev, telegramEnabled: e.target.checked }))}
-                                />
-                            </label>
-                        </div>
-                    </div>
-
+                <NotificationChannelCard
+                    stagger={4}
+                    title="Telegram Bot"
+                    description="通过 Telegram 机器人推送消息通知"
+                    icon={<Send size={18} />}
+                    enabled={runtime.telegramEnabled}
+                    toggles={
+                        <>
+                            <ChannelToggle
+                                label="使用系统代理"
+                                checked={runtime.telegramUseSystemProxy}
+                                onChange={(checked) => setRuntime((prev) => ({ ...prev, telegramUseSystemProxy: checked }))}
+                            />
+                            <ChannelToggle
+                                label="启用 Telegram"
+                                checked={runtime.telegramEnabled}
+                                onChange={(checked) => setRuntime((prev) => ({ ...prev, telegramEnabled: checked }))}
+                            />
+                        </>
+                    }
+                >
                     <div style={{ opacity: runtime.telegramEnabled ? 1 : 0.6, transition: 'opacity 0.2s' }}>
                         <ResponsiveFormGrid>
                         <div style={{ gridColumn: '1 / -1' }}>
@@ -391,32 +357,22 @@ export default function NotificationSettings() {
                         </div>
                     </ResponsiveFormGrid>
                     </div>
-                </div>
+                </NotificationChannelCard>
 
-                {/* 卡片：SMTP 邮件设置 */}
-                <div className="card animate-slide-up stagger-4 surface-card" style={{ border: runtime.smtpEnabled ? '1px solid var(--color-primary)' : '1px solid var(--color-border-light)' }}>
-                    <div className="notification-card-header">
-                        <div className="notification-card-heading">
-                            <div style={{ width: 32, height: 32, borderRadius: 8, background: 'var(--color-primary-light)', color: 'var(--color-primary)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                <svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
-                            </div>
-                            <div>
-                                <div className="card-title" style={{ marginBottom: 0 }}>邮件服务 (SMTP)</div>
-                                <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>通过电子邮件推送提醒</div>
-                            </div>
-                        </div>
-
-                        <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                            <span style={{ fontSize: 13, fontWeight: 500, color: runtime.smtpEnabled ? 'var(--color-primary)' : 'var(--color-text-muted)' }}>启用 SMTP</span>
-                            <input
-                                type="checkbox"
-                                style={{ width: 16, height: 16, cursor: 'pointer' }}
-                                checked={runtime.smtpEnabled}
-                                onChange={(e) => setRuntime((prev) => ({ ...prev, smtpEnabled: e.target.checked }))}
-                            />
-                        </label>
-                    </div>
-
+                <NotificationChannelCard
+                    stagger={4}
+                    title="邮件服务 (SMTP)"
+                    description="通过电子邮件推送提醒"
+                    icon={<Mail size={18} />}
+                    enabled={runtime.smtpEnabled}
+                    toggles={
+                        <ChannelToggle
+                            label="启用 SMTP"
+                            checked={runtime.smtpEnabled}
+                            onChange={(checked) => setRuntime((prev) => ({ ...prev, smtpEnabled: checked }))}
+                        />
+                    }
+                >
                     <div style={{ opacity: runtime.smtpEnabled ? 1 : 0.6, transition: 'opacity 0.2s' }}>
                         <ResponsiveFormGrid>
                         {/* Host */}
@@ -431,8 +387,8 @@ export default function NotificationSettings() {
                             />
                         </div>
                         {/* Port & Secure */}
-                        <div style={{ display: 'flex', gap: 16, alignItems: 'flex-end' }}>
-                            <div style={{ flex: 1 }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-end' }}>
+                            <div style={{ flex: '1 1 90px', minWidth: 0 }}>
                                 <div className="field-label">端口</div>
                                 <input
                                     type="number"
@@ -504,7 +460,7 @@ export default function NotificationSettings() {
 
                     </ResponsiveFormGrid>
                     </div>
-                </div>
+                </NotificationChannelCard>
 
             </div>
         </div>

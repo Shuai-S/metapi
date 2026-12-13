@@ -11,6 +11,7 @@ import {
   type Sub2ApiCodexFingerprintMode,
 } from './helpers/chatGptSessionConverter.js';
 import { buildSessionDownload } from './helpers/sessionDownload.js';
+import PageHeader from '../components/PageHeader.js';
 import ModernSelect from '../components/ModernSelect.js';
 import Sub2ApiModelSelector from './features/Sub2ApiModelSelector.js';
 import Sub2ApiPoolPanel from './features/Sub2ApiPoolPanel.js';
@@ -195,12 +196,11 @@ export default function Features() {
 
   return (
     <div className="feature-page session-converter-page">
-      <div className="page-header feature-page-header">
-        <div>
-          <h2 className="page-title">{tr('Session 转换器')}</h2>
-          <p className="feature-page-subtitle">{tr('默认在浏览器本地解析；仅在手动推送时将账号发送到已配置的 Sub2API')}</p>
-        </div>
-      </div>
+      <PageHeader
+        className="feature-page-header"
+        title={tr('Session 转换器')}
+        description={tr('默认在浏览器本地解析；仅在手动推送时将账号发送到已配置的 Sub2API')}
+      />
 
       <section className="feature-tool session-tool-layout">
         <div className="feature-tool-heading">
@@ -288,7 +288,7 @@ export default function Features() {
 
         <div className="session-format-bar" aria-label={tr('输出格式')}>
           <span className="session-format-label">{tr('输出格式')}</span>
-          <div className="session-format-tabs" role="tablist">
+          <div className="session-format-tabs" role="tablist" aria-label={tr('输出格式')}>
             {SESSION_OUTPUT_FORMATS.map((value) => (
               <button
                 key={value}

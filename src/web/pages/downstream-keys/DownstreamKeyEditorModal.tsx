@@ -16,6 +16,7 @@ import {
 import { formInputStyle } from '../../components/formStyles.js';
 import { useEffect, useMemo, useState } from 'react';
 import CenteredModal from '../../components/CenteredModal.js';
+import ResponsiveFormGrid from '../../components/ResponsiveFormGrid.js';
 import { generateDownstreamSkKey } from '../helpers/generateDownstreamSkKey.js';
 
 const PROXY_TOKEN_PREFIX = 'sk-';
@@ -256,7 +257,7 @@ export default function DownstreamKeyEditorModal({
         支持为每个下游密钥独立配置分组、标签、额度与有效期。高级限制项可按需展开。
       </div>
 
-      <div className="downstream-key-modal-grid" style={{ gridTemplateColumns: '1fr' }}>
+      <ResponsiveFormGrid className="downstream-key-modal-grid">
         <div className="downstream-key-modal-field downstream-key-modal-field-full">
           <div className="downstream-key-modal-label">名称</div>
           <input value={form.name} onChange={(e) => onChange((prev) => ({ ...prev, name: e.target.value }))} placeholder="例如：项目 A / 移动端" style={inputStyle} />
@@ -309,7 +310,7 @@ export default function DownstreamKeyEditorModal({
             <div className="downstream-key-modal-help">关闭后该密钥将无法继续分发请求</div>
           </div>
         </label>
-      </div>
+      </ResponsiveFormGrid>
 
       <div className="downstream-key-modal-field downstream-key-modal-field-full">
         <div className="downstream-key-modal-label">备注说明</div>
@@ -350,9 +351,9 @@ export default function DownstreamKeyEditorModal({
               <div className="downstream-key-modal-help">用于对特定站点做分发倍率微调；留空或 `{}` 表示走默认倍率。</div>
             </div>
 
-            <div className="downstream-key-advanced-grid" style={{ gridTemplateColumns: '1fr' }}>
+            <div className="downstream-key-advanced-grid" style={{ gridTemplateColumns: '1fr', overflowWrap: 'anywhere' }}>
               <div className="downstream-key-advanced-panel">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div>
                     <div className="downstream-key-modal-section-title">模型白名单</div>
                     <div className="downstream-key-modal-help">只展示精确模型；未勾选时默认不允许任何精确模型，可点“全选”一次性放开。</div>
@@ -363,7 +364,7 @@ export default function DownstreamKeyEditorModal({
                   </div>
                 </div>
                 <div className="downstream-key-modal-meta">已选 {selectedModelCount} 个模型</div>
-                <div className="toolbar-search" style={{ maxWidth: '100%' }}>
+                <div className="toolbar-search" style={{ maxWidth: '100%', minWidth: 0 }}>
                   <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                   </svg>
@@ -392,7 +393,7 @@ export default function DownstreamKeyEditorModal({
               </div>
 
               <div className="downstream-key-advanced-panel">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div>
                     <div className="downstream-key-modal-section-title">群组范围</div>
                     <div className="downstream-key-modal-help">限制可访问的群组路由；未勾选时默认不允许任何群组，可点“全选”一次性放开。</div>
@@ -403,7 +404,7 @@ export default function DownstreamKeyEditorModal({
                   </div>
                 </div>
                 <div className="downstream-key-modal-meta">已选 {selectedGroupCount} 个群组</div>
-                <div className="toolbar-search" style={{ maxWidth: '100%' }}>
+                <div className="toolbar-search" style={{ maxWidth: '100%', minWidth: 0 }}>
                   <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                   </svg>
@@ -441,7 +442,7 @@ export default function DownstreamKeyEditorModal({
               </div>
 
               <div className="downstream-key-advanced-panel">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div>
                     <div className="downstream-key-modal-section-title">排除站点</div>
                     <div className="downstream-key-modal-help">命中的站点会直接跳过，不参与当前下游密钥的通道路由。</div>
@@ -449,7 +450,7 @@ export default function DownstreamKeyEditorModal({
                   <button type="button" className="btn btn-ghost" style={{ border: '1px solid var(--color-border)' }} onClick={() => onChange((prev) => ({ ...prev, excludedSiteIds: [] }))}>清空</button>
                 </div>
                 <div className="downstream-key-modal-meta">已排除 {form.excludedSiteIds.length} 个站点</div>
-                <div className="toolbar-search" style={{ maxWidth: '100%' }}>
+                <div className="toolbar-search" style={{ maxWidth: '100%', minWidth: 0 }}>
                   <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                   </svg>
@@ -487,7 +488,7 @@ export default function DownstreamKeyEditorModal({
               </div>
 
               <div className="downstream-key-advanced-panel">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                   <div>
                     <div className="downstream-key-modal-section-title">排除 API Key/令牌</div>
                     <div className="downstream-key-modal-help">支持排除显式令牌，以及 `tokenId` 为空时实际使用的默认 API Key。</div>
@@ -495,7 +496,7 @@ export default function DownstreamKeyEditorModal({
                   <button type="button" className="btn btn-ghost" style={{ border: '1px solid var(--color-border)' }} onClick={() => onChange((prev) => ({ ...prev, excludedCredentialRefs: [] }))}>清空</button>
                 </div>
                 <div className="downstream-key-modal-meta">已排除 {form.excludedCredentialRefs.length} 个凭证</div>
-                <div className="toolbar-search" style={{ maxWidth: '100%' }}>
+                <div className="toolbar-search" style={{ maxWidth: '100%', minWidth: 0 }}>
                   <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                   </svg>
