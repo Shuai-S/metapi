@@ -1056,6 +1056,7 @@ export const api = {
       hideDisabled?: boolean;
       /** RuntimeHealthState（连通性徽标）；'all'/非法值服务端忽略。 */
       health?: string;
+      authState?: string;
       /** AccountBalanceStatus（余额徽标）；'all'/非法值服务端忽略。 */
       balanceStatus?: string;
       /** 签到开关；'all'/非法值服务端忽略。 */

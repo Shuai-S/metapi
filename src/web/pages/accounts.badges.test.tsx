@@ -4,6 +4,7 @@ import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import Accounts from './Accounts.js';
 import ModernSelect from '../components/ModernSelect.js';
+import { formatDateTimeMinuteLocal } from '../domain/checkinLogTime.js';
 import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock, toastMock } = vi.hoisted(() => ({
@@ -11,6 +12,8 @@ const { apiMock, toastMock } = vi.hoisted(() => ({
     getAccounts: vi.fn(),
     getAccountsSnapshot: vi.fn(),
     getAccountsPage: vi.fn(),
+    loginAccount: vi.fn(),
+    verifyToken: vi.fn(),
     getSites: vi.fn(),
     batchUpdateAccounts: vi.fn(),
   },
@@ -29,6 +32,7 @@ type PageQuery = {
   sort?: string;
   order?: string;
   health?: string;
+  authState?: string;
   balanceStatus?: string;
 };
 
@@ -133,6 +137,99 @@ describe('Accounts connection list badges', () => {
       expect(collectText(unsupportedBadge)).toBe('不支持');
       // 连通性与余额是两个独立徽标：健康徽标仍然渲染在连通性列里。
       expect(collectText(root.root.findByProps({ 'data-testid': 'account-row-1' }))).toContain('健康');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('shows manual renewal independently of connectivity and opens rebind only on request', async () => {
+    const lastSuccessAt = '2026-11-23T12:30:00.000Z';
+    installPageServer([
+      connectionAccount(1, {
+        site: { ...site, url: 'https://example.test:8443/api/sensitive-path?data=private-query#private-fragment' },
+        authRecovery: {
+          state: 'action_required', reason: 'verification_required', failures: 2, lastSuccessAt,
+          message: 'private-message', nextRetryAt: null,
+        },
+        extraConfig: JSON.stringify({ authRecovery: { state: 'healthy' }, privateField: 'private-config' }),
+      }),
+      connectionAccount(2, { extraConfig: '{bad-json' }),
+    ]);
+    const root = await renderPage();
+    try {
+      const row = root.root.findByProps({ 'data-testid': 'account-row-1' });
+      const text = collectText(row);
+      expect(text).toContain('健康');
+      expect(text).toContain('需人工授权');
+      expect(text).toContain('站点要求人工验证');
+      expect(text).toContain('连续失败：2 次');
+      expect(text).toContain(`上次续期：${formatDateTimeMinuteLocal(lastSuccessAt)}`);
+      expect(text).toContain('下次重试：等待人工授权');
+      expect(text).not.toContain('认证正常');
+      const link = row.findAllByType('a').find((node) => collectText(node).includes('前往原站授权'));
+      expect(link?.props).toMatchObject({ href: 'https://example.test:8443', target: '_blank', rel: 'noopener noreferrer' });
+      expect(JSON.stringify(root.toJSON())).not.toMatch(/private-|sensitive-path|session-1|sk-1/);
+      expect(root.root.findByProps({ 'data-testid': 'account-row-2' }).findAllByType('details')).toHaveLength(0);
+      const rebind = row.findAllByType('button').find((node) => collectText(node) === '重新绑定');
+      await act(async () => { rebind!.props.onClick(); });
+      expect(collectText(root.root)).toContain('重新绑定 Session Token');
+      expect(apiMock.loginAccount).not.toHaveBeenCalled();
+      expect(apiMock.verifyToken).not.toHaveBeenCalled();
+      apiMock.verifyToken.mockResolvedValueOnce({ success: true, tokenType: 'session', apiToken: 'private-api-value' });
+      const input = root.root.findByProps({ placeholder: '粘贴新的 Session Token' });
+      await act(async () => { input.props.onChange({ target: { value: 'fixture' } }); });
+      const verify = root.root.findAllByType('button').find((node) => collectText(node) === '验证 Token');
+      await act(async () => { await verify!.props.onClick(); });
+      expect(collectText(root.root)).toContain('已识别 API Token');
+      expect(JSON.stringify(root.toJSON())).not.toContain('private-');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('falls back to extraConfig and rejects unsafe URLs, malformed times and raw reasons', async () => {
+    const nextRetryAt = '2026-11-23T12:35:00Z';
+    installPageServer([
+      connectionAccount(1, {
+        extraConfig: JSON.stringify({ authRecovery: { state: 'cooldown', reason: 'network', nextRetryAt } }),
+      }),
+      connectionAccount(2, { extraConfig: { authRecovery: { state: 'healthy' } } }),
+      ...['javascript:alert(1)', 'https://private-user@example.test', '/relative-url'].map((url, i) => (
+        connectionAccount(i + 3, {
+          site: { ...site, url },
+          authRecovery: { state: 'action_required', reason: 'private-reason', lastSuccessAt: 'private-date' },
+        })
+      )),
+    ]);
+    const root = await renderPage();
+    try {
+      const text = collectText(root.root);
+      expect(text).toContain('续期冷却中');
+      expect(text).toContain('网络连接失败');
+      expect(text).toContain(`下次重试：${formatDateTimeMinuteLocal(nextRetryAt)}`);
+      expect(text).toContain('认证正常');
+      expect(text).toContain('上次续期：暂无记录');
+      expect(text).not.toContain('前往原站授权');
+      expect(JSON.stringify(root.toJSON())).not.toMatch(/javascript:|private-|relative-url/);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('reads authState deep links, restarts pagination on changes and resets the server filter', async () => {
+    const calls = installPageServer(Array.from({ length: 21 }, (_, i) => connectionAccount(i + 1)));
+    const root = await renderPage('/accounts?page=2&authState=cooldown&health=healthy');
+    try {
+      expect(calls.at(-1)).toMatchObject({ page: 2, authState: 'cooldown', health: 'healthy' });
+      const select = findSelectByOption(root, 'action_required');
+      expect(select?.props.value).toBe('cooldown');
+      await act(async () => { select!.props.onChange('action_required'); });
+      await flushMicrotasks();
+      expect(calls.at(-1)).toMatchObject({ page: 1, authState: 'action_required', health: 'healthy' });
+      await act(async () => { root.root.findByProps({ 'data-testid': 'accounts-reset' }).props.onClick(); });
+      await flushMicrotasks();
+      expect(calls.at(-1)?.authState).toBeUndefined();
+      expect(calls.at(-1)?.health).toBeUndefined();
     } finally {
       act(() => root.unmount());
     }

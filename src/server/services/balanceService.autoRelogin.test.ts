@@ -81,6 +81,8 @@ vi.mock('./accountCredentialService.js', () => ({
   decryptAccountPassword: (...args: unknown[]) => decryptPasswordMock(...args),
 }));
 
+vi.mock('./tokenRouter.js', () => ({ invalidateTokenRouterCache: vi.fn() }));
+
 vi.mock('./accountSessionReloginService.js', () => ({
   autoReloginAccountWithStoredPasswordSingleflight: (...args: unknown[]) => autoReloginMock(...args),
 }));
@@ -193,7 +195,7 @@ describe('balanceService auto relogin', () => {
         },
       },
     ]);
-    selectGetMock.mockImplementation(() => ({ extraConfig: currentExtraConfig }));
+    selectGetMock.mockImplementation(() => ({ ...selectAllMock()[0].accounts, extraConfig: currentExtraConfig }));
 
     adapterMock.getBalance
       .mockRejectedValueOnce(new Error('HTTP 401: access token required'))
@@ -205,6 +207,9 @@ describe('balanceService auto relogin', () => {
         });
         return { balance: 12, used: 1, quota: 13 };
       });
+    const actual = await vi.importActual<typeof import('./accountSessionReloginService.js')>('./accountSessionReloginService.js');
+    autoReloginMock.mockImplementationOnce(actual.autoReloginAccountWithStoredPasswordSingleflight);
+    selectGetMock.mockReturnValueOnce(selectAllMock()[0]);
     decryptPasswordMock.mockReturnValue('plain-password');
     adapterMock.login.mockImplementation(async () => {
       currentExtraConfig = JSON.stringify({
@@ -221,7 +226,7 @@ describe('balanceService auto relogin', () => {
     const { refreshBalance } = await import('./balanceService.js');
     await refreshBalance(14);
 
-    expect(selectGetMock).toHaveBeenCalledTimes(2);
+    expect(adapterMock.login).toHaveBeenCalledOnce();
     const reloginWrite = updateSetMock.mock.calls
       .map((call) => call[0] as Record<string, unknown>)
       .find((payload) => typeof payload.extraConfig === 'string' && !('balance' in payload));
@@ -260,7 +265,7 @@ describe('balanceService auto relogin', () => {
         },
       },
     ]);
-    selectGetMock.mockImplementation(() => ({ extraConfig: currentExtraConfig }));
+    selectGetMock.mockImplementation(() => ({ ...selectAllMock()[0].accounts, extraConfig: currentExtraConfig }));
 
     adapterMock.getBalance
       .mockRejectedValueOnce(new Error('HTTP 401: access token required'))
@@ -272,6 +277,9 @@ describe('balanceService auto relogin', () => {
         });
         return { balance: 12, used: 1, quota: 13, todayIncome: 2.5 };
       });
+    const actual = await vi.importActual<typeof import('./accountSessionReloginService.js')>('./accountSessionReloginService.js');
+    autoReloginMock.mockImplementationOnce(actual.autoReloginAccountWithStoredPasswordSingleflight);
+    selectGetMock.mockReturnValueOnce(selectAllMock()[0]);
     decryptPasswordMock.mockReturnValue('plain-password');
     adapterMock.login.mockImplementation(async () => {
       currentExtraConfig = JSON.stringify({
@@ -288,7 +296,7 @@ describe('balanceService auto relogin', () => {
     const { refreshBalance } = await import('./balanceService.js');
     await refreshBalance(16);
 
-    expect(selectGetMock).toHaveBeenCalledTimes(2);
+    expect(adapterMock.login).toHaveBeenCalledOnce();
     const finalBalanceWrite = updateSetMock.mock.calls
       .map((call) => call[0] as Record<string, unknown>)
       .find((payload) => payload.balance === 12);
@@ -531,7 +539,7 @@ describe('balanceService auto relogin', () => {
     expect(adapterMock.login).not.toHaveBeenCalled();
   });
 
-  it('falls back to the stored password when the sub2api refresh token is invalid', async () => {
+  it('requires reauthorization instead of replaying the password for a rejected refresh token', async () => {
     selectAllMock.mockReturnValue([
       {
         accounts: {
@@ -574,31 +582,11 @@ describe('balanceService auto relogin', () => {
         reason: 'REFRESH_TOKEN_INVALID',
       }),
     });
-    autoReloginMock.mockResolvedValueOnce({
-      success: true,
-      accountId: 9,
-      username: 'sub2-password-user',
-      accessToken: 'password-access-token',
-      preferredApiToken: null,
-      apiTokens: [],
-      extraConfig: JSON.stringify({
-        autoRelogin: {
-          username: 'sub2-password-user',
-          passwordCipher: 'cipher',
-        },
-        sub2apiAuth: {
-          refreshToken: 'fresh-refresh-token',
-        },
-      }),
-      account: null,
-    });
-
     const { refreshBalance } = await import('./balanceService.js');
-    const result = await refreshBalance(9);
-
-    expect(result).toEqual({ balance: 18, used: 2, quota: 20 });
-    expect(autoReloginMock).toHaveBeenCalledWith(9);
-    expect(adapterMock.getBalance.mock.calls[1]?.[1]).toBe('password-access-token');
+    await expect(refreshBalance(9)).rejects.toThrow('REFRESH_TOKEN_INVALID');
+    expect(autoReloginMock).not.toHaveBeenCalled();
+    expect(adapterMock.getBalance).toHaveBeenCalledOnce();
+    expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'expired' }));
     expect(reportTokenExpiredMock).not.toHaveBeenCalled();
   });
 

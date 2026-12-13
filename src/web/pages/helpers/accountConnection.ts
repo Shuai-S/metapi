@@ -8,7 +8,7 @@ export type AccountConnectionDisplay = {
   searchText: string;
 };
 
-function parseAccountExtraConfig(account: any): Record<string, any> {
+export function parseAccountExtraConfig(account: any): Record<string, any> {
   const extraConfig = account?.extraConfig;
   if (!extraConfig) return {};
   if (typeof extraConfig === 'object' && !Array.isArray(extraConfig)) {

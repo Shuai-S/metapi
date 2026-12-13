@@ -1,3 +1,4 @@
+import { blockedRecovery } from './authRecoveryService.js';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { errorMessage } from '../shared/errors.js';
@@ -14,22 +15,11 @@ import {
 const ACTIVE_STATUS = 'active';
 const EXPIRED_STATUS = 'expired';
 
-/**
- * Access tokens are renewed ahead of expiry, so a five minute sweep is enough
- * to keep every managed account usable even when the hot paths (balance,
- * check-in, token sync) never touch it. Deployments can shorten the cadence
- * with an environment variable instead of a rebuild.
- */
-export const MANAGED_SESSION_SCHEDULER_INTERVAL_MS = 5 * 60 * 1000;
+// 默认扫描周期短于两分钟的提前刷新窗口，避免短期令牌在两次扫描之间过期。
+export const MANAGED_SESSION_SCHEDULER_INTERVAL_MS = 60_000;
 export const MANAGED_SESSION_SCHEDULER_INTERVAL_ENV = 'METAPI_MANAGED_SESSION_REFRESH_INTERVAL_MS';
-/** Refreshing more often than once a minute cannot help: the refresh lead is shorter than that. */
 const MANAGED_SESSION_SCHEDULER_MIN_INTERVAL_MS = 60_000;
 
-/**
- * Codes that mean the site will keep answering the same thing until the user
- * logs in again. They stay on the debug channel so a stale credential does
- * not flood the log every sweep.
- */
 /**
  * A stored session without a known expiry is refreshed at most this often. Some
  * sites omit the token lifetime, and re-rotating the secret on every sweep
@@ -40,7 +30,6 @@ const UNKNOWN_EXPIRY_REFRESH_MIN_AGE_MS = 60 * 60 * 1000;
 const QUIET_SKIP_REFRESH_ERROR_CODES = new Set<string>([
   'unsupported_platform',
   'credential_missing',
-  'refresh_rejected',
 ]);
 
 export type ManagedSessionRefreshPassResult = {
@@ -82,6 +71,7 @@ function shouldRefreshManagedSessionAccount(input: {
   nowMs: number;
 }): boolean {
   if (!isRefreshableLifecycleStatus(input.account.status)) return false;
+  if (blockedRecovery(input.account.extraConfig, input.nowMs)) return false;
   if (isSiteDisabled(normalizeLifecycleStatus(input.site.status))) return false;
 
   const session = getManagedSessionFromExtraConfig(input.account.extraConfig);
@@ -146,7 +136,7 @@ export async function executeManagedSessionRefreshPass(
         continue;
       }
       failedAccountIds.push(accountId);
-      console.warn(`[managed-session-scheduler] 账号 #${accountId} 刷新失败: ${errorMessage(error, 'unknown error')}`);
+      console.warn(`[managed-session-scheduler] 账号 #${accountId} 刷新失败，详见认证状态`);
     }
   }
 

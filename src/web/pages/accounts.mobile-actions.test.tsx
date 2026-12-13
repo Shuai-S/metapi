@@ -127,6 +127,30 @@ describe('Accounts mobile actions', () => {
     }
   });
 
+  it('keeps manual authorization and a single rebind action visible on a collapsed card', async () => {
+    apiMock.getAccounts.mockResolvedValue([{
+      id: 1, siteId: 1, username: 'alpha', status: 'expired', capabilities: { proxyOnly: false },
+      site: { id: 1, name: 'Site A', platform: 'new-api', url: 'https://example.test/api' },
+      extraConfig: JSON.stringify({ authRecovery: { state: 'action_required', reason: 'refresh_rejected' } }),
+    }]);
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(<MemoryRouter><ToastProvider><Accounts /></ToastProvider></MemoryRouter>);
+      });
+      await flushMicrotasks();
+      const card = root.root.findByProps({ className: 'mobile-card' });
+      expect(collectText(card)).toContain('站点拒绝续期');
+      expect(card.findByType('a').props.href).toBe('https://example.test');
+      const rebindButtons = () => card.findAllByType('button').filter((node) => collectText(node) === '重新绑定');
+      expect(rebindButtons()).toHaveLength(1);
+      await act(async () => { findButtonByText(card, '详情').props.onClick(); });
+      expect(rebindButtons()).toHaveLength(1);
+    } finally {
+      act(() => root?.unmount());
+    }
+  });
+
   it('keeps selections across pages and only toggles the visible page', async () => {
     const site = { id: 1, name: 'Site A', status: 'active', platform: 'new-api' };
     apiMock.getAccounts.mockResolvedValue(

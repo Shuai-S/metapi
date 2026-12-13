@@ -89,10 +89,10 @@ describe('account login persistence', () => {
   });
 
   it('旧身份的自动重登成功后不能覆盖替换账号的会话', async () => {
-    const { account, site } = await fixture();
+    const { account } = await fixture();
     const { db, schema } = database;
     const { encryptAccountPassword } = await import('./accountCredentialService.js');
-    const { tryAutoRelogin } = await import('./accountAutoRelogin.js');
+    const { autoReloginAccountWithStoredPasswordSingleflight } = await import('./accountSessionReloginService.js');
     const extraConfig = JSON.stringify({
       autoRelogin: { username: 'old-user', passwordCipher: encryptAccountPassword('fixture') },
     });
@@ -102,7 +102,7 @@ describe('account login persistence', () => {
         .where(eq(schema.accounts.id, account.id)).run();
       return { success: true, accessToken: 'late-session', platformUserId: 7 };
     });
-    await expect(tryAutoRelogin({ ...account, extraConfig }, site)).resolves.toBeNull();
+    await expect(autoReloginAccountWithStoredPasswordSingleflight(account.id)).resolves.toMatchObject({ success: false });
     expect(login).toHaveBeenCalledOnce();
     expect(await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get())
       .toMatchObject({ accessToken: 'replacement', identityRevision: 2, extraConfig: null });

@@ -1,7 +1,7 @@
 import { fetch } from 'undici';
 import { errorMessage } from '../shared/errors.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
-import { tryAutoRelogin } from './accountAutoRelogin.js';
+import { blockedRecovery } from './authRecoveryService.js';
 import { AccountUpdateConflictError, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
 import { observeAccountBalance } from './balanceNotificationService.js';
 import { db, schema } from '../db/index.js';
@@ -254,6 +254,11 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     };
   }
 
+  const paused = blockedRecovery(account.extraConfig);
+  if (paused) {
+    return { balance: account.balance ?? 0, used: account.balanceUsed ?? 0, quota: account.quota ?? 0, skipped: true, reason: paused.reason };
+  }
+
   let platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
   let activeAccessToken = account.accessToken;
   let activeExtraConfig = account.extraConfig;
@@ -261,21 +266,16 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
 
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
 
+  let preRefreshAttempted = false;
   if (isSub2ApiPlatform(site.platform)) {
     const managedAuth = getSub2ApiAuthFromExtraConfig(activeExtraConfig);
     if (managedAuth?.refreshToken && isManagedSub2ApiTokenDue(managedAuth.tokenExpiresAt)) {
-      try {
-        const refreshed = await refreshSub2ApiManagedSessionSingleflight({
-          account,
-          site,
-          currentAccessToken: activeAccessToken,
-          currentExtraConfig: activeExtraConfig,
-        });
-        activeAccessToken = refreshed.accessToken;
-        activeExtraConfig = refreshed.extraConfig;
-      } catch (error) {
-        console.warn(`[Balance] 账号 #${accountId} 的会话预刷新失败`, error instanceof Error ? error.name : typeof error);
-      }
+      preRefreshAttempted = true;
+      const refreshed = await refreshSub2ApiManagedSessionSingleflight({
+        account, site, currentAccessToken: activeAccessToken, currentExtraConfig: activeExtraConfig,
+      });
+      activeAccessToken = refreshed.accessToken;
+      activeExtraConfig = refreshed.extraConfig;
     }
   }
   const readBalance = async (token: string) => withAccountProxyOverride(accountProxyUrl,
@@ -307,9 +307,6 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     activeExtraConfig = relogin.extraConfig;
     return true;
   };
-  // Renewing the stored dashboard session is always cheaper than a password
-  // login: sites rotate the credential on login and cap concurrent sessions, so
-  // the re-login can be rejected outright while one refresh request succeeds.
   const tryManagedSessionRefresh = async (): Promise<'refreshed' | 'fallback' | 'abandon'> => {
     if (!supportsManagedSessionRefresh(adapter)) return 'fallback';
     if (!getManagedSessionFromExtraConfig(activeExtraConfig)) return 'fallback';
@@ -325,8 +322,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
         // Another worker already replaced the credential; this attempt is stale.
         return 'abandon';
       }
-      console.warn(`[Balance] 账号 #${accountId} 的登录态刷新失败`, error instanceof Error ? error.name : typeof error);
-      return 'fallback';
+      throw error;
     }
   };
   const buildStaleSkip = () => ({
@@ -348,63 +344,21 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     balanceInfo = await readBalance(activeAccessToken);
   } catch (err) {
     const message = errorMessage(err, 'unknown error');
-    const canTryManagedSub2ApiRefresh =
-      isSub2ApiPlatform(site.platform)
-      && !!getSub2ApiAuthFromExtraConfig(activeExtraConfig)?.refreshToken
-      && shouldAttemptAutoRelogin(message);
-
-    if (canTryManagedSub2ApiRefresh) {
-      try {
+    if (preRefreshAttempted) {
+      await handleBalanceError(err);
+    } else if (shouldAttemptAutoRelogin(message)) {
+      if (isSub2ApiPlatform(site.platform) && getSub2ApiAuthFromExtraConfig(activeExtraConfig)) {
         const refreshed = await refreshSub2ApiManagedSessionSingleflight({
-          account,
-          site,
-          currentAccessToken: activeAccessToken,
-          currentExtraConfig: activeExtraConfig,
+          account, site, currentAccessToken: activeAccessToken, currentExtraConfig: activeExtraConfig,
         });
         activeAccessToken = refreshed.accessToken;
-        balanceInfo = await readBalance(activeAccessToken);
-      } catch (retryErr) {
-        const managedRefresh = await tryManagedSessionRefresh();
-        if (managedRefresh === 'abandon') return buildStaleSkip();
-        if (managedRefresh === 'refreshed') {
-          await readBalanceAfterRecovery();
-        } else if (await tryPasswordRelogin()) {
-          try {
-            balanceInfo = await readBalance(activeAccessToken);
-          } catch (passwordRetryErr) {
-            await handleBalanceError(passwordRetryErr);
-          }
-        } else {
-          await handleBalanceError(retryErr);
-        }
-      }
-    } else if (shouldAttemptAutoRelogin(message)) {
-      // 优先复用已存登录态刷新访问令牌；不能刷新时才走存储密码重登录链
-      // （含 TOTP/协议登录/状态恢复），都不可用时回退上游 tryAutoRelogin。
-      const managedRefresh = await tryManagedSessionRefresh();
-      if (managedRefresh === 'abandon') return buildStaleSkip();
-      if (managedRefresh === 'refreshed') {
         await readBalanceAfterRecovery();
-      } else if (await tryPasswordRelogin()) {
-        const adoptedPlatformUserId = getPlatformUserIdFromExtraConfig(activeExtraConfig);
-        if (adoptedPlatformUserId) platformUserId = adoptedPlatformUserId;
-        try {
-          balanceInfo = await readBalance(activeAccessToken);
-        } catch (retryErr) {
-          await handleBalanceError(retryErr);
-        }
       } else {
-        const fallback = await tryAutoRelogin(account, site);
-        if (fallback) {
-          activeAccessToken = fallback.accessToken;
-          // 重试使用上游刚确认的用户 ID；余额落库时另读最新配置。
-          if (fallback.platformUserId) platformUserId = fallback.platformUserId;
-          if (fallback.extraConfig) activeExtraConfig = fallback.extraConfig;
-          try {
-            balanceInfo = await readBalance(activeAccessToken);
-          } catch (retryErr) {
-            await handleBalanceError(retryErr);
-          }
+        const managed = await tryManagedSessionRefresh();
+        if (managed === 'abandon') return buildStaleSkip();
+        if (managed === 'refreshed' || await tryPasswordRelogin()) {
+          platformUserId = getPlatformUserIdFromExtraConfig(activeExtraConfig) ?? platformUserId;
+          await readBalanceAfterRecovery();
         } else {
           await handleBalanceError(err);
         }
@@ -452,7 +406,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
       balance: observedBalance.balance,
       balanceUsed: observedBalance.used,
       quota: observedBalance.quota,
-      status: latest.status === 'expired' ? 'active' : latest.status,
+      status: latest.status === 'expired' && !blockedRecovery(latest.extraConfig) ? 'active' : latest.status,
       lastBalanceRefresh: new Date().toISOString(),
       extraConfig,
     }).where(eq(schema.accounts.id, account.id)).run();

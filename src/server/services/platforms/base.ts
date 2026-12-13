@@ -51,6 +51,10 @@ export function emptyBalance(): BalanceInfo {
 }
 
 export interface LoginResult {
+  /** 失败分类只使用状态、错误码和退避提示，不保留完整响应头。 */
+  code?: string;
+  status?: number;
+  headers?: { 'retry-after': string };
   success: boolean;
   accessToken?: string;
   /**
@@ -435,7 +439,11 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
       : await withSiteProxyRequestInit(url, requestOptions);
     const res = await fetch(url, proxiedRequestOptions);
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+      const retryAfter = res.headers?.get?.('retry-after');
+      throw Object.assign(new Error(`HTTP ${res.status}: ${await res.text()}`), {
+        status: res.status,
+        ...(retryAfter ? { retryAfter } : {}),
+      });
     }
     return res.json() as Promise<T>;
   }

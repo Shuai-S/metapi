@@ -82,6 +82,9 @@ vi.mock('./accountCredentialService.js', () => ({
   decryptAccountPassword: (...args: unknown[]) => decryptPasswordMock(...args),
 }));
 
+vi.mock('./tokenRouter.js', () => ({ invalidateTokenRouterCache: vi.fn() }));
+vi.mock('./accountHealthService.js', () => ({ setAccountRuntimeHealth: vi.fn() }));
+
 vi.mock('./accountSessionReloginService.js', () => ({
   autoReloginAccountWithStoredPasswordSingleflight: (...args: unknown[]) => autoReloginMock(...args),
 }));
@@ -182,6 +185,11 @@ describe('checkinService auto relogin', () => {
     adapterMock.checkin
       .mockResolvedValueOnce({ success: false, message: '无权进行此操作，未登录且未提供 access token' })
       .mockResolvedValueOnce({ success: true, message: 'checked in' });
+    const actual = await vi.importActual<typeof import('./accountSessionReloginService.js')>('./accountSessionReloginService.js');
+    autoReloginMock.mockImplementationOnce(actual.autoReloginAccountWithStoredPasswordSingleflight);
+    const storedAccount = { ...selectAllMock()[0].accounts };
+    selectGetMock.mockReturnValueOnce(selectAllMock()[0]).mockImplementation(() => ({ ...storedAccount }));
+    updateSetMock.mockImplementationOnce((patch) => Object.assign(storedAccount, patch));
     decryptPasswordMock.mockReturnValue('plain-password');
     adapterMock.login.mockResolvedValue({
       success: true,
@@ -213,7 +221,7 @@ describe('checkinService auto relogin', () => {
     // write got it right, while a later one could still drop them — and a single
     // drop leaves nothing to re-login with next round.
     for (const cfg of writtenConfigs) {
-      expect(cfg.autoRelogin).toEqual({ username: 'alice_1999', passwordCipher: 'cipher' });
+      expect(cfg.autoRelogin).toEqual({ username: 'alice_1999', passwordCipher: 'cipher', updatedAt: expect.any(String) });
     }
     const writtenIds = writtenConfigs.map((cfg) => cfg.platformUserId);
     expect(writtenIds).toContain(500123);
@@ -243,11 +251,14 @@ describe('checkinService auto relogin', () => {
         },
       },
     ]);
-    selectGetMock.mockImplementation(() => ({ extraConfig: currentExtraConfig }));
+    selectGetMock.mockImplementation(() => ({ ...selectAllMock()[0].accounts, extraConfig: currentExtraConfig }));
 
     adapterMock.checkin
       .mockResolvedValueOnce({ success: false, message: 'access token required' })
       .mockResolvedValueOnce({ success: true, message: 'checked in' });
+    const actual = await vi.importActual<typeof import('./accountSessionReloginService.js')>('./accountSessionReloginService.js');
+    autoReloginMock.mockImplementationOnce(actual.autoReloginAccountWithStoredPasswordSingleflight);
+    selectGetMock.mockReturnValueOnce(selectAllMock()[0]);
     decryptPasswordMock.mockReturnValue('plain-password');
     adapterMock.login.mockImplementation(async () => {
       currentExtraConfig = JSON.stringify({

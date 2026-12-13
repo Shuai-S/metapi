@@ -8,8 +8,9 @@ export const CONNECTION_SORT_PARAM = 'sort';
 export const CONNECTION_ORDER_PARAM = 'order';
 export const CONNECTION_SITE_PARAM = 'siteId';
 export const CONNECTION_HIDE_DISABLED_PARAM = 'hideDisabled';
-/** 连接列表两列派生徽标的筛选参数（服务端投影，见 accountsOverviewService）。 */
+/** 连接列表派生徽标的筛选参数（服务端投影，见 accountsOverviewService）。 */
 export const CONNECTION_HEALTH_PARAM = 'health';
+export const CONNECTION_AUTH_STATE_PARAM = 'authState';
 export const CONNECTION_BALANCE_STATUS_PARAM = 'balanceStatus';
 /** 连接方式与签到开关筛选（P5 合并后两类连接同屏，靠这两项收窄）。 */
 export const CONNECTION_CREDENTIAL_MODE_PARAM = 'credentialMode';
@@ -38,6 +39,10 @@ export type ConnectionPageOrder = 'asc' | 'desc';
 export const CONNECTION_HEALTH_STATES = ['healthy', 'unhealthy', 'degraded', 'unknown', 'disabled'] as const;
 export type ConnectionHealthFilter = (typeof CONNECTION_HEALTH_STATES)[number];
 
+/** 认证续期与代理连通性独立，旧账号无续期记录时不推断为正常。 */
+export const CONNECTION_AUTH_STATES = ['action_required', 'cooldown', 'healthy'] as const;
+export type ConnectionAuthState = (typeof CONNECTION_AUTH_STATES)[number];
+
 /** 余额状态筛选值 = AccountBalanceStatus。 */
 export const CONNECTION_BALANCE_STATUSES = ['ok', 'low', 'insufficient', 'unknown', 'unsupported'] as const;
 export type ConnectionBalanceStatusFilter = (typeof CONNECTION_BALANCE_STATUSES)[number];
@@ -57,6 +62,7 @@ export type ConnectionListQuery = {
   siteId: number | null;
   hideDisabled: boolean;
   health: ConnectionHealthFilter | null;
+  authState: ConnectionAuthState | null;
   balanceStatus: ConnectionBalanceStatusFilter | null;
   credentialMode: ConnectionCredentialModeFilter | null;
   checkin: ConnectionCheckinFilter | null;
@@ -69,6 +75,7 @@ export const DEFAULT_CONNECTION_LIST_QUERY: ConnectionListQuery = {
   siteId: null,
   hideDisabled: false,
   health: null,
+  authState: null,
   balanceStatus: null,
   credentialMode: null,
   checkin: null,
@@ -102,6 +109,7 @@ export function readConnectionListQuery(search: string): ConnectionListQuery {
     siteId: parsePositiveIntFromParam(params.get(CONNECTION_SITE_PARAM)),
     hideDisabled: isHideDisabledParam(params.get(CONNECTION_HIDE_DISABLED_PARAM)),
     health: readEnumParam(params.get(CONNECTION_HEALTH_PARAM), CONNECTION_HEALTH_STATES),
+    authState: readEnumParam(params.get(CONNECTION_AUTH_STATE_PARAM), CONNECTION_AUTH_STATES),
     balanceStatus: readEnumParam(params.get(CONNECTION_BALANCE_STATUS_PARAM), CONNECTION_BALANCE_STATUSES),
     credentialMode: readEnumParam(params.get(CONNECTION_CREDENTIAL_MODE_PARAM), CONNECTION_CREDENTIAL_MODES),
     checkin: readEnumParam(params.get(CONNECTION_CHECKIN_PARAM), CONNECTION_CHECKIN_STATES),
@@ -127,6 +135,7 @@ export function connectionListQueryKey(query: ConnectionListQuery): string {
     query.siteId ?? '',
     query.hideDisabled ? '1' : '',
     query.health ?? '',
+    query.authState ?? '',
     query.balanceStatus ?? '',
     query.credentialMode ?? '',
     query.checkin ?? '',
@@ -179,6 +188,7 @@ export function writeConnectionListQuery(
   setOrDelete(CONNECTION_SITE_PARAM, next.siteId ? String(next.siteId) : null);
   setOrDelete(CONNECTION_HIDE_DISABLED_PARAM, next.hideDisabled ? '1' : null);
   setOrDelete(CONNECTION_HEALTH_PARAM, next.health);
+  setOrDelete(CONNECTION_AUTH_STATE_PARAM, next.authState);
   setOrDelete(CONNECTION_BALANCE_STATUS_PARAM, next.balanceStatus);
   setOrDelete(CONNECTION_CREDENTIAL_MODE_PARAM, next.credentialMode);
   setOrDelete(CONNECTION_CHECKIN_PARAM, next.checkin);
@@ -206,6 +216,7 @@ export type AccountsPageRequest = {
   siteId?: number;
   hideDisabled: boolean;
   health?: ConnectionHealthFilter;
+  authState?: ConnectionAuthState;
   balanceStatus?: ConnectionBalanceStatusFilter;
   credentialMode?: ConnectionCredentialModeFilter;
   checkin?: ConnectionCheckinFilter;
@@ -225,6 +236,7 @@ export function buildAccountsPageRequest(
     siteId: query.siteId ?? undefined,
     hideDisabled: query.hideDisabled,
     health: query.health ?? undefined,
+    authState: query.authState ?? undefined,
     balanceStatus: query.balanceStatus ?? undefined,
     credentialMode: query.credentialMode ?? undefined,
     checkin: query.checkin ?? undefined,

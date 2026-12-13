@@ -29,6 +29,7 @@ import {
 import { estimateRewardWithTodayIncomeFallback } from "./todayIncomeRewardService.js";
 import { createAdminSnapshotPersistence } from "./adminSnapshotStore.js";
 import { getAdapter } from "./platforms/index.js";
+import { readAuthRecovery } from './authRecoveryPolicy.js';
 
 export type AccountCapabilities = {
   canCheckin: boolean;
@@ -67,6 +68,7 @@ export type AccountOverviewRow = typeof schema.accounts.$inferSelect & {
   todaySpend: number;
   todayReward: number;
   runtimeHealth: RuntimeHealthInfo;
+  authRecovery?: ReturnType<typeof readAuthRecovery>;
   /** 「余额」列的第二枚徽标，由 balanceGate 的判定推导，不写库。 */
   balanceStatus: AccountBalanceStatus;
   /** 模型探测结果只用于「模型」按钮上的失败红点，不占列。 */
@@ -278,6 +280,7 @@ async function loadAccountsSnapshotPayload(): Promise<AccountsSnapshotPayload> {
       const capabilities = buildCapabilitiesForAccount(row.accounts, row.sites.platform);
       return {
         ...row.accounts,
+        authRecovery: readAuthRecovery(row.accounts.extraConfig),
         site: row.sites,
         credentialMode,
         capabilities,
@@ -365,6 +368,7 @@ export type AccountsPageOptions = {
   hideDisabled?: boolean | string;
   /** 连通性筛选：RuntimeHealthState 的某个值；'all' / 空 / 非法值忽略。 */
   health?: string;
+  authState?: string;
   /** 余额状态筛选：AccountBalanceStatus 的某个值；'all' / 空 / 非法值忽略。 */
   balanceStatus?: string;
   /** 签到筛选：'enabled' 只看已开启签到，'disabled' 只看已关闭；'all' / 空 / 非法值忽略。 */
@@ -528,6 +532,7 @@ export function filterAccountsForPage(
       'credentialMode' |
       'hideDisabled' |
       'health' |
+      'authState' |
       'balanceStatus' |
       'checkin'
   >,
@@ -539,6 +544,7 @@ export function filterAccountsForPage(
     : 'all';
   const hideDisabled = options.hideDisabled === true || options.hideDisabled === '1' || options.hideDisabled === 'true';
   const health = readEnumFilterOption(options.health, RUNTIME_HEALTH_STATES);
+  const authState = readEnumFilterOption(options.authState, ['healthy', 'action_required', 'cooldown'] as const);
   const balanceStatus = readEnumFilterOption(options.balanceStatus, ACCOUNT_BALANCE_STATUSES);
   const checkin = readEnumFilterOption(options.checkin, ['enabled', 'disabled'] as const);
   return accounts.filter((account) => {
@@ -546,6 +552,7 @@ export function filterAccountsForPage(
     if (siteId !== null && Number.isFinite(siteId) && account.siteId !== siteId) return false;
     if (hideDisabled && (account.status === 'disabled' || account.site?.status === 'disabled')) return false;
     if (health !== null && account.runtimeHealth?.state !== health) return false;
+    if (authState !== null && account.authRecovery?.state !== authState) return false;
     if (balanceStatus !== null && account.balanceStatus !== balanceStatus) return false;
     // checkinEnabled 是 accounts 表原始列，缺省即未开启；不支持签到的连接也会落进 disabled 桶。
     if (checkin !== null && (account.checkinEnabled === true) !== (checkin === 'enabled')) return false;

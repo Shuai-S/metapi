@@ -1,3 +1,4 @@
+import { blockedRecovery } from './authRecoveryService.js';
 import { errorMessage } from '../shared/errors.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
@@ -49,33 +50,11 @@ function shouldRefreshManagedSub2ApiAccount(input: {
   if (!isSub2ApiPlatform(input.site.platform)) return false;
   if (normalizeLifecycleStatus(input.site.status) !== ACTIVE_STATUS) return false;
 
-  const accountStatus = normalizeLifecycleStatus(input.account.status);
-  if (accountStatus === EXPIRED_STATUS) {
-    return !!getAutoReloginConfig(input.account.extraConfig);
-  }
-  if (accountStatus !== ACTIVE_STATUS) return false;
-
-  const managedAuth = getSub2ApiAuthFromExtraConfig(input.account.extraConfig);
-  if (!managedAuth?.refreshToken || !managedAuth.tokenExpiresAt) return false;
-
-  return isManagedSub2ApiTokenDue(managedAuth.tokenExpiresAt, input.nowMs);
-}
-
-async function tryStoredPasswordRecovery(accountId: number): Promise<{
-  success: boolean;
-  message: string;
-}> {
-  try {
-    const relogin = await autoReloginAccountWithStoredPasswordSingleflight(accountId);
-    return relogin.success
-      ? { success: true, message: '' }
-      : { success: false, message: relogin.message };
-  } catch (error) {
-    return {
-      success: false,
-      message: (error as Error)?.message || 'unknown error',
-    };
-  }
+  if (blockedRecovery(input.account.extraConfig, input.nowMs)) return false;
+  const status = normalizeLifecycleStatus(input.account.status);
+  const managed = getSub2ApiAuthFromExtraConfig(input.account.extraConfig);
+  if (status === EXPIRED_STATUS) return !!managed || !!getAutoReloginConfig(input.account.extraConfig);
+  return status === ACTIVE_STATUS && isManagedSub2ApiTokenDue(managed?.tokenExpiresAt, input.nowMs);
 }
 
 export async function executeSub2ApiManagedRefreshPass(input: {
@@ -111,37 +90,23 @@ export async function executeSub2ApiManagedRefreshPass(input: {
       cursor += 1;
       if (!row) return;
 
-      if (normalizeLifecycleStatus(row.accounts.status) === EXPIRED_STATUS) {
-        const relogin = await tryStoredPasswordRecovery(row.accounts.id);
-        if (relogin.success) {
-          refreshedAccountIds.push(row.accounts.id);
-        } else {
-          failedAccountIds.push(row.accounts.id);
-          console.warn(
-            `[sub2api-refresh] failed to recover expired account ${row.accounts.id} with stored password: ${relogin.message}`,
-          );
-        }
-        continue;
-      }
-
       try {
-        await refreshSub2ApiManagedSessionSingleflight({
-          account: row.accounts,
-          site: row.sites,
-          currentAccessToken: row.accounts.accessToken || '',
-          currentExtraConfig: row.accounts.extraConfig,
-        });
-        refreshedAccountIds.push(row.accounts.id);
-      } catch (error) {
-        const relogin = await tryStoredPasswordRecovery(row.accounts.id);
-        if (relogin.success) {
-          refreshedAccountIds.push(row.accounts.id);
-          continue;
+        if (getSub2ApiAuthFromExtraConfig(row.accounts.extraConfig)) {
+          await refreshSub2ApiManagedSessionSingleflight({
+            account: row.accounts,
+            site: row.sites,
+            currentAccessToken: row.accounts.accessToken || '',
+            currentExtraConfig: row.accounts.extraConfig,
+          });
+        } else {
+          // 只有没有托管续期机制的旧账号才使用原有的恢复入口。
+          const result = await autoReloginAccountWithStoredPasswordSingleflight(row.accounts.id);
+          if (!result.success) throw new Error('recovery failed');
         }
+        refreshedAccountIds.push(row.accounts.id);
+      } catch {
         failedAccountIds.push(row.accounts.id);
-        console.warn(
-          `[sub2api-refresh] failed to refresh account ${row.accounts.id}: ${errorMessage(error, 'unknown error')}; password relogin: ${relogin.message}`,
-        );
+        console.warn(`[sub2api-refresh] failed to refresh account ${row.accounts.id}，详见认证状态`);
       }
     }
   }));

@@ -1,3 +1,4 @@
+import { nextAuthFailure, nextAuthSuccess } from './authRecoveryPolicy.js';
 import { migrateTestDb } from '../test-fixtures/tempDb.js';
 import { resetSnapshots } from '../test-fixtures/resetSnapshots.js';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -41,6 +42,7 @@ describe('accounts page derived columns', () => {
     balance?: number;
     lastBalanceRefresh?: string | null;
     health?: HealthSeed | null;
+    authRecovery?: ReturnType<typeof nextAuthFailure>;
     modelProbe?: ProbeSeed | null;
     credentialMode?: 'session' | 'apikey';
     accessToken?: string;
@@ -54,6 +56,7 @@ describe('accounts page derived columns', () => {
       .returning().get();
     for (const seed of seeds) {
       const extraConfig: Record<string, unknown> = {};
+      if (seed.authRecovery) extraConfig.authRecovery = seed.authRecovery;
       if (seed.health) {
         extraConfig.runtimeHealth = {
           state: seed.health.state,
@@ -87,6 +90,22 @@ describe('accounts page derived columns', () => {
   async function pageOf(options: Parameters<AccountsOverviewModule['getAccountsPage']>[0]) {
     return getAccountsPage({ ...options, forceRefresh: true, pageSize: options?.pageSize ?? 50 });
   }
+
+  it('filters on recovery state before pagination, independently of account and model health', async () => {
+    const now = Date.now();
+    await seedConnections([
+      { label: 'legacy' },
+      { label: 'active-challenge', authRecovery: nextAuthFailure(null, 'TURNSTILE_VERIFICATION_FAILED', now) },
+      { label: 'transient', authRecovery: nextAuthFailure(null, 'fetch failed', now) },
+      { label: 'renewed', authRecovery: nextAuthSuccess(null, now) },
+    ]);
+    const page = await pageOf({ authState: 'action_required' });
+    expect(page.total).toBe(1);
+    expect(page.items[0]).toMatchObject({ username: 'active-challenge', authRecovery: { reason: 'verification_required' } });
+    expect((await pageOf({ authState: 'cooldown' })).items.map((row) => row.username)).toEqual(['transient']);
+    expect((await pageOf({ authState: 'healthy' })).total).toBe(1);
+    expect((await pageOf({ authState: 'invalid' })).total).toBe(4);
+  });
 
   it('projects balanceStatus for every state and modelProbe for the model button', async () => {
     await seedConnections([

@@ -676,6 +676,17 @@ describe('Sub2ApiAdapter', () => {
     expect(result.loginIdentifier).toBe('bob@example.com');
   });
 
+  it('keeps the rate limit and only the retry hint on a failed login', async () => {
+    await startServer((req, res) => {
+      req.resume();
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '120', 'X-Fixture': 'omit' });
+      res.end(JSON.stringify({ message: 'busy', reason: 'RATE_LIMITED' }));
+    });
+    const result = await adapter.login(baseUrl, 'test@example.test', 'fixture');
+    expect(result).toMatchObject({ success: false, status: 429, code: 'RATE_LIMITED' });
+    expect(result.headers).toEqual({ 'retry-after': '120' });
+  });
+
   it('reports invalid credentials from the login endpoint', async () => {
     await startServer((req, res) => {
       if (req.method === 'POST' && req.url === '/api/v1/auth/login') {

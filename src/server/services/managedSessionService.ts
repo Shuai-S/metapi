@@ -1,3 +1,4 @@
+import { authSuccessPatch, AuthRecoveryPausedError, blockedRecovery, recordAuthFailure, sameRecoveryOwner } from './authRecoveryService.js';
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
@@ -78,6 +79,8 @@ export async function refreshManagedAccountSession(params: {
       'unsupported_platform',
     );
   }
+  const paused = blockedRecovery(params.account.extraConfig);
+  if (paused) throw new AuthRecoveryPausedError(paused);
   const stored = getManagedSessionFromExtraConfig(params.account.extraConfig);
   if (!stored) {
     throw new ManagedSessionRefreshError('账号没有可复用的登录态凭据', 'credential_missing');
@@ -91,12 +94,13 @@ export async function refreshManagedAccountSession(params: {
     );
   } catch (error) {
     const message = errorMessage(error, '登录态刷新失败');
-    console.warn(`[managed-session] 账号 #${params.account.id} 刷新失败: ${message}`);
+    await recordAuthFailure(params.account, error);
     throw new ManagedSessionRefreshError(message, 'refresh_rejected');
   }
 
   const accessToken = String(refreshed?.accessToken || '').trim();
   if (!accessToken) {
+    await recordAuthFailure(params.account, new Error('AUTH_REFRESH_INVALID'));
     throw new ManagedSessionRefreshError('登录态刷新未返回访问令牌', 'refresh_rejected');
   }
   const nextSession = toStoredManagedSession({
@@ -112,15 +116,14 @@ export async function refreshManagedAccountSession(params: {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const current = await db.select().from(schema.accounts)
       .where(eq(schema.accounts.id, params.account.id)).get();
-    if (!current || current.identityRevision !== params.account.identityRevision
-      || current.accessToken !== params.account.accessToken
-      || getManagedSessionFromExtraConfig(current.extraConfig)?.refreshToken !== stored.refreshToken) {
+    if (!current || !sameRecoveryOwner(params.account, current)) {
       throw new ManagedSessionRefreshError(
         '刷新期间登录凭据已被替换，跳过本次写入',
         'credentials_changed',
       );
     }
     const nextExtraConfig = mergeAccountExtraConfig(current.extraConfig, {
+      ...authSuccessPatch(current.extraConfig),
       managedSession: nextSession,
     });
     const result = await db.update(schema.accounts).set({

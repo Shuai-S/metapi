@@ -27,15 +27,16 @@ vi.mock('../db/index.js', () => {
       return updateChain;
     },
     where: () => updateChain,
-    run: () => ({}),
+    run: () => ({ changes: 1 }),
   };
   return {
+    runtimeDbDialect: 'sqlite',
     db: {
       select: () => selectChain,
       update: () => updateChain,
     },
     schema: {
-      accounts: { id: 'id', siteId: 'siteId' },
+      accounts: { id: 'id', siteId: 'siteId', identityRevision: 'identityRevision', accessToken: 'accessToken', status: 'status', extraConfig: 'extraConfig' },
       sites: { id: 'id' },
     },
   };
@@ -98,7 +99,6 @@ describe('account session password relogin service', () => {
           username: 'user@example.com',
           passwordCipher: 'stored-cipher',
         },
-        sub2apiAuth: { refreshToken: 'invalid-refresh-token' },
       }),
     };
     const site = {

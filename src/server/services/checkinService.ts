@@ -1,4 +1,5 @@
-import { tryAutoRelogin } from './accountAutoRelogin.js';
+import { blockedRecovery } from './authRecoveryService.js';
+import { isSub2ApiPlatform } from './sub2apiManagedAuth.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
@@ -174,56 +175,31 @@ async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSite
     () => adapter.checkin(site.url, activeAccessToken, platformUserId));
 
   if (!result.success && shouldAttemptAutoRelogin(result.message)) {
-    // Renewing the stored dashboard session beats a password login: the site
-    // rotates the credential on login and caps concurrent sessions, so a
-    // re-login can be rejected while one refresh request succeeds.
-    let renewedFromManagedSession = false;
-    if (supportsManagedSessionRefresh(adapter) && getManagedSessionFromExtraConfig(account.extraConfig)) {
-      try {
-        const refreshed = await refreshManagedAccountSessionSingleflight(account.id);
-        activeAccessToken = refreshed.accessToken;
-        if (refreshed.extraConfig) account.extraConfig = refreshed.extraConfig;
-        const adoptedPlatformUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
-        if (adoptedPlatformUserId) platformUserId = adoptedPlatformUserId;
-        renewedFromManagedSession = true;
-      } catch (error) {
-        if (error instanceof ManagedSessionRefreshError && error.code === 'credentials_changed') {
-          // 另一个 worker 已替换登录态，本次失败判定已过期，放弃本次签到。
-          return result;
-        }
-        console.warn(`[Checkin] 账号 #${account.id} 的登录态刷新失败`, error instanceof Error ? error.name : typeof error);
-      }
-    }
-    if (renewedFromManagedSession) {
-      result = await withAccountProxyOverride(accountProxyUrl,
-        () => adapter.checkin(site.url, activeAccessToken, platformUserId));
-    } else {
-      // Prefer the stored-password relogin recovery chain (single-flight dedupe
-      // shared with balanceService/alertService); fall back to the upstream
-      // tryAutoRelogin helper when it cannot run or fails.
-      const relogin = await autoReloginAccountWithStoredPasswordSingleflight(account.id);
-      if (relogin.success) {
-        activeAccessToken = relogin.accessToken;
-        if (relogin.extraConfig) account.extraConfig = relogin.extraConfig;
-        const adoptedPlatformUserId = getPlatformUserIdFromExtraConfig(account.extraConfig);
-        if (adoptedPlatformUserId) platformUserId = adoptedPlatformUserId;
-        result = await withAccountProxyOverride(accountProxyUrl,
-          () => adapter.checkin(site.url, activeAccessToken, platformUserId));
+    // 已托管的凭据只走平台续期。失败状态由刷新服务写入，不再触发第二次登录。
+    try {
+      if (isSub2ApiPlatform(site.platform) && getSub2ApiAuthFromExtraConfig(account.extraConfig)) {
+        const renewed = await refreshSub2ApiManagedSessionSingleflight({
+          account, site, currentAccessToken: activeAccessToken, currentExtraConfig: account.extraConfig,
+        });
+        activeAccessToken = renewed.accessToken;
+        account.extraConfig = renewed.extraConfig;
+      } else if (supportsManagedSessionRefresh(adapter) && getManagedSessionFromExtraConfig(account.extraConfig)) {
+        const renewed = await refreshManagedAccountSessionSingleflight(account.id);
+        activeAccessToken = renewed.accessToken;
+        account.extraConfig = renewed.extraConfig;
       } else {
-        const fallback = await tryAutoRelogin(account, site, adapter);
-        if (fallback) {
-          activeAccessToken = fallback.accessToken;
-          // Adopt whatever the re-login reported before retrying, and refresh our
-          // in-memory copy of extraConfig — the merge writes further down start from
-          // `account.extraConfig`, so leaving the stale copy here would overwrite the
-          // id tryAutoRelogin() just persisted.
-          if (fallback.platformUserId) platformUserId = fallback.platformUserId;
-          if (fallback.extraConfig) account.extraConfig = fallback.extraConfig;
-          result = await withAccountProxyOverride(accountProxyUrl,
-            () => adapter.checkin(site.url, activeAccessToken, platformUserId));
-        }
+        const relogin = await autoReloginAccountWithStoredPasswordSingleflight(account.id);
+        if (!relogin.success) return result;
+        activeAccessToken = relogin.accessToken;
+        account.extraConfig = relogin.extraConfig;
       }
+    } catch (error) {
+      if (error instanceof ManagedSessionRefreshError && error.code === 'credentials_changed') return result;
+      return { success: false, message: '账号续期未成功，请查看认证状态' };
     }
+    platformUserId = getPlatformUserIdFromExtraConfig(account.extraConfig) ?? platformUserId;
+    result = await withAccountProxyOverride(accountProxyUrl,
+      () => adapter.checkin(site.url, activeAccessToken, platformUserId));
   }
 
   return result;
@@ -389,6 +365,8 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
   if (rows.length === 0) return { success: false, message: 'account not found' };
 
   const { accounts: account, sites: site } = rows[0];
+  const paused = blockedRecovery(account.extraConfig);
+  if (paused && !isSiteDisabled(site.status)) return { success: false, status: 'skipped' as const, skipped: true, message: paused.message };
   const identitySnapshot = JSON.stringify({
     ...captureProxySourceSnapshot({ account, site, token: null }),
     accountId: account.id,
@@ -447,7 +425,7 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
           });
         }
       }
-      if (latest?.status === 'expired') {
+      if (latest?.status === 'expired' && !blockedRecovery(latest.extraConfig)) {
         updates.status = 'active';
         updates.updatedAt = new Date().toISOString();
       }

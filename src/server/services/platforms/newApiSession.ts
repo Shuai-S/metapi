@@ -157,7 +157,9 @@ export async function refreshNewApiSession(
   const success = isRecord(payload) && payload.success === true;
   const accessToken = data && typeof data.access_token === 'string' ? data.access_token.trim() : '';
   if (!success || !accessToken) {
-    throw new Error(`new-api session refresh failed: ${refreshFailureMessage(payload, response.status, rawText)}`);
+    throw Object.assign(new Error(`new-api session refresh failed: ${refreshFailureMessage(payload, response.status, rawText)}`), {
+      status: response.status, headers: { 'retry-after': response.headers.get('retry-after') },
+    });
   }
 
   const tokenExpiresAt = parseNewApiAccessExpiresAt(data?.access_expires_at);

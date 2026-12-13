@@ -928,6 +928,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
 
     let session: Sub2ApiLoginSession | null = null;
     let envelopeMessage = '';
+    let envelopeCode = '';
     try {
       const payload = await this.fetchJson<unknown>(`${normalizedBase}${endpoint}`, {
         method: 'POST',
@@ -942,18 +943,23 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       }
       if (!session) {
         envelopeMessage = this.readEnvelopeString(payload, ['message', 'error', 'reason']);
+        envelopeCode = this.readEnvelopeString(payload, ['reason', 'code']);
       }
     } catch (error) {
       const failure = parseSub2ApiVerificationFailure(error);
       const rawMessage = failure.message || (error instanceof Error ? error.message : '');
+      const retryAfter = error instanceof Error && 'retryAfter' in error ? error.retryAfter : null;
       return {
         success: false,
+        ...(failure.code ? { code: failure.code } : {}),
+        ...(failure.status ? { status: failure.status } : {}),
+        ...(typeof retryAfter === 'string' ? { headers: { 'retry-after': retryAfter } } : {}),
         message: this.describeSub2ApiLoginFailure(rawMessage, failure.code),
       };
     }
 
     if (!session) {
-      return { success: false, message: this.describeSub2ApiLoginFailure(envelopeMessage) };
+      return { success: false, ...(envelopeCode ? { code: envelopeCode } : {}), message: this.describeSub2ApiLoginFailure(envelopeMessage, envelopeCode) };
     }
 
     // The login payload already carries `user`; only fill the gaps from

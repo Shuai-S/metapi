@@ -1,3 +1,4 @@
+import { authSuccessPatch } from './authRecoveryService.js';
 import { getNextAccountSortOrder } from './accountSortOrder.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
@@ -162,6 +163,7 @@ export async function loginAndPersistAccount(input: AccountLoginPayload) {
     if (knownId && knownId !== loginResult.platformUserId) throw new AccountLoginError(409, '登录身份与重绑目标不一致');
   }
   const extraConfigPatch: Record<string, unknown> = {
+    ...authSuccessPatch(existing?.extraConfig),
     credentialMode: "session",
     ...(input.displayName !== undefined ? { displayName: input.displayName } : {}),
     ...(input.note !== undefined ? { note: input.note } : {}),

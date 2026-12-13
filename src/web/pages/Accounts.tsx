@@ -22,6 +22,11 @@ import SiteBadgeLink from "../components/SiteBadgeLink.js";
 import { PaginationBar } from "../components/PaginationBar.js";
 import { usePagination } from "../components/usePagination.js";
 import AccountModelsModal from "./accounts/AccountModelsModal.js";
+import AuthRecoveryNotice, {
+  authorizationSiteOrigin,
+  authRecoveryBadges,
+  resolveAuthRecovery,
+} from "./accounts/AuthRecoveryNotice.js";
 import AccountProxyField from "./accounts/AccountProxyField.js";
 import { isLowBalanceAmount, useLowBalanceThreshold } from "./accounts/balanceThreshold.js";
 import {
@@ -31,6 +36,7 @@ import {
 } from "./helpers/accountVerifyFeedback.js";
 import {
   isTruthyFlag,
+  parseAccountExtraConfig,
   parsePositiveInt,
   resolveAccountConnectionDisplay,
   resolveAccountCredentialMode,
@@ -50,11 +56,13 @@ import {
 import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from "./helpers/rowSelection.js";
 import {
   buildAccountsPageRequest,
+  CONNECTION_AUTH_STATES,
   connectionListQueryKey,
   readConnectionListQuery,
   readConnectionPagination,
   readConnectionTab,
   writeConnectionListQuery,
+  type ConnectionAuthState,
   type ConnectionBalanceStatusFilter,
   type ConnectionCheckinFilter,
   type ConnectionCredentialModeFilter,
@@ -1394,14 +1402,6 @@ export default function Accounts() {
     }
   };
 
-  const parseAccountExtraConfig = (account: any): Record<string, any> => {
-    try {
-      return JSON.parse(account?.extraConfig || "{}") || {};
-    } catch {
-      return {};
-    }
-  };
-
   const extractManagedSub2ApiAuth = (account: any) => {
     const parsed = parseAccountExtraConfig(account);
     const auth = parsed.sub2apiAuth || {};
@@ -1880,7 +1880,7 @@ export default function Accounts() {
 
     if (
       openRebind &&
-      target.status === "expired" &&
+      (target.status === "expired" || resolveAuthRecovery(target)?.state === "action_required") &&
       !resolveAccountCapabilities(target).proxyOnly
     ) {
       setShowAdd(false);
@@ -1986,6 +1986,19 @@ const connectionFilters: ToolbarFilter[] = [
         { value: "disabled", label: "已禁用" },
       ],
       onChange: handleHealthFilterChange,
+    },
+    {
+      key: "authState",
+      label: "全部认证状态",
+      width: 150,
+      value: connectionsQuery.authState ?? "all",
+      options: [
+        { value: "all", label: "全部认证状态" },
+        ...CONNECTION_AUTH_STATES.map((value) => ({ value, label: authRecoveryBadges[value].label })),
+      ],
+      onChange: (next) => updateConnectionQuery({
+        authState: next === "all" ? null : next as ConnectionAuthState,
+      }),
     },
     {
       key: "balanceStatus",
@@ -2155,6 +2168,7 @@ const connectionFilters: ToolbarFilter[] = [
     activeSegment === "connections"
       ? accountSearch.trim() !== "" ||
         connectionsQuery.health !== null ||
+        connectionsQuery.authState !== null ||
         connectionsQuery.balanceStatus !== null ||
         connectionsQuery.credentialMode !== null ||
         connectionsQuery.checkin !== null ||
@@ -2179,6 +2193,7 @@ const connectionFilters: ToolbarFilter[] = [
     updateConnectionQuery({
       q: "",
       health: null,
+      authState: null,
       balanceStatus: null,
       credentialMode: null,
       checkin: null,
@@ -3095,9 +3110,7 @@ const connectionFilters: ToolbarFilter[] = [
                                     : "var(--color-text-muted)",
                                 }}
                               >
-                                {verifyResult.apiToken
-                                  ? `已找到 (${verifyResult.apiToken.substring(0, 8)}...)`
-                                  : "未找到"}
+                                {verifyResult.apiToken ? "已找到" : "未找到"}
                               </span>
                             </div>
                           </div>
@@ -3998,9 +4011,7 @@ const connectionFilters: ToolbarFilter[] = [
                             <div style={{ fontSize: 12, marginTop: 4 }}>
                               用户:{" "}
                               {rebindVerifyResult.userInfo?.username || "未知"}
-                              {rebindVerifyResult.apiToken
-                                ? `，已识别 API Token (${String(rebindVerifyResult.apiToken).slice(0, 8)}...)`
-                                : ""}
+                              {rebindVerifyResult.apiToken ? "，已识别 API Token" : ""}
                             </div>
                           </div>
                         )}
@@ -4387,6 +4398,8 @@ const connectionFilters: ToolbarFilter[] = [
                   {visibleAccounts.map((a: any) => {
                     const capabilities = resolveAccountCapabilities(a);
                     const connectionDisplay = resolveAccountConnectionDisplay(a);
+                    const authRecovery = capabilities.proxyOnly ? null : resolveAuthRecovery(a);
+                    const siteOrigin = authorizationSiteOrigin(a.site?.url);
                     const health = resolveRuntimeHealth(a);
                     const balanceBadge = resolveBalanceBadge(a);
                     const balanceRefresh = formatBalanceRefresh(a);
@@ -4443,6 +4456,11 @@ const connectionFilters: ToolbarFilter[] = [
                             >
                               {isExpanded ? "收起" : "详情"}
                             </button>
+                            {authRecovery?.state === "action_required" && (
+                              <button onClick={() => openRebindPanel(a)} className="btn btn-link btn-link-warning">
+                                重新绑定
+                              </button>
+                            )}
                             <button
                               onClick={() => openEditPanel(a)}
                               className="btn btn-link btn-link-info"
@@ -4461,6 +4479,12 @@ const connectionFilters: ToolbarFilter[] = [
                           </>
                         }
                       >
+                        {authRecovery && (
+                          <MobileField
+                            label="认证续期"
+                            value={<AuthRecoveryNotice recovery={authRecovery} siteOrigin={siteOrigin} />}
+                          />
+                        )}
                         <MobileField
                           label="连通性"
                           value={
@@ -4580,7 +4604,7 @@ const connectionFilters: ToolbarFilter[] = [
                                 <SiteBadgeLink
                                   siteId={a.site?.id}
                                   siteName={a.site?.name}
-                                  siteUrl={a.site?.url}
+                                  siteUrl={authRecovery ? siteOrigin : a.site?.url}
                                   badgeStyle={{ fontSize: 11 }}
                                 />
                               }
@@ -4751,6 +4775,7 @@ const connectionFilters: ToolbarFilter[] = [
                                 </button>
                               )}
                               {a.status === "expired" &&
+                                authRecovery?.state !== "action_required" &&
                                 !capabilities.proxyOnly && (
                                   <button
                                     onClick={() => openRebindPanel(a)}
@@ -4852,6 +4877,8 @@ const connectionFilters: ToolbarFilter[] = [
                     {visibleAccounts.map((a: any, i: number) => {
                       const capabilities = resolveAccountCapabilities(a);
                       const connectionDisplay = resolveAccountConnectionDisplay(a);
+                      const authRecovery = capabilities.proxyOnly ? null : resolveAuthRecovery(a);
+                      const siteOrigin = authorizationSiteOrigin(a.site?.url);
                       const balanceBadge = resolveBalanceBadge(a);
                       const balanceRefresh = formatBalanceRefresh(a);
                       return (
@@ -4913,12 +4940,15 @@ const connectionFilters: ToolbarFilter[] = [
                                 </span>
                               )}
                             </div>
+                            {authRecovery && (
+                              <AuthRecoveryNotice recovery={authRecovery} siteOrigin={siteOrigin} />
+                            )}
                           </td>
                           <td>
                             <SiteBadgeLink
                               siteId={a.site?.id}
                               siteName={a.site?.name}
-                              siteUrl={a.site?.url}
+                              siteUrl={authRecovery ? siteOrigin : a.site?.url}
                               badgeStyle={{ fontSize: 11 }}
                             />
                           </td>
@@ -5187,7 +5217,7 @@ const connectionFilters: ToolbarFilter[] = [
                                   )}
                                 </button>
                               )}
-                              {a.status === "expired" &&
+                              {(a.status === "expired" || authRecovery?.state === "action_required") &&
                                 !capabilities.proxyOnly && (
                                   <button
                                     onClick={() => openRebindPanel(a)}
@@ -5243,20 +5273,22 @@ const connectionFilters: ToolbarFilter[] = [
                   />
                 </svg>
                 <div className="empty-state-title">
-                  {hasAccountSearch
+                  {hasAccountSearch || connectionsQuery.authState
                     ? "未找到匹配连接"
                     : enabledOnly
                       ? tr("暂无启用的连接")
                       : "暂无连接"}
                 </div>
                 <div className="empty-state-desc">
-                  {hasAccountSearch
-                    ? "请调整关键词，支持账号名、站点、状态和 ID 查询"
-                    : enabledOnly
-                      ? tr('关闭“隐藏已禁用”可查看已禁用项。')
-                      : sites.length > 0
-                        ? "请为现有站点添加连接（会话登录或仅 API Key）"
-                        : "请先添加站点，然后添加连接"}
+                  {connectionsQuery.authState
+                    ? "请调整认证状态或其他筛选条件"
+                    : hasAccountSearch
+                      ? "请调整关键词，支持账号名、站点、状态和 ID 查询"
+                      : enabledOnly
+                        ? tr('关闭“隐藏已禁用”可查看已禁用项。')
+                        : sites.length > 0
+                          ? "请为现有站点添加连接（会话登录或仅 API Key）"
+                          : "请先添加站点，然后添加连接"}
                 </div>
                 {hasAccountSearch && (
                   <button

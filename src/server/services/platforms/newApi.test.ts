@@ -122,6 +122,12 @@ describe('NewApiAdapter', () => {
             payload = JSON.parse(bodyRaw || '{}');
           } catch {}
 
+          if (payload.username === 'session-cap-fixture') {
+            res.writeHead(409, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, code: 'AUTH_SESSION_LIMIT', message: 'Conflict' }));
+            return;
+          }
+
           if (payload.username === 'esa-login-fixture') {
             res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
             res.end('<html><meta name="aliyun_waf_aa" content="fixture"></html>');
@@ -727,6 +733,12 @@ describe('NewApiAdapter', () => {
       const address = upstream.address() as AddressInfo;
       expect(await new NewApiAdapter().checkin(`http://127.0.0.1:${address.port}`, 'session=fixture', 42)).toMatchObject({ success: true });
     } finally { await new Promise<void>((resolve) => upstream.close(() => resolve())); }
+  });
+
+  it('keeps the session limit code when the upstream message only says Conflict', async () => {
+    const result = await new NewApiAdapter().login(baseUrl, 'session-cap-fixture', 'fixture');
+    expect(result).toMatchObject({ success: false, status: 409, code: 'AUTH_SESSION_LIMIT' });
+    expect(requests.filter((r) => r.url === '/api/user/login')).toHaveLength(1);
   });
 
   it('reports an ESA browser challenge and sends the login only once', async () => {

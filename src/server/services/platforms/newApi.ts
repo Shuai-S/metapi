@@ -849,13 +849,19 @@ export class NewApiAdapter extends BasePlatformAdapter {
     password: string,
   ): Promise<LoginResult> {
     try {
-      const { data: res, cookieHeader } = await fetchJsonWithShieldCookieRetry<any>(`${baseUrl}/api/user/login`, {
+      const { data: res, cookieHeader, status, retryAfter } = await fetchJsonWithShieldCookieRetry<any>(`${baseUrl}/api/user/login`, {
         method: 'POST',
         body: JSON.stringify({ username, password }),
         headers: {
           'X-Requested-With': 'XMLHttpRequest',
         },
       });
+      if (status === 429 || (status && status >= 500)) {
+        return {
+          success: false, status, message: `HTTP ${status}`,
+          ...(retryAfter ? { headers: { 'retry-after': retryAfter } } : {}),
+        };
+      }
       if (!res) {
         return { success: false, message: 'shield challenge blocked login' };
       }
@@ -887,6 +893,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
 
       return {
         success: false,
+        ...(typeof res.code === 'string' ? { code: res.code } : {}),
+        ...(status && status >= 400 ? { status } : {}),
         message: this.extractResponseMessage(res) || '登录失败：未获取到可用会话凭据，请改用 Cookie/Token 导入',
       };
     } catch (err: any) {

@@ -1,3 +1,4 @@
+import { authSuccessPatch, AuthRecoveryPausedError, blockedRecovery, recordAuthFailure, sameRecoveryOwner } from './authRecoveryService.js';
 import { fetch, Headers } from 'undici';
 import { errorMessage } from '../shared/errors.js';
 import { isRecord } from '../shared/values.js';
@@ -123,6 +124,13 @@ export async function refreshSub2ApiManagedSession(params: {
   currentAccessToken: string;
   currentExtraConfig: string | null;
 }): Promise<{ accessToken: string; extraConfig: string }> {
+  const currentOwner = await db.select().from(schema.accounts).where(eq(schema.accounts.id, params.account.id)).get();
+  const expectedOwner = { ...params.account, accessToken: params.currentAccessToken, extraConfig: params.currentExtraConfig };
+  if (!currentOwner || currentOwner.status === 'disabled' || !sameRecoveryOwner(expectedOwner, currentOwner)) {
+    throw new Error('sub2api credentials changed before refresh');
+  }
+  const paused = blockedRecovery(currentOwner.extraConfig);
+  if (paused) throw new AuthRecoveryPausedError(paused);
   const managedAuth = getSub2ApiAuthFromExtraConfig(params.currentExtraConfig);
   const refreshToken = managedAuth?.refreshToken || '';
   if (!refreshToken) throw new Error('sub2api managed refresh token missing');
@@ -131,6 +139,7 @@ export async function refreshSub2ApiManagedSession(params: {
   if (!siteUrl) throw new Error('Invalid Sub2API site URL');
   siteUrl.pathname = `${siteUrl.pathname.replace(/\/+$/, '')}/api/v1/auth/refresh`;
   let status = 0;
+  let retryAfter: string | null = null;
   let rawText = '';
   let payload: unknown = null;
   try {
@@ -145,30 +154,31 @@ export async function refreshSub2ApiManagedSession(params: {
     headers.set('content-type', 'application/json');
     const response = await fetch(siteUrl.toString(), { ...init, headers: Object.fromEntries(headers) });
     status = response.status;
+    retryAfter = response.headers?.get?.('retry-after') ?? null;
     rawText = await response.text().catch(() => '');
     payload = parseJsonPayload(rawText);
   } catch (err) {
+    await recordAuthFailure(currentOwner, err);
     throw new Error(errorMessage(err, 'sub2api token refresh request failed'));
   }
 
   const refreshed = status >= 200 && status < 300 ? parseSub2ApiRefreshPayload(payload) : null;
   if (!refreshed) {
-    throw new Error(buildSub2ApiRefreshFailureMessage({
-      status,
-      rawText,
-      payload,
-    }));
+    const failure = Object.assign(new Error(buildSub2ApiRefreshFailureMessage({ status, rawText, payload })), {
+      status, headers: { 'retry-after': retryAfter },
+    });
+    await recordAuthFailure(currentOwner, failure);
+    throw failure;
   }
 
   // 网络请求期间允许编辑账户；只在凭据未被替换时合并当前配置。
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, params.account.id)).get();
-    if (!current || current.identityRevision !== params.account.identityRevision
-      || current.accessToken !== params.currentAccessToken
-      || getSub2ApiAuthFromExtraConfig(current.extraConfig)?.refreshToken !== refreshToken) {
+    if (!current || !sameRecoveryOwner(currentOwner, current)) {
       throw new Error('sub2api credentials changed during refresh');
     }
     const nextExtraConfig = mergeAccountExtraConfig(current.extraConfig, {
+      ...authSuccessPatch(current.extraConfig),
       sub2apiAuth: { refreshToken: refreshed.refreshToken, tokenExpiresAt: refreshed.tokenExpiresAt },
     });
     const result = await db.update(schema.accounts).set({

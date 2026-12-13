@@ -1,3 +1,4 @@
+import { authSuccessPatch } from '../../services/authRecoveryService.js';
 import { parseBatchIds } from "../../shared/numbers.js";
 import { withTimeout } from "../../shared/async.js";
 import { isNonEmptyString, parseQueryFlag } from "../../shared/values.js";
@@ -411,6 +412,7 @@ export async function accountsRoutes(app: FastifyInstance) {
       hideDisabled?: string;
       /** RuntimeHealthState value; 'all'/illegal are ignored. */
       health?: string;
+      authState?: string;
       /** AccountBalanceStatus value; 'all'/illegal are ignored. */
       balanceStatus?: string;
       /** 'enabled' | 'disabled'; 'all'/illegal are ignored. */
@@ -1062,6 +1064,7 @@ export async function accountsRoutes(app: FastifyInstance) {
             ? updates.extraConfig
             : account.extraConfig;
         const extraConfigPatch: Record<string, unknown> = {
+          ...authSuccessPatch(account.extraConfig),
           autoRelogin: {
             username: loginIdentifier,
             passwordCipher: encryptAccountPassword(requestedPassword),

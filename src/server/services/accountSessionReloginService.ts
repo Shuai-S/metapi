@@ -1,7 +1,11 @@
-import { eq } from 'drizzle-orm';
-import { db, schema } from '../db/index.js';
+import { and, eq } from 'drizzle-orm';
+import { db, runtimeDbDialect, schema } from '../db/index.js';
+import { exactTextMatch } from '../db/textComparison.js';
+import { authSuccessPatch, blockedRecovery, recordAuthFailure, sameRecoveryOwner } from './authRecoveryService.js';
 import {
   getAutoReloginConfig,
+  getManagedSessionFromExtraConfig,
+  getSub2ApiAuthFromExtraConfig,
   guessPlatformUserIdFromUsername,
   mergeAccountExtraConfig,
   resolvePlatformUserId,
@@ -27,6 +31,7 @@ type SiteRow = typeof schema.sites.$inferSelect;
 
 type PasswordReloginFailureReason =
   | 'account_not_found'
+  | 'recovery_paused'
   | 'credentials_unavailable'
   | 'password_decrypt_failed'
   | 'platform_unsupported'
@@ -66,6 +71,8 @@ function normalizeLoginFailure(message?: string | null): {
     || lowered.includes('acw_sc__v2')
     || lowered.includes('var arg1')
     || lowered.includes('captcha')
+    || lowered.includes('turnstile')
+    || lowered.includes('验证码')
     || lowered.includes('challenge')
     || lowered.includes('cloudflare tunnel error')
   );
@@ -129,6 +136,15 @@ async function executePasswordRelogin(input: {
     };
   }
 
+  const failed = async (error: unknown, rawMessage?: string): Promise<AccountPasswordReloginResult> => {
+    const normalized = normalizeLoginFailure(rawMessage);
+    const state = input.origin === 'automatic' ? await recordAuthFailure(account, error) : null;
+    return {
+      success: false, accountId: account.id, reason: 'login_failed',
+      message: state?.message ?? normalized.message,
+      shieldBlocked: normalized.shieldBlocked || state?.reason === 'verification_required' || state?.reason === 'site_blocked',
+    };
+  };
   let loginResult: Awaited<ReturnType<typeof adapter.login>>;
   try {
     loginResult = await withAccountProxyOverride(
@@ -136,28 +152,12 @@ async function executePasswordRelogin(input: {
       () => adapter.login(site.url, input.username, input.password),
     );
   } catch (error) {
-    const normalized = normalizeLoginFailure(
-      error instanceof Error ? error.message : String(error || ''),
-    );
-    return {
-      success: false,
-      accountId: account.id,
-      reason: 'login_failed',
-      message: normalized.message,
-      shieldBlocked: normalized.shieldBlocked,
-    };
+    return failed(error, error instanceof Error ? error.message : String(error || ''));
   }
 
   const accessToken = String(loginResult.accessToken || '').trim();
   if (!loginResult.success || !accessToken) {
-    const normalized = normalizeLoginFailure(loginResult.message);
-    return {
-      success: false,
-      accountId: account.id,
-      reason: 'login_failed',
-      message: normalized.message,
-      shieldBlocked: normalized.shieldBlocked,
-    };
+    return failed(loginResult, loginResult.message);
   }
 
   // Keep the credential and the display name apart: the identifier we sent to
@@ -227,18 +227,29 @@ async function executePasswordRelogin(input: {
     extraConfigPatch.managedSession = toStoredManagedSession(loginResult.session);
   }
 
-  const extraConfig = mergeAccountExtraConfig(account.extraConfig, extraConfigPatch);
-  await db.update(schema.accounts)
+  const latestOwner = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+  const changed = { success: false, accountId: account.id, reason: 'login_failed', message: '账号已变更，请重新读取' } as const;
+  if (!latestOwner || !sameRecoveryOwner(account, latestOwner) || latestOwner.status !== account.status
+    || (input.origin === 'automatic' && blockedRecovery(latestOwner.extraConfig))) return changed;
+  const extraConfig = mergeAccountExtraConfig(latestOwner.extraConfig, {
+    ...extraConfigPatch, ...authSuccessPatch(latestOwner.extraConfig),
+  });
+  const saved = await db.update(schema.accounts)
     .set({
       accessToken,
-      username: hasSiteDisplayName ? loginDisplayName : account.username,
+      username: hasSiteDisplayName ? loginDisplayName : latestOwner.username,
       ...(preferredApiToken ? { apiToken: preferredApiToken } : {}),
-      status: account.status === 'disabled' ? 'disabled' : 'active',
+      status: latestOwner.status === 'disabled' ? 'disabled' : 'active',
       extraConfig,
       updatedAt: new Date().toISOString(),
     })
-    .where(eq(schema.accounts.id, account.id))
-    .run();
+    .where(and(
+      eq(schema.accounts.id, account.id), eq(schema.accounts.identityRevision, account.identityRevision),
+      eq(schema.accounts.status, latestOwner.status),
+      exactTextMatch(schema.accounts.accessToken, latestOwner.accessToken, runtimeDbDialect),
+      exactTextMatch(schema.accounts.extraConfig, latestOwner.extraConfig, runtimeDbDialect),
+    )).run();
+  if (saved.changes !== 1) return changed;
 
   // Automatic recovery only: this login left the previous dashboard sessions
   // open, and sites cap concurrent sessions, so close them before the next
@@ -306,6 +317,17 @@ export async function reauthorizeAccountWithPassword(input: {
     };
   }
 
+  if (input.origin === 'automatic') {
+    const paused = blockedRecovery(loaded.account.extraConfig);
+    if (paused || loaded.account.status === 'disabled' || loaded.site.status === 'disabled'
+      || getSub2ApiAuthFromExtraConfig(loaded.account.extraConfig) || getManagedSessionFromExtraConfig(loaded.account.extraConfig)) {
+      return {
+        success: false, accountId: input.accountId, reason: 'recovery_paused',
+        message: paused?.message ?? '该账号不允许自动密码登录，请使用官方续期或重新授权。',
+        shieldBlocked: paused?.reason === 'verification_required' || paused?.reason === 'site_blocked',
+      };
+    }
+  }
   const stored = getAutoReloginConfig(loaded.account.extraConfig);
   const explicitPassword = typeof input.password === 'string' ? input.password : '';
   const hasExplicitPassword = explicitPassword.length > 0;
@@ -333,6 +355,9 @@ export async function reauthorizeAccountWithPassword(input: {
   const password = hasExplicitPassword
     ? explicitPassword
     : (stored ? decryptAccountPassword(stored.passwordCipher) : null);
+  if (!password && stored && input.origin === 'automatic') {
+    await recordAuthFailure(loaded.account, 'password_decrypt_failed');
+  }
   if (!password) {
     return {
       success: false,

@@ -281,7 +281,7 @@ describe('sub2apiRefreshScheduler', () => {
     });
   });
 
-  it('falls back to stored-password login when managed refresh is rejected', async () => {
+  it('does not start a password login after a managed refresh rejection', async () => {
     const nowMs = Date.parse('2026-04-06T02:00:00.000Z');
     const site = await db.insert(schema.sites).values({
       name: 'sub2-password-fallback-site',
@@ -302,26 +302,12 @@ describe('sub2apiRefreshScheduler', () => {
     refreshSub2ApiManagedSessionSingleflightMock.mockRejectedValue(
       new Error('HTTP 401: invalid refresh token (REFRESH_TOKEN_INVALID)'),
     );
-    autoReloginAccountWithStoredPasswordSingleflightMock.mockResolvedValue({
-      success: true,
-      accountId: account.id,
-      accessToken: 'fresh-session-token',
-    });
-
     const result = await executeSub2ApiManagedRefreshPass({ nowMs });
-
-    expect(result).toMatchObject({
-      scanned: 1,
-      refreshed: 1,
-      failed: 0,
-      skipped: 0,
-      refreshedAccountIds: [account.id],
-      failedAccountIds: [],
-    });
-    expect(autoReloginAccountWithStoredPasswordSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(result).toMatchObject({ scanned: 1, failed: 1, refreshed: 0, failedAccountIds: [account.id] });
+    expect(autoReloginAccountWithStoredPasswordSingleflightMock).not.toHaveBeenCalled();
   });
 
-  it('directly recovers an expired password account without retrying its invalid refresh token', async () => {
+  it('uses the official refresh path first on expired accounts with renewable credentials', async () => {
     const nowMs = Date.parse('2026-04-06T02:00:00.000Z');
     const site = await db.insert(schema.sites).values({
       name: 'sub2-expired-password-site',
@@ -340,17 +326,10 @@ describe('sub2apiRefreshScheduler', () => {
           username: 'expired-password@example.com',
           passwordCipher: 'encrypted-password',
         },
-        sub2apiAuth: {
-          refreshToken: 'invalid-refresh-token',
-          tokenExpiresAt: nowMs - 1_000,
-        },
+        sub2apiAuth: { refreshToken: 'renewable-token', tokenExpiresAt: nowMs - 1_000 },
       }),
     }).returning().get();
-    autoReloginAccountWithStoredPasswordSingleflightMock.mockResolvedValue({
-      success: true,
-      accountId: account.id,
-      accessToken: 'fresh-session-token',
-    });
+    refreshSub2ApiManagedSessionSingleflightMock.mockResolvedValue({ accessToken: 'renewed' });
 
     const result = await executeSub2ApiManagedRefreshPass({ nowMs });
 
@@ -361,11 +340,11 @@ describe('sub2apiRefreshScheduler', () => {
       skipped: 0,
       refreshedAccountIds: [account.id],
     });
-    expect(refreshSub2ApiManagedSessionSingleflightMock).not.toHaveBeenCalled();
-    expect(autoReloginAccountWithStoredPasswordSingleflightMock).toHaveBeenCalledWith(account.id);
+    expect(refreshSub2ApiManagedSessionSingleflightMock).toHaveBeenCalledOnce();
+    expect(autoReloginAccountWithStoredPasswordSingleflightMock).not.toHaveBeenCalled();
   });
 
-  it('continues the refresh pass when password relogin throws', async () => {
+  it('continues the refresh pass when one refresh fails', async () => {
     const nowMs = Date.parse('2026-04-06T02:00:00.000Z');
     const site = await db.insert(schema.sites).values({
       name: 'sub2-password-error-site',
@@ -392,10 +371,6 @@ describe('sub2apiRefreshScheduler', () => {
       }
       return Promise.resolve({ accessToken: 'refreshed-access-token' });
     });
-    autoReloginAccountWithStoredPasswordSingleflightMock.mockRejectedValue(
-      new Error('database temporarily unavailable'),
-    );
-
     const result = await executeSub2ApiManagedRefreshPass({ nowMs });
 
     expect(result.refreshedAccountIds).toEqual([accounts[1].id]);

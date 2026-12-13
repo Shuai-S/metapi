@@ -1,3 +1,4 @@
+import { authSuccessPatch } from './authRecoveryService.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
@@ -62,6 +63,7 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
     ...input.updates, accessToken: input.accessToken, apiToken, username, status,
     extraConfig: mergeAccountExtraConfig(baseExtraConfig, {
       credentialMode: 'session',
+      ...authSuccessPatch(account.extraConfig),
       ...(platformUserId !== undefined ? { platformUserId } : {}),
       ...(sub2apiAuth ? { sub2apiAuth } : {}),
       // A pasted browser cookie hands back the renewable dashboard session.
