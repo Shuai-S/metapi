@@ -1,3 +1,4 @@
+import type { AccountTokenGroupPagePayload } from "../shared/accountTokenGroups.js";
 import { parseSseBlock } from './domain/sse.js';
 import { runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema, announcementItemSchema, webdavSchema, type RecordQuery } from './domain/operationsContracts';
 import type { InsightLog, InsightLogQuery, InsightLogsResponse, DashboardInsightResponse } from '../shared/routingInsights';
@@ -880,26 +881,6 @@ export type AccountGroupModelsPageResult = {
   hasMore: boolean;
 };
 
-/** 分组查询行（一行 = 账号 × 分组），带模型落库状态。 */
-export type AccountTokenGroupPageRowPayload = {
-  accountId: number;
-  accountName: string;
-  accountStatus?: string;
-  siteId: number;
-  siteName: string;
-  platform: string;
-  group: string;
-  groupName: string;
-  description: string | null;
-  rateMultiplier: number | null;
-  status: 'ready' | 'stale' | 'failed' | 'missing';
-  statusMessage: string | null;
-  updatedAt: string | null;
-  modelCount: number;
-  modelStatus: AccountTokenModelStatus;
-  modelFetchedAt: string | null;
-};
-
 function buildAccountTokenModelPageSearch(query: AccountTokenModelPageQuery): string {
   const params = new URLSearchParams();
   if (Number.isFinite(query.page) && Number(query.page) > 0) params.set('page', String(query.page));
@@ -1036,7 +1017,7 @@ export const api = {
     return Array.isArray(result?.accounts) ? result.accounts : result;
   },
   getAccountsSnapshot: async (
-    options?: { refresh?: boolean },
+    options?: { refresh?: boolean; view?: "list" },
     requestOptions: ApiRequestOptions = {},
   ) => {
     const snapshot = await request<{
@@ -1044,7 +1025,7 @@ export const api = {
       accounts?: unknown;
       sites?: unknown;
     }>(
-      `/api/accounts${buildQueryString(options?.refresh ? { refresh: 1 } : undefined)}`,
+      `/api/accounts${buildQueryString({ view: options?.view, refresh: options?.refresh ? 1 : undefined })}`,
       requestOptions,
     );
     return {
@@ -1334,12 +1315,12 @@ export const api = {
     requestOptions: ApiRequestOptions = {},
   ) => {
     const result = await request<{
-      items?: unknown;
+      items?: AccountTokenGroupPagePayload["items"];
       total?: unknown;
       page?: unknown;
       pageSize?: unknown;
       hasMore?: unknown;
-      stats?: unknown;
+      stats?: AccountTokenGroupPagePayload["stats"];
     }>(`/api/account-token-groups/page${buildQueryString(params)}`, requestOptions);
     const total = Number(result?.total);
     const page = Number(result?.page);
@@ -1350,16 +1331,7 @@ export const api = {
       page: Number.isFinite(page) && page > 0 ? page : 1,
       pageSize: Number.isFinite(pageSize) && pageSize > 0 ? pageSize : 20,
       hasMore: result?.hasMore === true,
-      stats:
-        result?.stats && typeof result.stats === "object"
-          ? (result.stats as {
-              eligibleAccountCount?: number;
-              groupRowCount?: number;
-              pendingAccountCount?: number;
-              failedAccountCount?: number;
-              lastRefreshAt?: string | null;
-            })
-          : null,
+      stats: result?.stats && typeof result.stats === "object" ? result.stats : null,
     };
   },
   /**

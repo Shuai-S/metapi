@@ -1,4 +1,3 @@
-import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '../../components/usePagination.js';
 import { toPositiveInteger } from '../../numberFormat.js';
 import type { AccountTokenPageQuery } from '../../api.js';
 
@@ -75,7 +74,7 @@ export function readTokenListQuery(search: string): TokenListQuery {
 
 /** 查询条件指纹：父页 / 面板用它判断工具栏是否需要重置、以及条件是否变化。 */
 export function tokenListQueryKey(query: TokenListQuery): string {
-  return [
+  return JSON.stringify([
     query.q.trim(),
     query.model.trim(),
     query.accountId ?? '',
@@ -83,7 +82,7 @@ export function tokenListQueryKey(query: TokenListQuery): string {
     query.enabled ?? '',
     query.sort,
     query.order,
-  ].join('|');
+  ]);
 }
 
 export function isTokenListQueryDirty(query: TokenListQuery): boolean {
@@ -97,15 +96,8 @@ function setOrDelete(params: URLSearchParams, key: string, value: string | null)
   else params.set(key, value);
 }
 
-/**
- * 写回 URL。筛选条件变化默认删除 page 参数（页码回到第 1 页由调用方的 setPage(1) 接管，
- * 两者同一次批处理里生效，避免 resetKey 触发两次请求）。
- */
-export function writeTokenListQuery(
-  search: string,
-  patch: TokenListQueryPatch,
-  options: { resetPage?: boolean } = {},
-): string {
+/** 修改筛选时在同一次 URL 更新中移除页码，保留页宽和父页参数。 */
+export function writeTokenListQuery(search: string, patch: TokenListQueryPatch): string {
   const params = new URLSearchParams(search);
   const next: TokenListQuery = { ...readTokenListQuery(search), ...patch };
   setOrDelete(params, TOKEN_SEARCH_PARAM, next.q.trim());
@@ -120,7 +112,7 @@ export function writeTokenListQuery(
     setOrDelete(params, TOKEN_SORT_PARAM, next.sort);
     setOrDelete(params, TOKEN_ORDER_PARAM, next.order);
   }
-  if (options.resetPage !== false) params.delete('page');
+  params.delete('page');
   return params.toString();
 }
 
@@ -136,17 +128,6 @@ export function resetTokenListQuery(search: string): string {
   params.delete(TOKEN_ORDER_PARAM);
   params.delete('page');
   return params.toString();
-}
-
-/** 首屏从 URL 读页码/页宽，避免 usePagination 在 total 未知时把深链页码收敛掉。 */
-export function readTokenPagination(search: string): { page: number; pageSize: number } {
-  const params = new URLSearchParams(search);
-  const page = toPositiveInteger(Number(params.get('page') ?? '')) ?? 1;
-  const rawPageSize = toPositiveInteger(Number(params.get('pageSize') ?? ''));
-  const pageSize = rawPageSize && (PAGE_SIZE_OPTIONS as readonly number[]).includes(rawPageSize)
-    ? rawPageSize
-    : DEFAULT_PAGE_SIZE;
-  return { page, pageSize };
 }
 
 /** 默认值不落参：保持既有测试与最小请求参数（只有非默认排序才带 sort/order）。 */

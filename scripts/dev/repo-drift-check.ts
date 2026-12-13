@@ -40,10 +40,6 @@ type RunOptions = {
 
 const SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx']);
 
-const TOP_LEVEL_PAGE_IMPORT_ALLOWLIST = new Set([
-  'src/web/pages/Accounts.tsx',
-]);
-
 type HelperOwnerRule = {
   id: string;
   scope: string;
@@ -417,7 +413,6 @@ function createRules(cssTokens: Set<string>, controlVariants: Set<string>): Rule
         const imported = match?.[1] ?? 'another page file';
         return `top-level page imports ${imported}`;
       },
-      allowlistedFiles: TOP_LEVEL_PAGE_IMPORT_ALLOWLIST,
     },
   ];
 }

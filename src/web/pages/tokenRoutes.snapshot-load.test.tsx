@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { TokensPanel } from './accounts/TokensPanel.js';
 import { ToastProvider } from '../components/Toast.js';
 import TokenRoutes from './TokenRoutes.js';
 import ModernSelect from '../components/ModernSelect.js';
@@ -9,6 +10,9 @@ import RouteCard from './token-routes/RouteCard.js';
 
 const { apiMock, getBrandMock } = vi.hoisted(() => ({
   apiMock: {
+    getAccountsSnapshot: vi.fn(),
+    getAccountTokensPage: vi.fn(),
+    getAccountTokenGroupSnapshots: vi.fn(),
     getRoutesSummary: vi.fn(),
     getRouteChannels: vi.fn(),
     getModelTokenCandidates: vi.fn(),
@@ -99,6 +103,54 @@ describe('TokenRoutes cached snapshot load', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('opens the account token tab directly and preselects the missing account and model', async () => {
+    const visits: string[] = [];
+    function LocationProbe() {
+      const { pathname, search } = useLocation();
+      visits.push(pathname + search);
+      return null;
+    }
+    apiMock.getAccountsSnapshot.mockResolvedValue({ accounts: [
+      { id: 1, username: 'first', credentialMode: 'session', status: 'active' },
+      { id: 23, username: 'target', credentialMode: 'session', status: 'active' },
+    ] });
+    apiMock.getAccountTokensPage.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 });
+    apiMock.getAccountTokenGroupSnapshots.mockResolvedValue({ snapshots: [{ accountId: 23, groups: [{ value: 'default' }] }] });
+    let root!: ReactTestRenderer;
+    try {
+      await act(async () => {
+        root = create(
+          <MemoryRouter initialEntries={['/routes']}>
+            <ToastProvider>
+              <LocationProbe />
+              <Routes>
+                <Route path="/routes" element={<TokenRoutes />} />
+                <Route path="/accounts" element={<TokensPanel />} />
+              </Routes>
+            </ToastProvider>
+          </MemoryRouter>,
+        );
+      });
+      await act(async () => {
+        root.root.findByType(RouteCard).props.onCreateTokenForMissing(23, 'org/model+A&B');
+      });
+      await flushMicrotasks();
+      const target = new URL(visits.find((entry) => !entry.startsWith('/routes'))!, 'https://test.invalid');
+      expect(target.pathname).toBe('/accounts');
+      expect(Object.fromEntries(target.searchParams)).toEqual({
+        tab: 'tokens', create: '1', accountId: '23', model: 'org/model+A&B', from: 'routes',
+      });
+      expect(visits.at(-1)).toBe('/accounts?tab=tokens');
+      expect(collectText(root.root)).toContain('来自路由提醒');
+      expect(collectText(root.root)).toContain('org/model+A&B');
+      const account = root.root.findAllByType(ModernSelect).find((node) => node.props.placeholder === '选择账号');
+      expect(account?.props.value).toBe('23');
+      expect(apiMock.getAccountTokensPage).toHaveBeenCalledExactlyOnceWith({ page: 1, pageSize: 20 });
+    } finally {
+      act(() => root?.unmount());
+    }
   });
 
   it('sorts by total requests in either direction with stable names for equal counts', async () => {

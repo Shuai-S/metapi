@@ -3,7 +3,7 @@ import { act, create } from 'react-test-renderer';
 import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
-import { TokensPanel } from './Tokens.js';
+import { TokensPanel } from './accounts/TokensPanel.js';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {
@@ -46,7 +46,7 @@ function pageResult(items: ReturnType<typeof buildRow>[]) {
 function buildRoot() {
   return create(
     <ToastProvider>
-      <MemoryRouter initialEntries={['/tokens']}>
+      <MemoryRouter initialEntries={['/accounts?tab=tokens']}>
         <TokensPanel />
       </MemoryRouter>
     </ToastProvider>,

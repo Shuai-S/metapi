@@ -4,7 +4,7 @@ import { act, create } from 'react-test-renderer';
 import { flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
-import { TokensPanel, type TokensEmbeddedToolbar } from './Tokens.js';
+import { TokensPanel, type TokensEmbeddedToolbar } from './accounts/TokensPanel.js';
 
 const { apiMock, locationState } = vi.hoisted(() => ({
   apiMock: {
@@ -74,7 +74,7 @@ function ToolbarHost() {
   const [toolbar, setToolbar] = useState<TokensEmbeddedToolbar | null>(null);
   return (
     <>
-      <TokensPanel embedded onEmbeddedToolbarChange={setToolbar} />
+      <TokensPanel onEmbeddedToolbarChange={setToolbar} />
       {toolbar ? (
         <div>
           <span data-testid="toolbar-summary">{toolbar.summary}</span>
@@ -126,12 +126,12 @@ function ToolbarHost() {
   );
 }
 
-function buildRoot(initialEntry: string, { embedded = true }: { embedded?: boolean } = {}) {
+function buildRoot(initialEntry: string) {
   return create(
     <ToastProvider>
       <MemoryRouter initialEntries={[initialEntry]}>
         <LocationProbe />
-        {embedded ? <ToolbarHost /> : <TokensPanel />}
+        <ToolbarHost />
       </MemoryRouter>
     </ToastProvider>,
     {
@@ -207,19 +207,28 @@ describe('Tokens embedded toolbar', () => {
     }
   });
 
-  it('keeps the standalone page header and mobile filter panel outside embedding', async () => {
-    apiMock.getAccountTokensPage.mockResolvedValue(buildPageResult([11], 25, 1, 20));
+  it('ignores the previous query if it resolves after the newest result', async () => {
+    let resolvePrevious!: (page: ReturnType<typeof buildPageResult>) => void;
+    apiMock.getAccountTokensPage
+      .mockReturnValueOnce(new Promise((resolve) => { resolvePrevious = resolve; }))
+      .mockResolvedValueOnce(buildPageResult([91], 1, 1, 10));
     let root!: WebTestRenderer;
     try {
+      await act(async () => { root = buildRoot('/accounts?tab=tokens&page=3&pageSize=10'); });
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens', { embedded: false });
+        findByTestId(root, 'tokens-search-input')[0].props.onChange({ target: { value: 'latest' } });
       });
+      await act(async () => { resolvePrevious(buildPageResult([21], 52, 3, 10)); });
       await flushMicrotasks();
 
-      const headers = root.root.findAll((node) => node.props?.className === 'page-header');
-      expect(headers).toHaveLength(1);
-      expect(collectText(headers[0])).toContain('账号令牌');
-      expect(findByTestId(root, 'tokens-search-input')).toHaveLength(0);
+      expect(apiMock.getAccountTokensPage.mock.calls.map(([query]) => query)).toEqual([
+        { page: 3, pageSize: 10 },
+        { page: 1, pageSize: 10, q: 'latest' },
+      ]);
+      expect(findByTestId(root, 'token-row-91')).toHaveLength(1);
+      expect(findByTestId(root, 'token-row-21')).toHaveLength(0);
+      expect(collectText(root.toJSON())).toContain('共 1 个令牌');
+      expect(locationState.search).not.toContain('page=');
     } finally {
       root?.unmount();
     }

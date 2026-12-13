@@ -8,7 +8,6 @@ import Models from './Models.js';
 import ProgramLogs from './ProgramLogs.js';
 import Sites from './Sites.js';
 import TokenRoutes from './TokenRoutes.js';
-import { TokensPanel } from './Tokens.js';
 
 vi.mock('../api.js', () => ({
   api: {
@@ -34,10 +33,10 @@ it.each([
   ['筛选程序日志', ProgramLogs, '筛选'],
   ['站点排序与操作', Sites, '排序与操作'],
   ['筛选路由', TokenRoutes, '筛选'],
-  ['令牌同步与筛选', TokensPanel, '同步与筛选'],
-] as const)('手机页面可打开「%s」面板', async (title, Page, trigger) => {
+  ['令牌查询', Accounts, '筛选', '/accounts?tab=tokens'],
+] as const)('手机页面可打开「%s」面板', async (title, Page, trigger, initialEntry?: string) => {
   vi.stubGlobal('innerWidth', 390);
-  const page = await renderPage(createElement(Page));
+  const page = await renderPage(createElement(Page), initialEntry);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   await act(async () => buttonByText(page, trigger).click());
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain(title);

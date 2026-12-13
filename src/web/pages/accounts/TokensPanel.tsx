@@ -1,48 +1,45 @@
-import { useRowLoading } from '../components/useRowLoading.js';
-import { copyToClipboard } from '../browser.js';
-import { formInputStyle } from '../components/formStyles.js';
+import { useRowLoading } from '../../components/useRowLoading.js';
+import { copyToClipboard } from '../../browser.js';
+import { formInputStyle } from '../../components/formStyles.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { api } from '../api.js';
-import CenteredModal from '../components/CenteredModal.js';
-import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
-import ResponsiveFormGrid from '../components/ResponsiveFormGrid.js';
-import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
-import { PaginationBar } from '../components/PaginationBar.js';
-import { usePagination } from '../components/usePagination.js';
-import { useToast } from '../components/Toast.js';
-import { formatDateTimeLocal } from './helpers/checkinLogTime.js';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { api } from '../../api.js';
+import CenteredModal from '../../components/CenteredModal.js';
+import ResponsiveFormGrid from '../../components/ResponsiveFormGrid.js';
+import ResponsiveBatchActionBar from '../../components/ResponsiveBatchActionBar.js';
+import { PaginationBar } from '../../components/PaginationBar.js';
+import { usePagination } from '../../components/usePagination.js';
+import { useToast } from '../../components/Toast.js';
+import { formatDateTimeLocal } from '../helpers/checkinLogTime.js';
 import {
   isTruthyFlag,
   parsePositiveInt,
   resolveAccountCredentialMode,
-} from './helpers/accountConnection.js';
-import ModernSelect from '../components/ModernSelect.js';
-import { MobileCard, MobileField } from '../components/MobileCard.js';
-import { useIsMobile } from '../components/useIsMobile.js';
-import DeleteConfirmModal from '../components/DeleteConfirmModal.js';
-import { clearFocusParams, readFocusTokenId } from './helpers/navigationFocus.js';
-import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from './helpers/rowSelection.js';
-import { tr } from '../i18n.js';
+} from '../helpers/accountConnection.js';
+import ModernSelect from '../../components/ModernSelect.js';
+import { MobileCard, MobileField } from '../../components/MobileCard.js';
+import { useIsMobile } from '../../components/useIsMobile.js';
+import DeleteConfirmModal from '../../components/DeleteConfirmModal.js';
+import { clearFocusParams, readFocusTokenId } from '../helpers/navigationFocus.js';
+import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from '../helpers/rowSelection.js';
 import type {
   ToolbarFilter,
   ToolbarMoreItem,
   ToolbarSearch,
-} from './accounts/ListToolbar.js';
-import SortableHeader, { resolveSortClick } from '../components/SortableHeader.js';
+} from './ListToolbar.js';
+import SortableHeader, { resolveSortClick } from '../../components/SortableHeader.js';
 import {
   buildTokenPageQuery,
   readTokenListQuery,
-  readTokenPagination,
   tokenListQueryKey,
   writeTokenListQuery,
   type TokenEnabledFilter,
   type TokenListQuery,
   type TokenPageSort,
-} from './helpers/tokenListQuery.js';
+} from '../helpers/tokenListQuery.js';
 
 type SyncStatus = 'success' | 'skipped' | 'failed';
-/** 嵌入父页（Accounts「账号令牌」页签）时上报的工具栏描述，由 ListToolbar 统一渲染。 */
+/** 连接管理「账号令牌」页签交给 ListToolbar 渲染的工具栏描述。 */
 export type TokensEmbeddedToolbar = {
   search: ToolbarSearch;
   /** 模型关键词单独一个输入框：主搜索不再兼搜模型名。 */
@@ -55,7 +52,6 @@ export type TokensEmbeddedToolbar = {
 };
 
 export type TokensPanelProps = {
-  embedded?: boolean;
   onEmbeddedToolbarChange?: (toolbar: TokensEmbeddedToolbar | null) => void;
 };
 
@@ -212,7 +208,7 @@ function resolveTokenGroupValue(token: any): string {
 /** 首屏后补齐模型数的静默重试间隔（毫秒），与后台目录/探测的等待时间对齐。 */
 const MODEL_COUNT_RETRY_DELAYS = [2500, 5000, 8000] as const;
 
-export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: TokensPanelProps) {
+export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const isMobile = useIsMobile();
@@ -227,11 +223,11 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
   };
 
   const [tokens, setTokens] = useState<any[]>([]);
-  const [tokenTotal, setTokenTotal] = useState(0);
-  const [accounts, setAccounts] = useState<any[]>([]);
+  const [pageTotal, setPageTotal] = useState<{ queryKey: string; total: number } | null>(null);
+  const [accounts, setAccounts] = useState<SyncableAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAdd, setShowAdd] = useState(false);
-  const [syncingAccountId, setSyncingAccountId] = useState(0);
+  const [preferredAccountId, setPreferredAccountId] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [syncingAll, setSyncingAll] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -245,7 +241,6 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
   const { rowLoading, withRowLoading } = useRowLoading();
   const [selectedTokenIds, setSelectedTokenIds] = useState<number[]>([]);
   const [expandedTokenIds, setExpandedTokenIds] = useState<number[]>([]);
-  const [showMobileTools, setShowMobileTools] = useState(false);
   const [batchActionLoading, setBatchActionLoading] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<null | {
     mode: 'single' | 'batch';
@@ -259,9 +254,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
   const [modelDetailPageSize, setModelDetailPageSize] = useState(20);
   const [modelDetailLoading, setModelDetailLoading] = useState(false);
   const [modelDetail, setModelDetail] = useState<any | null>(null);
-  // 目录/探测还没回来的令牌会在首屏先显示 0；这里记下数量，稍后静默补一次真实值。
-  const [pendingModelCount, setPendingModelCount] = useState(0);
-  const modelRetryRef = useRef(0);
+  const [modelRetry, setModelRetry] = useState(0);
   const [form, setForm] = useState(initialCreateForm);
   const [editForm, setEditForm] = useState({
     name: '',
@@ -278,38 +271,23 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editingTokenIdRef = useRef<number | null>(null);
   const toast = useToast();
-  // 深链（?page=2）首次渲染时 total 尚未回来，usePagination 会把页码收敛到 1；
-  // 先用 URL 里的初始页码算出一个临时 total 下限，等真实 total 到位后自然接管。
-  const initialPaginationRef = useRef<{ page: number; pageSize: number } | null>(null);
-  if (initialPaginationRef.current === null) {
-    initialPaginationRef.current = readTokenPagination(location.search);
-  }
-  const initialPageFloor = initialPaginationRef.current.page > 1
-    ? initialPaginationRef.current.page * initialPaginationRef.current.pageSize
-    : 0;
-  // 第一次响应落地后就改用真实 total，否则深链的越界页码（例如 ?page=99）永远收敛不到末页；
-  // 首响应之前仍用 page*pageSize 作下限，避免 ?page=2 在 total 未返回时被压回第 1 页。
-  const [initialTotalSettled, setInitialTotalSettled] = useState(false);
-  // URL 是查询条件的唯一来源：父页用它保存 tab，页内用它保存 q / 筛选 / 排序 / 分页。
-  const tokenQuery = useMemo(() => readTokenListQuery(location.search), [location.search]);
-  const pagination = usePagination({
-    total: initialTotalSettled ? tokenTotal : Math.max(tokenTotal, initialPageFloor),
-    urlSync: true,
-    // 查询条件指纹变化时由 usePagination 把页码重置到 1 并从 URL 移除 page。
-    resetKey: tokenListQueryKey(tokenQuery),
-  });
-  const tokenPage = pagination.page;
-  const tokenPageSize = pagination.pageSize;
-  // 查询指纹刚变化的那一帧 resetKey 还没把页码压回 1，本次请求先按第 1 页发，
-  // 避免多打一次旧页码的请求（否则会先请求 page=2 再请求 page=1）。
-  const tokenQueryKeyValue = tokenListQueryKey(tokenQuery);
-  const lastQueryKeyRef = useRef(tokenQueryKeyValue);
-  const requestPage = lastQueryKeyRef.current === tokenQueryKeyValue ? tokenPage : 1;
+  // 从模型路由传来的账号和模型只用于预填弹窗，不是列表筛选条件。
+  const tokenQuery = useMemo(() => {
+    const query = readTokenListQuery(location.search);
+    return query.accountId && isTruthyFlag(new URLSearchParams(location.search).get('create'))
+      ? { ...query, accountId: null, model: '' }
+      : query;
+  }, [location.search]);
+  const queryKey = tokenListQueryKey(tokenQuery);
+  const tokenTotal = pageTotal?.queryKey === queryKey ? pageTotal.total : null;
+  const pagination = usePagination({ total: tokenTotal });
+  const { page, pageSize } = pagination;
+  const requestKey = JSON.stringify([queryKey, page, pageSize]);
+  const lastRequestRef = useRef<string | null>(null);
+  const requestIdRef = useRef(0);
 
-  // 条件变化一律回到第 1 页：保留 page 参数、把页码交给 usePagination 的 resetKey，
-  // 与父页 updateConnectionQuery 用同一套写法（两边各删一次参数会互相覆盖）。
   const updateTokenQuery = useCallback((patch: Partial<TokenListQuery>) => {
-    const nextSearch = writeTokenListQuery(location.search, patch, { resetPage: false });
+    const nextSearch = writeTokenListQuery(location.search, patch);
     navigate({ search: nextSearch }, { replace: true });
   }, [location.search, navigate]);
 
@@ -324,64 +302,62 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
   }, [tokenQuery.order, tokenQuery.sort, updateTokenQuery]);
 
   const load = useCallback(async (options: { silent?: boolean } = {}) => {
-    const silent = options.silent === true;
-    if (!silent) setLoading(true);
+    // 旧筛选下发起的操作完成后，不再用旧参数重新加载列表。
+    if (lastRequestRef.current !== requestKey) return null;
+    const requestId = ++requestIdRef.current;
+    if (!options.silent) setLoading(true);
     try {
-      const pageRequest = api.getAccountTokensPage(buildTokenPageQuery(tokenQuery, { page: requestPage, pageSize: tokenPageSize }));
-      const [tokenPageResult, accountSnapshot] = silent
-        ? [await pageRequest, null]
-        : await Promise.all([pageRequest, api.getAccountsSnapshot()]);
-      const nextTokens = Array.isArray(tokenPageResult?.items) ? tokenPageResult.items : [];
+      const result = await api.getAccountTokensPage(buildTokenPageQuery(tokenQuery, { page, pageSize }));
+      if (requestId !== requestIdRef.current) return null;
+      // 服务端已返回越界纠正后的实际页数据，URL 收敛时不再重复请求。
+      lastRequestRef.current = JSON.stringify([queryKey, result.page, result.pageSize]);
+      const nextTokens = result.items;
       setTokens(nextTokens);
-      setTokenTotal(Number(tokenPageResult?.total) || 0);
-      setPendingModelCount(nextTokens.filter((token: any) => token?.modelStatus === 'pending').length);
-      modelRetryRef.current = silent ? modelRetryRef.current + 1 : 0;
-      setSelectedTokenIds((current) => current.filter((id) => nextTokens.some((token: any) => token.id === id)));
-      if (!accountSnapshot) {
-        return { tokens: nextTokens, accounts };
-      }
-      const latestAccounts: SyncableAccount[] = accountSnapshot.accounts;
-      setAccounts(latestAccounts);
-
-      const syncableAccounts = latestAccounts.filter(isAccountSyncable);
-      const hasCurrentSelected = syncableAccounts.some((account: SyncableAccount) => account.id === syncingAccountId);
-      if (!hasCurrentSelected) {
-        setSyncingAccountId(syncableAccounts[0]?.id || 0);
-      }
-      return {
-        tokens: nextTokens,
-        accounts: latestAccounts,
-      };
+      setPageTotal({ queryKey, total: result.total });
+      setModelRetry((current) => options.silent ? current + 1 : 0);
+      setSelectedTokenIds((current) => current.filter((id) => nextTokens.some((token) => token.id === id)));
+      return nextTokens;
     } catch (e: any) {
+      if (requestId !== requestIdRef.current) return null;
       toast.error(e.message || '加载令牌失败');
-      return {
-        tokens: [] as any[],
-        accounts: [] as any[],
-      };
+      if (!options.silent) {
+        setTokens([]);
+        setPageTotal(null);
+        setSelectedTokenIds([]);
+      }
+      return null;
     } finally {
-      if (!silent) setLoading(false);
-      setInitialTotalSettled(true);
+      if (requestId === requestIdRef.current) setLoading(false);
     }
-  }, [accounts, requestPage, syncingAccountId, toast, tokenPageSize, tokenQuery]);
+  }, [page, pageSize, queryKey, requestKey, toast, tokenQuery]);
 
-  // 同一「查询指纹 + 页码 + 页宽」只请求一次：resetKey 把页码收敛到 1 后不会重复打请求。
-  const lastRequestRef = useRef<string | null>(null);
   useEffect(() => {
-    const signature = `${tokenQueryKeyValue}|${requestPage}|${tokenPageSize}`;
-    if (lastRequestRef.current === signature) return;
-    lastRequestRef.current = signature;
-    lastQueryKeyRef.current = tokenQueryKeyValue;
+    if (lastRequestRef.current === requestKey) return;
+    lastRequestRef.current = requestKey;
     void load();
-  }, [load, requestPage, tokenPageSize, tokenQueryKeyValue]);
+  }, [load, requestKey]);
 
-  // 上游慢时首屏先渲染 0 个模型，等后台目录/探测写进缓存后再静默补一次（最多 3 次）。
+  // 账号选项独立加载，翻页、筛选和静默补刷均不重新请求快照。
   useEffect(() => {
-    if (pendingModelCount === 0 || modelRetryRef.current >= 3) return;
-    // 目录/探测在后台最多各等 20 秒，重试间隔逐次拉长，别在慢上游上打空枪。
-    const delay = MODEL_COUNT_RETRY_DELAYS[modelRetryRef.current] ?? 8000;
+    let cancelled = false;
+    api.getAccountsSnapshot().then((snapshot) => {
+      if (!cancelled) setAccounts(snapshot.accounts);
+    }).catch((error) => {
+      if (!cancelled) toast.error(error.message || '加载账号选项失败');
+    });
+    return () => {
+      cancelled = true;
+      lastRequestRef.current = null;
+      requestIdRef.current += 1;
+    };
+  }, [toast]);
+
+  useEffect(() => {
+    const delay = MODEL_COUNT_RETRY_DELAYS[modelRetry];
+    if (loading || delay === undefined || !tokens.some((token) => token.modelStatus === 'pending')) return;
     const timer = setTimeout(() => { void load({ silent: true }); }, delay);
     return () => clearTimeout(timer);
-  }, [load, pendingModelCount]);
+  }, [load, loading, modelRetry, tokens]);
 
   // 模型详情按令牌 id 拉取，搜索做 250ms 防抖；关闭弹窗即丢弃在途结果。
   useEffect(() => {
@@ -517,6 +493,9 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
     && visibleTokens.every((token) => selectedTokenIds.includes(token.id));
 
   const activeAccounts = useMemo(() => accounts.filter(isAccountSyncable), [accounts]);
+  const syncingAccountId = tokenQuery.accountId
+    ? activeAccounts.find((account) => account.id === tokenQuery.accountId)?.id ?? 0
+    : preferredAccountId || activeAccounts[0]?.id || 0;
   const activeAccountSelectOptions = useMemo(() => (
     activeAccounts.map((account) => {
       const accountName = account.username || `account-${account.id}`;
@@ -542,7 +521,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
 
     setShowAdd(true);
     setCreateHintModelName(requestedModel);
-    setSyncingAccountId(fallbackAccount.id);
+    setPreferredAccountId(fallbackAccount.id);
     setForm((prev) => ({
       ...prev,
       accountId: fallbackAccount.id,
@@ -830,11 +809,11 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
         toast.error(`同步失败：${resolveSyncMessage(res, '请检查账号令牌或站点状态')}`);
       } else if (isMaskedPendingSyncResult(res)) {
         toast.info(resolveSyncMessage(res, '上游返回了脱敏令牌，请补全明文 token'));
-        const loaded = await load();
+        const nextTokens = await load();
+        if (!nextTokens) return;
         const pendingIds = Array.isArray(res.pendingTokenIds)
           ? res.pendingTokenIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0)
           : [];
-        const nextTokens = Array.isArray(loaded.tokens) ? loaded.tokens : [];
         if (pendingIds.length === 1) {
           const pendingToken = nextTokens.find((token: any) => token.id === pendingIds[0]);
           if (pendingToken) {
@@ -958,73 +937,6 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
     color: 'var(--color-text-primary)',
   };
 
-  const headerActions = useMemo(() => (
-    <div className="page-actions">
-      {isMobile ? (
-        <>
-          <button
-            type="button"
-            onClick={() => setShowMobileTools(true)}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)' }}
-          >
-            同步与筛选
-          </button>
-          <button
-            type="button"
-            data-testid="tokens-mobile-select-all"
-            onClick={() => selectVisibleTokens(!allVisibleTokensSelected)}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)' }}
-          >
-            {allVisibleTokensSelected ? '取消全选' : '全选可见项'}
-          </button>
-
-        </>
-      ) : (
-        <>
-          <div style={{ minWidth: 220, position: 'relative', zIndex: 20 }}>
-            <ModernSelect
-              size="sm"
-              value={String(syncingAccountId)}
-              onChange={(nextValue) => setSyncingAccountId(Number.parseInt(nextValue, 10) || 0)}
-              options={[
-                { value: '0', label: '选择账号后同步站点令牌' },
-                ...activeAccountSelectOptions,
-              ]}
-              placeholder="选择账号后同步站点令牌"
-              searchable
-              searchPlaceholder={ACCOUNT_SELECT_SEARCH_PLACEHOLDER}
-            />
-          </div>
-          <button
-            onClick={handleSync}
-            disabled={syncing || syncingAll || !syncingAccountId}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-          >
-            {syncing ? <><span className="spinner spinner-sm" /> 同步中...</> : '同步站点令牌'}
-          </button>
-          <button
-            onClick={handleSyncAll}
-            disabled={syncing || syncingAll || activeAccounts.length === 0}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '8px 14px' }}
-          >
-            {syncingAll ? <><span className="spinner spinner-sm" /> 同步中...</> : '同步全部账号'}
-          </button>
-
-        </>
-      )}
-      <button
-        onClick={handleToggleAdd}
-        className="btn btn-primary"
-      >
-        {showAdd ? '取消' : '+ 新增令牌'}
-      </button>
-    </div>
-  ), [activeAccountSelectOptions, activeAccounts.length, allVisibleTokensSelected, handleSync, handleSyncAll, handleToggleAdd, isMobile, showAdd, syncing, syncingAccountId, syncingAll]);
-
   // 分组筛选项只用当前页数据去重（服务端已支持 tokenGroup 过滤），不额外发请求。
   const groupFilterOptions = useMemo(() => {
     const values: string[] = [];
@@ -1040,10 +952,9 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
 
   const accountFilterOptions = useMemo(() => [
     { value: 'all', label: '全部账号' },
-    ...activeAccountSelectOptions.map((option) => ({ value: option.value, label: option.label })),
+    ...activeAccountSelectOptions,
   ], [activeAccountSelectOptions]);
 
-  // 嵌入父页时把这一份描述交给 ListToolbar；standalone 仍然用下面的自渲染页头。
   const embeddedToolbar = useMemo<TokensEmbeddedToolbar>(() => ({
     search: {
       value: tokenQuery.q,
@@ -1066,6 +977,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
         value: tokenQuery.accountId ? String(tokenQuery.accountId) : 'all',
         options: accountFilterOptions,
         onChange: (next) => updateTokenQuery({ accountId: next === 'all' ? null : Number.parseInt(next, 10) || null }),
+        searchPlaceholder: ACCOUNT_SELECT_SEARCH_PLACEHOLDER,
         testId: 'tokens-account-filter',
       },
       {
@@ -1107,7 +1019,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
         },
       ],
     },
-      summary: loading && tokenTotal === 0 ? '令牌加载中…' : `共 ${tokenTotal} 个令牌`,
+    summary: tokenTotal === null ? (loading ? '令牌加载中…' : '加载令牌失败') : `共 ${tokenTotal} 个令牌`,
     primary: { label: showAdd ? '取消' : '+ 新增令牌', onClick: handleToggleAdd, testId: 'tokens-primary-action' },
   }), [
     accountFilterOptions,
@@ -1116,6 +1028,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
     handleSync,
     handleSyncAll,
     handleToggleAdd,
+    loading,
     showAdd,
     syncing,
     syncingAccountId,
@@ -1126,67 +1039,15 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
   ]);
 
   useEffect(() => {
-    if (!embedded || !onEmbeddedToolbarChange) return;
+    if (!onEmbeddedToolbarChange) return;
     onEmbeddedToolbarChange(embeddedToolbar);
     return () => {
       onEmbeddedToolbarChange(null);
     };
-  }, [embedded, embeddedToolbar, onEmbeddedToolbarChange]);
+  }, [embeddedToolbar, onEmbeddedToolbarChange]);
 
   return (
-    <div className={embedded ? '' : 'animate-fade-in'}>
-      {/* 嵌入态由父页 ListToolbar 渲染标题 / 统计 / 唯一主操作，这里不再出第二份页头。 */}
-      {!embedded && (
-        <div className="page-header">
-          <h2 className="page-title">{tr('账号令牌')}</h2>
-          {headerActions}
-        </div>
-      )}
-
-      {/* 嵌入态的同步入口收进 ListToolbar 的更多菜单，移动端筛选面板也由父页统一生成。 */}
-      {!embedded && (
-      <ResponsiveFilterPanel
-        isMobile={isMobile}
-        mobileOpen={showMobileTools}
-        onMobileClose={() => setShowMobileTools(false)}
-        mobileTitle="令牌同步与筛选"
-        mobileContent={(
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>同步账号</div>
-              <ModernSelect
-                value={String(syncingAccountId)}
-                onChange={(nextValue) => setSyncingAccountId(Number.parseInt(nextValue, 10) || 0)}
-                options={[
-                  { value: '0', label: '选择账号后同步站点令牌' },
-                  ...activeAccountSelectOptions,
-                ]}
-                placeholder="选择账号后同步站点令牌"
-                searchable
-                searchPlaceholder={ACCOUNT_SELECT_SEARCH_PLACEHOLDER}
-              />
-            </div>
-            <button
-              onClick={handleSync}
-              disabled={syncing || syncingAll || !syncingAccountId}
-              className="btn btn-ghost"
-              style={{ border: '1px solid var(--color-border)' }}
-            >
-              {syncing ? <><span className="spinner spinner-sm" /> 同步中...</> : '同步站点令牌'}
-            </button>
-            <button
-              onClick={handleSyncAll}
-              disabled={syncing || syncingAll || activeAccounts.length === 0}
-              className="btn btn-ghost"
-              style={{ border: '1px solid var(--color-border)' }}
-            >
-              {syncingAll ? <><span className="spinner spinner-sm" /> 同步中...</> : '同步全部账号'}
-            </button>
-          </div>
-        )}
-      />
-      )}
-
+    <>
       <DeleteConfirmModal
         open={Boolean(deleteConfirm)}
         onClose={() => setDeleteConfirm(null)}
@@ -1459,9 +1320,24 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
             <div className="skeleton" style={{ width: '100%', height: 34, marginBottom: 8 }} />
             <div className="skeleton" style={{ width: '100%', height: 34 }} />
           </div>
+        ) : tokenTotal === null ? (
+          <div className="empty-state" role="alert">
+            <div className="empty-state-title">加载令牌失败</div>
+            <button type="button" className="btn btn-ghost" data-testid="tokens-retry" onClick={() => void load()}>
+              重试
+            </button>
+          </div>
         ) : tokens.length > 0 ? (
           isMobile ? (
             <div className="mobile-card-list">
+              <button
+                type="button"
+                data-testid="tokens-mobile-select-all"
+                onClick={() => selectVisibleTokens(!allVisibleTokensSelected)}
+                className="btn btn-ghost"
+              >
+                {allVisibleTokensSelected ? '取消全选' : '全选可见项'}
+              </button>
               {visibleTokens.map((token: any) => {
                 const loadingPrefix = `token-${token.id}`;
                 const isPending = isMaskedPendingToken(token);
@@ -1906,7 +1782,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
           />
         ) : null}
       </CenteredModal>
-      {tokenTotal > 0 ? (
+      {tokenTotal !== null && tokenTotal > 0 ? (
         <PaginationBar
           page={pagination.page}
           pageSize={pagination.pageSize}
@@ -1916,16 +1792,6 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
           disabled={loading}
         />
       ) : null}
-    </div>
+    </>
   );
-}
-
-export default function Tokens() {
-  const location = useLocation();
-  // 分段合并后页签状态走 ?tab=tokens，旧 ?segment= 不再映射。
-  const params = new URLSearchParams(location.search);
-  params.delete('segment');
-  params.set('tab', 'tokens');
-  const nextSearch = params.toString();
-  return <Navigate to={`/accounts${nextSearch ? `?${nextSearch}` : ''}`} replace />;
 }

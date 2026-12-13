@@ -5,7 +5,6 @@ import { MemoryRouter } from 'react-router-dom';
 import ModernSelect from '../components/ModernSelect.js';
 import { ToastProvider } from '../components/Toast.js';
 import Accounts from './Accounts.js';
-import { TokensPanel } from './Tokens.js';
 import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock } = vi.hoisted(() => ({
@@ -30,26 +29,6 @@ function buildRoot() {
     <MemoryRouter initialEntries={['/accounts?tab=tokens']}>
       <ToastProvider>
         <Accounts />
-      </ToastProvider>
-    </MemoryRouter>,
-    {
-      createNodeMock: (element) => {
-        if (element.type === 'tr' || element.type === 'div') {
-          return {
-            scrollIntoView: () => undefined,
-          };
-        }
-        return {};
-      },
-    },
-  );
-}
-
-function buildTokensRoot() {
-  return create(
-    <MemoryRouter initialEntries={['/accounts?tab=tokens']}>
-      <ToastProvider>
-        <TokensPanel />
       </ToastProvider>
     </MemoryRouter>,
     {
@@ -272,12 +251,12 @@ describe('Tokens edit modal and row selection', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildTokensRoot();
+        root = buildRoot();
       });
       await flushMicrotasks();
 
       const syncAccountSelect = root.root.findAllByType(ModernSelect)
-        .find((node) => node.props.placeholder === '选择账号后同步站点令牌');
+        .find((node) => node.props.placeholder === '账号');
       expect(syncAccountSelect).toBeTruthy();
       expect(syncAccountSelect!.props.searchable).toBe(true);
       expect(syncAccountSelect!.props.searchPlaceholder).toBe('筛选账号（名称 / 站点）');
@@ -290,6 +269,17 @@ describe('Tokens edit modal and row selection', () => {
           }),
         ]),
       );
+
+      await act(async () => {
+        syncAccountSelect!.props.onChange('2');
+      });
+      await act(async () => {
+        root.root.findByProps({ 'data-testid': 'accounts-more' }).props.onClick();
+      });
+      await act(async () => {
+        root.root.findByProps({ 'data-testid': 'tokens-sync-account' }).props.onClick();
+      });
+      expect(apiMock.syncAccountTokens).toHaveBeenCalledWith(2);
 
       const addButton = root.root.findAll((node) => node.type === 'button')
         .find((node) => collectText(node).includes('+ 新增令牌'));
@@ -339,7 +329,7 @@ describe('Tokens edit modal and row selection', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildTokensRoot();
+        root = buildRoot();
       });
       await flushMicrotasks();
 
@@ -421,17 +411,15 @@ describe('Tokens edit modal and row selection', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildTokensRoot();
+        root = buildRoot();
       });
       await flushMicrotasks();
 
-      const syncButton = root.root
-        .findAll((node) => node.type === 'button')
-        .find((node) => collectText(node).trim() === '同步站点令牌');
-      expect(syncButton).toBeTruthy();
-
       await act(async () => {
-        await syncButton!.props.onClick();
+        root.root.findByProps({ 'data-testid': 'accounts-more' }).props.onClick();
+      });
+      await act(async () => {
+        root.root.findByProps({ 'data-testid': 'tokens-sync-account' }).props.onClick();
       });
       await flushMicrotasks();
       await flushMicrotasks();

@@ -3,7 +3,7 @@ import { act, create } from 'react-test-renderer';
 import { flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
-import { TokensPanel } from './Tokens.js';
+import { TokensPanel } from './accounts/TokensPanel.js';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {

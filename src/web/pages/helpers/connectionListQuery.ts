@@ -1,5 +1,3 @@
-import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS } from '../../components/usePagination.js';
-import { toPositiveInteger } from '../../numberFormat.js';
 import type { SortMode } from './listSorting.js';
 
 export const CONNECTION_TAB_PARAM = 'tab';
@@ -194,17 +192,6 @@ export function writeConnectionListQuery(
   setOrDelete(CONNECTION_CHECKIN_PARAM, next.checkin);
   if (options.resetPage !== false) params.delete('page');
   return params.toString();
-}
-
-/** 首屏从 URL 读页码/页宽，避免 usePagination 在 total 未知时把深链页码收敛掉。 */
-export function readConnectionPagination(search: string): { page: number; pageSize: number } {
-  const params = new URLSearchParams(search);
-  const page = toPositiveInteger(Number(params.get('page') ?? '')) ?? 1;
-  const rawPageSize = toPositiveInteger(Number(params.get('pageSize') ?? ''));
-  const pageSize = rawPageSize && (PAGE_SIZE_OPTIONS as readonly number[]).includes(rawPageSize)
-    ? rawPageSize
-    : DEFAULT_PAGE_SIZE;
-  return { page, pageSize };
 }
 
 export type AccountsPageRequest = {

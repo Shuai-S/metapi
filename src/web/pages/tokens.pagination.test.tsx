@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
 import { flushMicrotasks } from '../test-utils/renderer.js';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
-import { TokensPanel } from './Tokens.js';
+import { TokensPanel } from './accounts/TokensPanel.js';
 
 const { apiMock, locationState } = vi.hoisted(() => ({
   apiMock: {
@@ -28,7 +28,8 @@ vi.mock('../components/useIsMobile.js', () => ({
 
 function LocationProbe() {
   locationState.search = useLocation().search;
-  return null;
+  const navigate = useNavigate();
+  return <button data-testid="go-back" onClick={() => navigate(-1)}>后退</button>;
 }
 
 type PageRow = Record<string, unknown>;
@@ -66,12 +67,12 @@ function buildPageResult(ids: number[], total: number, page: number, pageSize: n
   };
 }
 
-function buildRoot(initialEntry: string, props: Record<string, unknown> = {}) {
+function buildRoot(initialEntry: string) {
   return create(
     <ToastProvider>
       <MemoryRouter initialEntries={[initialEntry]}>
         <LocationProbe />
-        <TokensPanel {...props} />
+        <TokensPanel />
       </MemoryRouter>
     </ToastProvider>,
   );
@@ -85,6 +86,7 @@ describe('Tokens panel pagination', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     locationState.search = '';
+    apiMock.getAccountTokensPage.mockReset();
     apiMock.getAccountsSnapshot.mockResolvedValue({ accounts: [], sites: [], generatedAt: '2026-04-09T00:00:00.000Z' });
     apiMock.getAccounts.mockResolvedValue([]);
     apiMock.getSites.mockResolvedValue([]);
@@ -117,7 +119,7 @@ describe('Tokens panel pagination', () => {
   });
 
   it('forwards the token list query from the URL to the server', async () => {
-    apiMock.getAccountTokensPage.mockResolvedValue(buildPageResult([51], 1, 2, 10));
+    apiMock.getAccountTokensPage.mockResolvedValue(buildPageResult([51], 11, 2, 10));
     let root!: WebTestRenderer;
     try {
       await act(async () => {
@@ -168,54 +170,90 @@ describe('Tokens panel pagination', () => {
     }
   });
 
-
-  it('clamps a deep-linked out-of-range page to the last page and refetches it', async () => {
-    apiMock.getAccountTokensPage.mockImplementation(async (query: { page?: number; pageSize?: number }) => {
-      const pageSize = query.pageSize ?? 20;
-      const requested = query.page ?? 1;
-      const lastPage = Math.ceil(25 / pageSize);
-      const page = Math.min(requested, lastPage);
-      return buildPageResult([(page - 1) * pageSize + 1], 25, page, pageSize);
-    });
+  it('renders the server-confirmed page without waiting for account options or reloading the same page', async () => {
+    apiMock.getAccountsSnapshot.mockReturnValueOnce(new Promise(() => {}));
+    apiMock.getAccountTokensPage.mockResolvedValue(buildPageResult([21], 25, 2, 20));
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens&page=99&pageSize=20');
+        root = buildRoot('/accounts?tab=tokens&page=99');
       });
       await flushMicrotasks();
 
-      expect(apiMock.getAccountTokensPage).toHaveBeenLastCalledWith({ page: 2, pageSize: 20 });
+      expect(apiMock.getAccountTokensPage).toHaveBeenCalledExactlyOnceWith({ page: 99, pageSize: 20 });
       expect(locationState.search).toContain('page=2');
+      expect(root.root.findAllByProps({ 'data-testid': 'token-row-21' })).toHaveLength(1);
     } finally {
       root?.unmount();
     }
   });
 
- it('reads and writes pagination in the URL when the panel is embedded', async () => {
-   apiMock.getAccountTokensPage.mockImplementation(async (query: { page?: number; pageSize?: number }) => (
-     buildPageResult([31], 40, query.page ?? 1, query.pageSize ?? 20)
-   ));
-   let root!: WebTestRenderer;
-   try {
-     await act(async () => {
-       root = buildRoot('/accounts?tab=tokens&page=2&pageSize=10', { embedded: true });
-     });
-     await flushMicrotasks();
-
-      expect(apiMock.getAccountTokensPage).toHaveBeenCalledWith({ page: 2, pageSize: 10 });
-
+  it('preserves the deep link until an empty response confirms page one', async () => {
+    let resolvePage!: (page: ReturnType<typeof buildPageResult>) => void;
+    apiMock.getAccountTokensPage.mockReturnValueOnce(new Promise((resolve) => { resolvePage = resolve; }));
+    let root!: WebTestRenderer;
+    try {
       await act(async () => {
-        findPageButton(root, '下一页').props.onClick();
+        root = buildRoot('/accounts?tab=tokens&page=7&pageSize=50&q=none');
       });
-      await flushMicrotasks();
+      expect(locationState.search).toContain('page=7');
+      expect(root.root.findAllByProps({ className: 'empty-state' })).toHaveLength(0);
 
-      expect(apiMock.getAccountTokensPage).toHaveBeenLastCalledWith({ page: 3, pageSize: 10 });
+      await act(async () => { resolvePage(buildPageResult([], 0, 1, 50)); });
+      await flushMicrotasks();
+      expect(apiMock.getAccountTokensPage).toHaveBeenCalledExactlyOnceWith({ page: 7, pageSize: 50, q: 'none' });
+      expect(Object.fromEntries(new URLSearchParams(locationState.search))).toEqual({ tab: 'tokens', pageSize: '50', q: 'none' });
+      expect(root.root.findAllByProps({ className: 'empty-state' })).toHaveLength(1);
+      expect(root.root.findAllByProps({ className: 'pagination-info' })).toHaveLength(0);
+    } finally {
+      root?.unmount();
+    }
+  });
+
+  it('retries a failed deep link without treating it as an empty response', async () => {
+    apiMock.getAccountTokensPage
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(buildPageResult([21], 25, 3, 10));
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => { root = buildRoot('/accounts?tab=tokens&page=3&pageSize=10'); });
       expect(locationState.search).toContain('page=3');
-      expect(locationState.search).toContain('pageSize=10');
-   } finally {
-     root?.unmount();
-   }
- });
+      expect(JSON.stringify(root.toJSON())).not.toContain('暂无令牌');
+      await act(async () => {
+        root.root.findByProps({ 'data-testid': 'tokens-retry' }).props.onClick();
+      });
+      expect(apiMock.getAccountTokensPage).toHaveBeenCalledTimes(2);
+      expect(apiMock.getAccountTokensPage).toHaveBeenLastCalledWith({ page: 3, pageSize: 10 });
+      expect(root.root.findAllByProps({ 'data-testid': 'token-row-21' })).toHaveLength(1);
+    } finally {
+      root?.unmount();
+    }
+  });
+
+  it('restores the previous URL page even when the current filter is empty', async () => {
+    apiMock.getAccountTokensPage
+      .mockResolvedValueOnce(buildPageResult([], 0, 1, 10))
+      .mockResolvedValueOnce(buildPageResult([21], 25, 3, 10));
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => {
+        root = create(
+          <ToastProvider>
+            <MemoryRouter initialEntries={['/accounts?tab=tokens&q=before&page=3&pageSize=10', '/accounts?tab=tokens&q=empty&pageSize=10']}>
+              <LocationProbe />
+              <TokensPanel />
+            </MemoryRouter>
+          </ToastProvider>,
+        );
+      });
+      await act(async () => { root.root.findByProps({ 'data-testid': 'go-back' }).props.onClick(); });
+      expect(apiMock.getAccountTokensPage).toHaveBeenLastCalledWith({ page: 3, pageSize: 10, q: 'before' });
+      expect(locationState.search).toContain('page=3');
+      expect(apiMock.getAccountsSnapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      root?.unmount();
+    }
+  });
 
   it('shows the stale snapshot hint and the invalid allowlist marker from the server row', async () => {
     apiMock.getAccountTokensPage.mockResolvedValue({

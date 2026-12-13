@@ -4,6 +4,7 @@ import { normalizeTokenRouteMode } from '../../../shared/tokenRouteContract.js';
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import { BrandGlyph, InlineBrandIcon, hashColor, type BrandInfo } from '../../components/BrandIcon.js';
 import CenteredModal from '../../components/CenteredModal.js';
+import ResponsiveFormGrid from '../../components/ResponsiveFormGrid.js';
 import ModernSelect from '../../components/ModernSelect.js';
 import { tr } from '../../i18n.js';
 import type { RouteIconOption, RouteMode, RouteSummaryRow } from './types.js';
@@ -425,7 +426,7 @@ export default function ManualRoutePanel({
 
           {routeMode === 'explicit_group' ? (
             <>
-              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12 }}>
+              <ResponsiveFormGrid columns={1}>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{tr('对外模型名')}</span>
                   <input
@@ -444,7 +445,7 @@ export default function ManualRoutePanel({
                     }}
                   />
                 </label>
-              </div>
+              </ResponsiveFormGrid>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
@@ -587,7 +588,7 @@ export default function ManualRoutePanel({
                 </div>
               )}
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 220px', gap: 12 }}>
+              <ResponsiveFormGrid>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{tr('群组显示名')}</span>
                   <input
@@ -617,7 +618,7 @@ export default function ManualRoutePanel({
                     emptyLabel={tr('暂无可选品牌图标')}
                   />
                 </label>
-              </div>
+              </ResponsiveFormGrid>
 
               <label style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{tr('模型匹配')}</span>
@@ -835,7 +836,7 @@ export default function ManualRoutePanel({
                 className="source-route-picker-grid"
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 220px), 1fr))',
                   gap: 10,
                   alignItems: 'stretch',
                 }}

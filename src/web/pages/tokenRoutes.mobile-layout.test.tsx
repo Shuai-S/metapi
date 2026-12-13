@@ -3,6 +3,8 @@ import { act, create, type ReactTestInstance } from 'react-test-renderer';
 import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
+import PageHeader from '../components/PageHeader.js';
+import MobileBatchBar from '../components/MobileBatchBar.js';
 import TokenRoutes from './TokenRoutes.js';
 
 const { apiMock, getBrandMock } = vi.hoisted(() => ({
@@ -167,6 +169,32 @@ describe('TokenRoutes mobile layout', () => {
     expect(details).toContain('user_a');
     expect(details).toContain('token-a');
     expect(details).toContain('site-a');
+  });
+
+  it('keeps mobile commands available and counts only actionable selections after filtering', async () => {
+    const root = await renderRoutes();
+    const header = root.findByType(PageHeader);
+    expect(header.findAllByType('button').map(collectText)).toEqual(expect.arrayContaining([
+      '刷新选中概率', '自动重建', '新建群组', '批量操作', '显示 0 通道路由',
+    ]));
+    await act(async () => { findButton(header, '批量操作').props.onClick(); });
+    const bar = root.findByType(MobileBatchBar);
+    const search = root.findByProps({ placeholder: '搜索模型路由...' });
+    const filter = async (value: string) => {
+      await act(async () => { search.props.onChange({ target: { value } }); });
+    };
+    await act(async () => { findButton(bar, '全选').props.onClick(); });
+    expect(findButton(bar, '批量禁用').props.disabled).toBe(false);
+    await filter('unmatched');
+    expect(collectText(bar)).toContain('0 / 0');
+    expect(findButton(bar, '批量禁用').props.disabled).toBe(true);
+    expect(findButton(bar, '批量启用').props.disabled).toBe(true);
+    await filter('');
+    expect(collectText(bar)).toContain('1 / 1');
+    await act(async () => { findButton(bar, '取消全选').props.onClick(); });
+    expect(collectText(bar)).toContain('0 / 1');
+    await act(async () => { findButton(header, '退出批量').props.onClick(); });
+    expect(root.findAllByType(MobileBatchBar)).toHaveLength(0);
   });
 
   it('lets mobile users select a route and batch disable it', async () => {

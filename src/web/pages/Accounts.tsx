@@ -7,7 +7,8 @@ import ListToolbar, {
   type ToolbarMoreItem,
 } from "./accounts/ListToolbar.js";
 import SortableHeader, { resolveSortClick } from "../components/SortableHeader.js";
-import GroupModelsModal, { type GroupModelsTarget } from "./accounts/GroupModelsModal.js";
+import AccountGroupsPanel, { type GroupSortField } from "./accounts/AccountGroupsPanel.js";
+import type { AccountTokenGroupPageRow, AccountTokenGroupPageStats } from "../../shared/accountTokenGroups.js";
 import { useStoredBoolean } from "../components/useStoredBoolean.js";
 import { ACCOUNTS_ENABLED_ONLY_STORAGE_KEY } from "../appLocalState.js";
 import ResponsiveBatchActionBar from "../components/ResponsiveBatchActionBar.js";
@@ -51,7 +52,7 @@ import {
 import {
   TokensPanel,
   type TokensEmbeddedToolbar,
-} from "./Tokens.js";
+} from "./accounts/TokensPanel.js";
 import { tr } from "../i18n.js";
 import {
   buildCustomReorderUpdates,
@@ -62,7 +63,6 @@ import {
   CONNECTION_AUTH_STATES,
   connectionListQueryKey,
   readConnectionListQuery,
-  readConnectionPagination,
   readConnectionTab,
   writeConnectionListQuery,
   type ConnectionAuthState,
@@ -78,65 +78,6 @@ import { getSiteInitializationPreset } from "../../shared/siteInitializationPres
 import { formatMonthDayTimeLocal } from "./helpers/checkinLogTime.js";
 
 type ConnectionsSegment = ConnectionTab;
-
-/** 分组表可排序字段：全部由服务端/快照排序。 */
-type GroupSortField =
-  | "account"
-  | "site"
-  | "group"
-  | "rateMultiplier"
-  | "status"
-  | "modelCount";
-
-type AccountGroupRow = {
-  key: string;
-  accountId: number;
-  accountName: string;
-  accountStatus: string;
-  siteId?: number;
-  siteName: string;
-  siteUrl?: string;
-  sitePlatform?: string;
-  groupValue: string;
-  groupName: string;
-  groupId?: string;
-  groupDescription?: string;
-  rateMultiplier: number | null;
-  loadStatus: "loaded" | "failed" | "pending";
-  errorMessage?: string;
-  /** 后台落库的模型数（account_group_models）。 */
-  modelCount: number;
-  /** 模型目录状态：ready 已就绪 / pending 待拉取 / unavailable 上游没有目录。 */
-  modelStatus: "ready" | "pending" | "unavailable";
-  modelFetchedAt?: string | null;
-};
-
-type AccountTokenGroupPageRow = {
-  accountId: number;
-  accountName: string;
-  accountStatus?: string | null;
-  siteId: number;
-  siteName: string;
-  platform: string;
-  group: string;
-  groupName: string;
-  description: string | null;
-  rateMultiplier: number | null;
-  status: "ready" | "stale" | "failed" | "missing";
-  statusMessage: string | null;
-  updatedAt: string | null;
-  modelCount: number;
-  modelStatus: "ready" | "pending" | "unavailable";
-  modelFetchedAt: string | null;
-};
-
-type AccountTokenGroupPageStats = {
-  eligibleAccountCount?: number;
-  groupRowCount?: number;
-  pendingAccountCount?: number;
-  failedAccountCount?: number;
-  lastRefreshAt?: string | null;
-};
 
 const ACCOUNT_SEGMENTS: Array<{
   value: ConnectionsSegment;
@@ -174,11 +115,6 @@ function resolveConnectionsSegment(search: string): ConnectionsSegment {
   return readConnectionTab(search);
 }
 
-function formatGroupRateMultiplier(value: number | null): string {
-  if (value == null || !Number.isFinite(value)) return "-";
-  return `${value.toFixed(2).replace(/\.?0+$/, "")}x`;
-}
-
 export default function Accounts() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -196,25 +132,11 @@ export default function Accounts() {
     [location.search],
   );
   const accountSearch = connectionsQuery.q;
-  const initialPageRef = useRef(readConnectionPagination(location.search));
   const [pageItems, setPageItems] = useState<any[]>([]);
-  const [pageTotal, setPageTotal] = useState(0);
-  const [pageLoading, setPageLoading] = useState(false);
- const pageRequestSeqRef = useRef(0);
-  const skipInitialPageFetchRef = useRef(true);
-  // total 未到时先用 URL 里的页码占位，避免 usePagination 把深链 page 收敛成 1。
-  const paginationTotal =
-    pageTotal > 0
-      ? pageTotal
-      : initialPageRef.current.page * initialPageRef.current.pageSize;
-  const pagination = usePagination({
-    total: paginationTotal,
-    defaultPageSize: initialPageRef.current.pageSize,
-    // 只在连接页签读写 page/pageSize：同页还挂着分组分页（total=0 时会把 page 抹掉），
-    // 两个分页器同时 urlSync 会互相回写造成无限循环。
-    urlSync: activeSegment === "connections",
-    resetKey: connectionListQueryKey(connectionsQuery),
-  });
+  const [pageTotal, setPageTotal] = useState<{ key: string; value: number } | null>(null);
+  const [pageLoading, setPageLoading] = useState(true);
+  const pageRequestSeqRef = useRef(0);
+  const snapshotSeq = useRef(0);
   const [groupSearch, setGroupSearch] = useState("");
   const [groupModelSearch, setGroupModelSearch] = useState("");
   const [groupStatusFilter, setGroupStatusFilter] = useState("all");
@@ -223,9 +145,8 @@ export default function Accounts() {
     field: GroupSortField;
     order: "asc" | "desc";
   }>({ field: "account", order: "asc" });
-  const [groupModelsTarget, setGroupModelsTarget] = useState<GroupModelsTarget | null>(null);
   const [groupPageItems, setGroupPageItems] = useState<AccountTokenGroupPageRow[]>([]);
-  const [groupPageTotal, setGroupPageTotal] = useState(0);
+  const [groupPageTotal, setGroupPageTotal] = useState<number | null>(null);
   const [groupStats, setGroupStats] = useState<AccountTokenGroupPageStats | null>(null);
   const groupPagination = usePagination({
     total: groupPageTotal,
@@ -252,6 +173,9 @@ export default function Accounts() {
         : { ...connectionsQuery, hideDisabled: enabledOnly },
     [connectionsQuery, enabledOnly],
   );
+  const queryKey = connectionListQueryKey(effectiveQuery);
+  const total = pageTotal?.key === queryKey ? pageTotal.value : null;
+  const pagination = usePagination({ total, urlSync: activeSegment === "connections" });
   const [highlightAccountId, setHighlightAccountId] = useState<number | null>(
     null,
   );
@@ -317,11 +241,7 @@ export default function Accounts() {
     patch: Partial<ConnectionListQuery>,
     options: { replace?: boolean } = {},
   ) => {
-    // 页码交给 usePagination：连接筛选指纹变化时它会重置到第 1 页并从 URL 移除 page。
-    // 这里保留 page 参数，避免和它的 URL 回写互相覆盖（否则会把本次筛选写回丢掉）。
-    const nextSearch = writeConnectionListQuery(location.search, patch, {
-      resetPage: false,
-    });
+    const nextSearch = writeConnectionListQuery(location.search, patch);
     navigate(
       { pathname: location.pathname, search: nextSearch ? `?${nextSearch}` : "" },
       { replace: options.replace ?? true },
@@ -383,80 +303,72 @@ export default function Accounts() {
   };
   const clearAccountSearch = () => updateConnectionQuery({ q: "" });
 
-  /** 连接列表只请求当前页；筛选/排序全部由服务端处理。 */
+  // 列表和元数据各自加载。翻页不重读选项，写操作先刷新快照再读取当前页。
   const loadConnectionPage = async () => {
     if (!isConnectionListSegment) return;
     const requestId = ++pageRequestSeqRef.current;
     setPageLoading(true);
     try {
-      const result = await api.getAccountsPage(
-        buildAccountsPageRequest(effectiveQuery, {
-          page: pagination.page,
-          pageSize: pagination.pageSize,
-        }),
-      );
+      const result = await api.getAccountsPage(pageQuery);
       if (pageRequestSeqRef.current !== requestId) return;
       setPageItems(result.items);
-      setPageTotal(result.total);
-      // 服务端会把越界页码收敛到末页（例如末页被删空），以服务端回写的 page 为准。
-      if (result.page !== pagination.page) pagination.setPage(result.page);
+      setPageTotal({ key: queryKey, value: result.total });
     } catch (error: any) {
-      if (pageRequestSeqRef.current === requestId) {
-        toast.error(error?.message || "加载连接列表失败");
-      }
+      if (pageRequestSeqRef.current !== requestId) return;
+      setPageItems([]);
+      toast.error(error?.message || "加载连接列表失败");
     } finally {
       if (pageRequestSeqRef.current === requestId) setPageLoading(false);
     }
   };
-  loadConnectionPageRef.current = () => {
-    void loadConnectionPage();
-  };
+  loadConnectionPageRef.current = () => { void loadConnectionPage(); };
 
   const load = async (forceRefresh = false) => {
+    const id = ++snapshotSeq.current;
     try {
-      const snapshot = await api.getAccountsSnapshot(
-        forceRefresh ? { refresh: true } : undefined,
-      );
-      const nextAccounts = snapshot.accounts;
-      const nextSites = snapshot.sites;
-      setAccounts(nextAccounts);
-      setSites(nextSites);
-      setSelectedAccountIds((current) =>
-        current.filter((id) =>
-          nextAccounts.some((account: any) => account.id === id),
-        ),
-      );
+      const snapshot = await api.getAccountsSnapshot({ view: "list", refresh: forceRefresh });
+      if (snapshotSeq.current !== id) return;
+      const validIds = new Set(snapshot.accounts.map((account) => account.id));
+      setAccounts(snapshot.accounts);
+      setSites(snapshot.sites);
+      setSelectedAccountIds((current) => current.filter((key) => validIds.has(key)));
     } catch (error: any) {
-      toast.error(error?.message || "加载账号列表失败");
+      if (snapshotSeq.current === id) toast.error(error?.message || "加载账号列表失败");
     } finally {
-      setLoaded(true);
-      void loadConnectionPageRef.current();
+      if (snapshotSeq.current === id) {
+        setLoaded(true);
+        if (forceRefresh) loadConnectionPageRef.current();
+      }
     }
   };
-  useEffect(() => {
-    void load();
-  }, []);
 
-  // 页码/页宽/筛选/排序变化后重新请求当前页；末页被删空时由服务端回写 page 再触发一次。
- useEffect(() => {
-   if (!isConnectionListSegment) return;
-    // 首屏由 load() 的 finally 触发一次，避免挂载时重复请求同一页。
-    if (skipInitialPageFetchRef.current) {
-      skipInitialPageFetchRef.current = false;
-      return;
+  useEffect(() => {
+    if (isConnectionListSegment) void load();
+    else if (activeSegment === "groups") {
+      const id = ++snapshotSeq.current;
+      void api.getSites().then((rows) => {
+        if (snapshotSeq.current === id) setSites(Array.isArray(rows) ? rows : []);
+      }).catch(() => {
+        if (snapshotSeq.current === id) toast.error("加载站点选项失败");
+      });
     }
-   void loadConnectionPageRef.current();
- }, [
-    isConnectionListSegment,
-    effectiveQuery,
-    pagination.page,
-    pagination.pageSize,
-  ]);
+    return () => { snapshotSeq.current += 1; };
+  }, [activeSegment]);
+
+  const pageQuery = buildAccountsPageRequest(effectiveQuery, pagination);
+  const pageKey = JSON.stringify(pageQuery);
+  useEffect(() => {
+    if (!isConnectionListSegment) return;
+    loadConnectionPageRef.current();
+    return () => { pageRequestSeqRef.current += 1; };
+  }, [isConnectionListSegment, pageKey]);
+
 
   // 本地记住的「隐藏已禁用」在首屏回写 URL，保证刷新/分享后回到同一筛选。
   useEffect(() => {
-    if (hideDisabledParam !== null || !storedEnabledOnly) return;
-    updateConnectionQuery({ hideDisabled: true });
+    if (!isConnectionListSegment || hideDisabledParam !== null || !storedEnabledOnly) return;
+    const next = writeConnectionListQuery(location.search, { hideDisabled: true }, { resetPage: false });
+    navigate({ search: next }, { replace: true });
     // 只在挂载时对齐一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -482,12 +394,9 @@ export default function Accounts() {
         order: groupSort.order,
       });
       if (groupLoadSeqRef.current !== requestId) return;
-      setGroupPageItems(result.items as AccountTokenGroupPageRow[]);
+      setGroupPageItems(result.items);
       setGroupPageTotal(result.total);
       setGroupStats(result.stats);
-      if (result.page !== groupPagination.page) {
-        groupPagination.setPage(result.page);
-      }
     } catch (error: any) {
       if (groupLoadSeqRef.current === requestId) {
         toast.error(error?.message || "加载上游分组失败");
@@ -512,40 +421,6 @@ export default function Accounts() {
     }
   };
 
-  /** 服务端分组行（账号 × 分组）映射为表格行模型，渲染层不变。 */
-  const groupPageRows = useMemo<AccountGroupRow[]>(
-    () =>
-      groupPageItems.map((row) => ({
-        key: `${row.accountId}:${row.group || "__status"}`,
-        accountId: row.accountId,
-        accountName: row.accountName,
-        accountStatus: row.accountStatus ?? "",
-        siteId: row.siteId,
-        siteName: row.siteName,
-        sitePlatform: row.platform,
-        groupValue: row.group || "-",
-        groupName: row.group
-          ? row.groupName
-          : row.status === "failed"
-            ? "拉取失败"
-            : "未查询",
-        groupDescription: row.description ?? undefined,
-        rateMultiplier: row.rateMultiplier ?? null,
-        loadStatus:
-          row.status === "ready" || row.status === "stale"
-            ? "loaded"
-            : row.status === "failed"
-              ? "failed"
-              : "pending",
-        errorMessage: row.statusMessage ?? undefined,
-        modelCount: Number(row.modelCount) || 0,
-        modelStatus: row.modelStatus ?? "pending",
-        modelFetchedAt: row.modelFetchedAt ?? null,
-      })),
-    [groupPageItems],
-  );
-  const visibleGroupRows = groupPageRows;
-  const hasGroupSearch = groupSearch.trim().length > 0 || groupModelSearch.trim().length > 0;
   const groupSummary = groupStats
     ? [
         `${groupStats.eligibleAccountCount ?? 0} 账号`,
@@ -568,11 +443,11 @@ export default function Accounts() {
 
   // 分组行由服务端分页返回；关键词/站点/状态/排序全部下推服务端。
   useEffect(() => {
-    if (activeSegment !== "groups" || !loaded) return;
+    if (activeSegment !== "groups") return;
     void loadAccountGroupPage();
+    return () => { groupLoadSeqRef.current += 1; };
   }, [
     activeSegment,
-    loaded,
     groupPagination.page,
     groupPagination.pageSize,
     groupSearch,
@@ -1100,11 +975,15 @@ export default function Accounts() {
     action: "enable" | "disable" | "delete" | "refreshBalance",
     skipDeleteConfirm = false,
   ) => {
-    if (selectedAccountIds.length === 0) return;
+    if (selectedAccountIds.length === 0 || !loaded) return;
     // 仅代理（API Key）连接没有会话能力；余额不可用的连接也刷不出余额，两类都跳过并在提示里回报数量。
     const selectedAccounts = selectedAccountIds
       .map((id) => accounts.find((account) => account.id === id))
       .filter((account): account is (typeof accounts)[number] => !!account);
+    if (selectedAccounts.length !== selectedAccountIds.length) {
+      toast.info("连接信息尚未就绪，请刷新后重试");
+      return;
+    }
     const proxySkippedIds = selectedAccounts
       .filter((account) => resolveAccountCredentialMode(account) === "apikey")
       .map((account) => account.id);
@@ -1211,7 +1090,7 @@ export default function Accounts() {
   useEffect(() => {
     const { accountId, openRebind, openEdit, clearFilters } =
       readFocusAccountIntent(location.search);
-    if (!accountId || !loaded || !isConnectionListSegment) return;
+    if (!accountId || !loaded || !isConnectionListSegment || total === null || pageLoading) return;
 
     // clearFilters=1：先把搜索/筛选写回干净状态，下一轮 effect 再落点，避免「跳到了但被筛掉」。
     if (
@@ -1282,6 +1161,8 @@ export default function Accounts() {
     activeSegment,
     isConnectionListSegment,
     loaded,
+    total,
+    pageLoading,
     location.pathname,
     location.search,
     navigate,
@@ -1306,6 +1187,7 @@ export default function Accounts() {
 
   const connectionSummary = useMemo(() => {
     const total = accounts.length;
+    if (!loaded) return null;
     if (total === 0) return tr("暂无连接");
     const abnormal = accounts.filter((account) => account.status !== "active").length;
     const lowBalance = accounts.filter((account) =>
@@ -1318,23 +1200,12 @@ export default function Accounts() {
     ]
       .filter(Boolean)
       .join(" · ");
-  }, [accounts]);
+  }, [accounts, loaded, lowBalanceThreshold]);
 
-  const groupSiteOptions = useMemo(() => {
-    const seen = new Map<number, string>();
-    for (const account of accounts) {
-      const site = account?.site;
-      if (!site?.id) continue;
-      if (!seen.has(site.id)) seen.set(site.id, site.name || `#${site.id}`);
-    }
-    return [
-      { value: "all", label: "全部站点" },
-      ...[...seen.entries()].map(([id, name]) => ({
-        value: String(id),
-        label: name,
-      })),
-    ];
-  }, [accounts]);
+  const groupSiteOptions = useMemo(() => [
+    { value: "all", label: "全部站点" },
+    ...sites.map((site) => ({ value: String(site.id), label: site.name || `#${site.id}` })),
+  ], [sites]);
 
   const segmentTabs = (
     <div className="accounts-segments" role="tablist" data-testid="accounts-tabs">
@@ -1356,7 +1227,7 @@ export default function Accounts() {
     </div>
   );
 
-const connectionFilters: ToolbarFilter[] = [
+  const connectionFilters: ToolbarFilter[] = [
     {
       key: "health",
       label: "全部连通性",
@@ -1820,379 +1691,21 @@ const connectionFilters: ToolbarFilter[] = [
 
       {activeSegment === "tokens" ? (
         <TokensPanel
-          embedded
           onEmbeddedToolbarChange={setEmbeddedTokenToolbar}
         />
       ) : activeSegment === "groups" ? (
-        <div className="card">
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 12,
-              marginBottom: 14,
-              flexWrap: "wrap",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="badge badge-info" style={{ fontSize: 11 }}>
-                服务端定时刷新
-              </span>
-              <span style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                账号 {groupStats?.eligibleAccountCount ?? 0} 个 · 分组{" "}
-                {groupStats?.groupRowCount ?? 0} 条
-                {(groupStats?.pendingAccountCount ?? 0) > 0
-                  ? ` · 待查询 ${groupStats?.pendingAccountCount} 个账号`
-                  : ""}
-                {(groupStats?.failedAccountCount ?? 0) > 0
-                  ? ` · 失败 ${groupStats?.failedAccountCount} 个账号`
-                  : ""}
-                {groupStats?.lastRefreshAt
-                  ? ` · 上次刷新 ${formatMonthDayTimeLocal(
-                      new Date(groupStats.lastRefreshAt).toISOString(),
-                    )}`
-                  : " · 等待首次刷新"}
-              </span>
-            </div>
-            {(accountGroupsLoading || accountGroupsRefreshing) && (
-              <span
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  fontSize: 12,
-                  color: "var(--color-text-muted)",
-                }}
-              >
-                <span className="spinner spinner-sm" />
-                {accountGroupsLoading ? "加载分组快照..." : "服务端刷新上游分组中..."}
-              </span>
-            )}
-          </div>
-
-          {visibleGroupRows.length > 0 ? (
-            isMobile ? (
-              <div className="mobile-card-list">
-                {visibleGroupRows.map((row) => (
-                  <MobileCard
-                    key={row.key}
-                    title={row.groupName}
-                    headerActions={
-                      <span
-                        className={`badge ${row.loadStatus === "failed" ? "badge-error" : row.loadStatus === "pending" ? "badge-muted" : "badge-success"}`}
-                        style={{ fontSize: 10 }}
-                      >
-                        {row.loadStatus === "failed"
-                          ? "失败"
-                          : row.loadStatus === "pending"
-                            ? "待查询"
-                            : "可用"}
-                      </span>
-                    }
-                  >
-                    <MobileField label="分组值" value={row.groupValue} />
-                    {row.groupId ? (
-                      <MobileField label="分组 ID" value={row.groupId} />
-                    ) : null}
-                    {row.groupDescription ? (
-                      <MobileField
-                        label="分组描述"
-                        stacked
-                        value={row.groupDescription}
-                      />
-                    ) : null}
-                    <MobileField label="倍率" value={formatGroupRateMultiplier(row.rateMultiplier)} />
-                    <MobileField
-                      label="模型数"
-                      value={(
-                        <button
-                          type="button"
-                          className="btn btn-link btn-link-info"
-                          data-testid={`account-group-models-mobile-${row.accountId}-${row.groupValue}`}
-                          disabled={row.modelStatus === "pending"}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setGroupModelsTarget({
-                              accountId: row.accountId,
-                              accountName: row.accountName,
-                              groupValue: row.groupValue,
-                              groupName: row.groupName,
-                              rateMultiplier: row.rateMultiplier,
-                            });
-                          }}
-                        >
-                          {row.modelStatus === "pending" ? "…" : `${row.modelCount} 个`}
-                        </button>
-                      )}
-                    />
-                    <MobileField label="账号" value={`${row.accountName} (#${row.accountId})`} />
-                    <MobileField
-                      label="站点"
-                      value={
-                        <SiteBadgeLink
-                          siteId={row.siteId}
-                          siteName={row.siteName}
-                          siteUrl={row.siteUrl}
-                          badgeStyle={{ fontSize: 11 }}
-                        />
-                      }
-                    />
-                    {row.errorMessage ? (
-                      <MobileField label="错误" stacked value={row.errorMessage} />
-                    ) : null}
-                  </MobileCard>
-                ))}
-              </div>
-            ) : (
-              <table className="data-table accounts-table">
-                <thead>
-                  <tr>
-                    <SortableHeader
-                      label="账号"
-                      field="account"
-                      activeField={groupSort.field}
-                      direction={groupSort.order}
-                      onSort={(field) => handleGroupHeaderSort(field, "asc")}
-                      testId="account-groups-sort-account"
-                    />
-                    <SortableHeader
-                      label="站点"
-                      field="site"
-                      activeField={groupSort.field}
-                      direction={groupSort.order}
-                      onSort={(field) => handleGroupHeaderSort(field, "asc")}
-                      testId="account-groups-sort-site"
-                    />
-                    <th>分组名称</th>
-                    <SortableHeader
-                      label="分组值"
-                      field="group"
-                      activeField={groupSort.field}
-                      direction={groupSort.order}
-                      onSort={(field) => handleGroupHeaderSort(field, "asc")}
-                      testId="account-groups-sort-group"
-                    />
-                    <th>分组描述</th>
-                    <SortableHeader
-                      label="倍率"
-                      field="rateMultiplier"
-                      activeField={groupSort.field}
-                      direction={groupSort.order}
-                      onSort={(field) => handleGroupHeaderSort(field, "desc")}
-                      testId="account-groups-sort-rateMultiplier"
-                    />
-                    <SortableHeader
-                      label="模型数"
-                      field="modelCount"
-                      activeField={groupSort.field}
-                      direction={groupSort.order}
-                      onSort={(field) => handleGroupHeaderSort(field, "desc")}
-                      testId="account-groups-sort-modelCount"
-                    />
-                    <SortableHeader
-                      label="状态"
-                      field="status"
-                      activeField={groupSort.field}
-                      direction={groupSort.order}
-                      onSort={(field) => handleGroupHeaderSort(field, "asc")}
-                      testId="account-groups-sort-status"
-                    />
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleGroupRows.map((row, index) => (
-                    <tr
-                      key={row.key}
-                      className={`animate-slide-up stagger-${Math.min(index + 1, 5)}`}
-                    >
-                      <td>
-                        <div style={{ fontWeight: 600 }}>
-                          {row.accountName}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 11,
-                            color: "var(--color-text-muted)",
-                          }}
-                        >
-                          #{row.accountId}
-                          {row.accountStatus ? ` · ${row.accountStatus}` : ""}
-                        </div>
-                      </td>
-                      <td>
-                        <SiteBadgeLink
-                          siteId={row.siteId}
-                          siteName={row.siteName}
-                          siteUrl={row.siteUrl}
-                          badgeStyle={{ fontSize: 11 }}
-                        />
-                      </td>
-                      <td style={{ color: "var(--color-text-primary)" }}>
-                        <div style={{ fontWeight: 600 }}>{row.groupName}</div>
-                        {row.groupId ? (
-                          <div
-                            style={{
-                              fontSize: 11,
-                              color: "var(--color-text-muted)",
-                              fontFamily: "var(--font-mono)",
-                            }}
-                          >
-                            ID: {row.groupId}
-                          </div>
-                        ) : null}
-                      </td>
-                      <td style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
-                        {row.groupValue}
-                      </td>
-                      <td
-                        style={{
-                          maxWidth: 240,
-                          fontSize: 12,
-                          color: row.groupDescription
-                            ? "var(--color-text-secondary)"
-                            : "var(--color-text-muted)",
-                        }}
-                      >
-                        {row.groupDescription ? (
-                          <span
-                            style={{
-                              display: "block",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                            data-tooltip={row.groupDescription}
-                          >
-                            {row.groupDescription}
-                          </span>
-                        ) : (
-                          "-"
-                        )}
-                      </td>
-                      <td style={{ fontVariantNumeric: "tabular-nums" }}>
-                        {formatGroupRateMultiplier(row.rateMultiplier)}
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-link btn-link-info"
-                          data-testid={`account-group-models-${row.accountId}-${row.groupValue}`}
-                          disabled={row.modelStatus === "pending"}
-                          title={
-                            row.modelStatus === "pending"
-                              ? "后台正在拉取该分组的模型"
-                              : row.modelStatus === "unavailable"
-                                ? "上游没有提供该分组的模型目录"
-                                : "查看该分组的模型清单"
-                          }
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setGroupModelsTarget({
-                              accountId: row.accountId,
-                              accountName: row.accountName,
-                              groupValue: row.groupValue,
-                              groupName: row.groupName,
-                              rateMultiplier: row.rateMultiplier,
-                            });
-                          }}
-                        >
-                          {row.modelStatus === "pending"
-                            ? "…"
-                            : `${row.modelCount} 个`}
-                        </button>
-                      </td>
-                      <td>
-                        <span
-                          className={`badge ${row.loadStatus === "failed" ? "badge-error" : row.loadStatus === "pending" ? "badge-muted" : "badge-success"}`}
-                          style={{ fontSize: 11 }}
-                          data-tooltip={row.errorMessage || undefined}
-                        >
-                          {row.loadStatus === "failed"
-                            ? "拉取失败"
-                            : row.loadStatus === "pending"
-                              ? "待查询"
-                              : "可用"}
-                        </span>
-                        {row.errorMessage ? (
-                          <div
-                            style={{
-                              marginTop: 4,
-                              maxWidth: 260,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                              fontSize: 11,
-                              color: "var(--color-text-muted)",
-                            }}
-                            data-tooltip={row.errorMessage}
-                          >
-                            {row.errorMessage}
-                          </div>
-                        ) : null}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )
-          ) : (
-            <div className="empty-state">
-              <svg
-                className="empty-state-icon"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={1}
-                  d="M4 6h16M4 12h16M4 18h7"
-                />
-              </svg>
-              <div className="empty-state-title">
-                {accountGroupsLoading
-                  ? "正在加载分组快照"
-                  : hasGroupSearch
-                    ? "未找到匹配分组"
-                    : groupPageTotal > 0
-                      ? "暂无可用分组"
-                      : "等待加载分组快照"}
-              </div>
-              <div className="empty-state-desc">
-                {hasGroupSearch
-                  ? "请调整关键词，支持账号、站点、分组名称和值查询"
-                  : (groupStats?.eligibleAccountCount ?? 0) > 0
-                    ? "分组结果由服务端定时从上游刷新并持久化，进入页面直接读取缓存；也可点「刷新上游分组」立即更新。"
-                    : "当前没有可查询分组的 Session 连接。"}
-              </div>
-              {hasGroupSearch && (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{
-                    marginTop: 12,
-                    border: "1px solid var(--color-border)",
-                  }}
-                  onClick={() => setGroupSearch("")}
-                >
-                  清空关键词
-                </button>
-              )}
-            </div>
-          )}
-          {groupPageTotal > 0 && (
-            <PaginationBar
-              page={groupPagination.page}
-              pageSize={groupPagination.pageSize}
-              total={groupPageTotal}
-              onPageChange={groupPagination.setPage}
-              onPageSizeChange={groupPagination.setPageSize}
-              disabled={accountGroupsLoading}
-            />
-          )}
-        </div>
+        <AccountGroupsPanel
+          groupPageItems={groupPageItems}
+          groupStats={groupStats}
+          groupPageTotal={groupPageTotal}
+          groupPagination={groupPagination}
+          groupSort={groupSort}
+          handleGroupHeaderSort={handleGroupHeaderSort}
+          accountGroupsLoading={accountGroupsLoading}
+          accountGroupsRefreshing={accountGroupsRefreshing}
+          hasGroupSearch={toolbarDirty}
+          onReset={handleToolbarReset}
+        />
       ) : (
         <>
 
@@ -2982,11 +2495,11 @@ const connectionFilters: ToolbarFilter[] = [
                 )}
               </div>
             )}
-            {isConnectionListSegment && pageTotal > 0 && (
+      {isConnectionListSegment && total !== null && total > 0 && (
               <PaginationBar
                 page={pagination.page}
                 pageSize={pagination.pageSize}
-                total={pageTotal}
+          total={total}
                 onPageChange={pagination.setPage}
                 onPageSizeChange={pagination.setPageSize}
                 disabled={pageLoading}
@@ -3030,11 +2543,6 @@ const connectionFilters: ToolbarFilter[] = [
             toast.error(err?.message || "删除失败");
           }
         }}
-      />
-
-      <GroupModelsModal
-        target={groupModelsTarget}
-        onClose={() => setGroupModelsTarget(null)}
       />
     </div>
   );

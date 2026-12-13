@@ -1,4 +1,4 @@
-﻿import React, { Suspense, lazy, useState, useEffect, useRef, useSyncExternalStore } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef, useSyncExternalStore } from 'react';
 import { Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom';
 import { ToastProvider, useToast } from './components/Toast.js';
 import SearchModal from './components/SearchModal.js';
@@ -22,7 +22,6 @@ import CenteredModal from './components/CenteredModal.js';
 const Dashboard = lazy(() => import('./pages/Dashboard.js'));
 const Sites = lazy(() => import('./pages/Sites.js'));
 const Accounts = lazy(() => import('./pages/Accounts.js'));
-const Tokens = lazy(() => import('./pages/Tokens.js'));
 const CheckinLog = lazy(() => import('./pages/CheckinLog.js'));
 const TokenRoutes = lazy(() => import('./pages/TokenRoutes.js'));
 const ProxyLogs = lazy(() => import('./pages/ProxyLogs.js'));
@@ -41,6 +40,19 @@ const CustomerBalances = lazy(() => import('./pages/CustomerBalances.js'));
 const Features = lazy(() => import('./pages/Features.js'));
 
 type ThemeMode = 'system' | 'light' | 'dark';
+
+function ProfileAvatar({ src, name }: { src: string; name: string }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (failedUrl === src) return <span translate="no">{Array.from(name.trim())[0] || 'π'}</span>;
+  return (
+    <img
+      src={src}
+      alt={name}
+      onError={() => setFailedUrl(src)}
+      style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }}
+    />
+  );
+}
 
 type UserProfile = {
   name: string;
@@ -350,11 +362,7 @@ function UserProfileModal({
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 2 }}>
         <div className="topbar-avatar" style={{ width: 40, height: 40, fontSize: 14 }}>
-          <img
-            src={avatarUrl}
-            alt={name.trim() || 'avatar'}
-            style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }}
-          />
+          <ProfileAvatar src={avatarUrl} name={name.trim() || 'avatar'} />
         </div>
         <div style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>{t('右上角头像实时预览')}</div>
       </div>
@@ -737,11 +745,7 @@ function AppShell({ session }: { session: AuthSession }) {
                 setShowThemeMenu(false);
               }}
             >
-              <img
-                src={avatarUrl}
-                alt={displayName}
-                style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }}
-              />
+              <ProfileAvatar src={avatarUrl} name={displayName} />
             </button>
             {userMenuPresence.shouldRender && (
               <div className={`user-dropdown ${userMenuPresence.isVisible ? '' : 'is-closing'}`.trim()}>
@@ -851,7 +855,6 @@ function AppShell({ session }: { session: AuthSession }) {
                 <Route path="/customer-balances" element={<CustomerBalances />} />
                 <Route path="/accounts" element={<Accounts />} />
                 <Route path="/oauth" element={<OAuthManagement />} />
-                <Route path="/tokens" element={<Tokens />} />
                 <Route path="/checkin" element={<CheckinLog />} />
                 <Route path="/routes" element={<TokenRoutes />} />
                 <Route path="/logs" element={<ProxyLogs />} />

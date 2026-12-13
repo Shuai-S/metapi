@@ -1,3 +1,4 @@
+import PageHeader from '../../components/PageHeader.js';
 import React, { useEffect, useRef, useState } from 'react';
 import ModernSelect from '../../components/ModernSelect.js';
 import ResponsiveFilterPanel from '../../components/ResponsiveFilterPanel.js';
@@ -20,6 +21,7 @@ export type ToolbarFilter = {
   options: ToolbarOption[];
   onChange: (next: string) => void;
   width?: number;
+  searchPlaceholder?: string;
   testId?: string;
 };
 
@@ -117,6 +119,9 @@ export default function ListToolbar({
         onChange={filter.onChange}
         options={filter.options}
         placeholder={filter.label}
+        aria-label={filter.label}
+        searchable={Boolean(filter.searchPlaceholder)}
+        searchPlaceholder={filter.searchPlaceholder}
         data-testid={filter.testId ?? `${testIdPrefix}-filter-${filter.key}`}
       />
     </div>
@@ -277,6 +282,9 @@ export default function ListToolbar({
             onChange={filter.onChange}
             options={filter.options}
             placeholder={filter.label}
+            aria-label={filter.label}
+            searchable={Boolean(filter.searchPlaceholder)}
+            searchPlaceholder={filter.searchPlaceholder}
           />
         </div>
       ))}
@@ -338,32 +346,32 @@ export default function ListToolbar({
 
   return (
     <div className="list-toolbar" data-testid={`${testIdPrefix}-toolbar`}>
-      <div className="page-header list-toolbar-head">
-        <div className="list-toolbar-title-group">
-          <h2 className="page-title">{title}</h2>
-          {summary ? (
-            <div className="list-toolbar-summary" data-testid={`${testIdPrefix}-summary`}>
-              {summary}
-            </div>
-          ) : null}
-        </div>
-        {/* 页签与标题同一行：查询控件独占下一行，窄屏换行时不会把页签挤到半空。 */}
+      <PageHeader
+        title={title}
+        description={summary ? <span className="list-toolbar-summary" data-testid={`${testIdPrefix}-summary`}>{summary}</span> : null}
+        className="list-toolbar-head"
+        actionsClassName="accounts-page-actions"
+        actions={primary || isMobile ? (
+          <>
+            {primary}
+            {isMobile && (
+              <button
+                type="button"
+                className="btn btn-ghost list-toolbar-mobile-trigger"
+                data-testid={`${testIdPrefix}-mobile-filter-trigger`}
+                onClick={() => setPanelOpen(true)}
+              >
+                筛选
+              </button>
+            )}
+          </>
+        ) : null}
+      >
         <div className="list-toolbar-tabs">{tabs}</div>
-        {primary ? <div className="page-actions accounts-page-actions">{primary}</div> : null}
-      </div>
+      </PageHeader>
 
-      <div className="list-toolbar-row">
-        {isMobile ? (
-          <button
-            type="button"
-            className="btn btn-ghost list-toolbar-mobile-trigger"
-            style={{ border: '1px solid var(--color-border)' }}
-            data-testid={`${testIdPrefix}-mobile-filter-trigger`}
-            onClick={() => setPanelOpen(true)}
-          >
-            筛选
-          </button>
-        ) : (
+      {!isMobile && (
+        <div className="list-toolbar-row">
           <div className="list-toolbar-query">
             <div className="list-toolbar-search-group">
               {searchNode(search.testId)}
@@ -374,8 +382,8 @@ export default function ListToolbar({
             {moreNode}
             {resetNode}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       <ResponsiveFilterPanel
         isMobile={isMobile}

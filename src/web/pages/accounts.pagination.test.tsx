@@ -8,6 +8,7 @@ import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 const { apiMock, toastMock } = vi.hoisted(() => ({
   apiMock: {
     getAccounts: vi.fn(),
+    getAccountTokenGroupPage: vi.fn(),
     getAccountsSnapshot: vi.fn(),
     getAccountsPage: vi.fn(),
     getSites: vi.fn(),
@@ -130,6 +131,26 @@ describe('Accounts connection list pagination', () => {
   });
 
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('组列表深链直接请求第 3 页，无需等待账号快照', async () => {
+    apiMock.getAccountTokenGroupPage.mockResolvedValue({ items: [], total: 90, page: 3, pageSize: 20 });
+    const root = await renderPage('/accounts?tab=groups&page=3');
+    try {
+      expect(apiMock.getAccountsSnapshot).not.toHaveBeenCalled();
+      expect(apiMock.getAccountTokenGroupPage).toHaveBeenCalledTimes(1);
+      expect(apiMock.getAccountTokenGroupPage).toHaveBeenCalledWith(expect.objectContaining({ page: 3, pageSize: 20 }));
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('摘要未返回时当前页仍可先显示', async () => {
+    const calls = installPageServer([sessionAccount(1)]);
+    apiMock.getAccountsSnapshot.mockImplementationOnce(() => new Promise(() => {}));
+    const root = await renderPage('/accounts');
+    try {
+      expect(calls).toHaveLength(1);
+      expect(collectText(root.root)).toContain('user1');
+    } finally { act(() => root.unmount()); }
+  });
 
   it('pushes page, pageSize, q, sort, order, siteId and hideDisabled into the page request', async () => {
     const calls = installPageServer(Array.from({ length: 30 }, (_, index) => sessionAccount(index + 1)));

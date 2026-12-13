@@ -8,6 +8,8 @@ import { BrandGlyph, getBrand, type BrandInfo } from '../components/BrandIcon.js
 import { useToast } from '../components/Toast.js';
 import ModernSelect from '../components/ModernSelect.js';
 import { MobileCard, MobileField } from '../components/MobileCard.js';
+import PageHeader from '../components/PageHeader.js';
+import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js';
 import ResponsiveFilterPanel from '../components/ResponsiveFilterPanel.js';
 import { useIsMobile } from '../components/useIsMobile.js';
 import { tr } from '../i18n.js';
@@ -864,6 +866,12 @@ export default function TokenRoutes() {
     );
   }, [filteredRoutes]);
 
+  const actionableRouteIds = useMemo(
+    () => Array.from(selectedRouteIds).filter((id) => selectableRouteIds.has(id)),
+    [selectedRouteIds, selectableRouteIds],
+  );
+  const batchUpdateDisabled = actionableRouteIds.length === 0 || batchUpdatingRoutes;
+
   const toggleBatchSelectMode = () => {
     setBatchSelectMode((prev) => {
       if (prev) setSelectedRouteIds(new Set());
@@ -889,7 +897,7 @@ export default function TokenRoutes() {
   };
 
   const handleBatchUpdateRoutes = async (action: 'enable' | 'disable') => {
-    const ids = Array.from(selectedRouteIds).filter((id) => selectableRouteIds.has(id));
+    const ids = actionableRouteIds;
     if (ids.length === 0) {
       toast.info('请先选择要操作的路由');
       return;
@@ -1010,12 +1018,14 @@ export default function TokenRoutes() {
 
   const handleCreateTokenForMissingAccount = (accountId: number, modelName: string) => {
     if (!Number.isFinite(accountId) || accountId <= 0) return;
-    const params = new URLSearchParams();
-    params.set('create', '1');
-    params.set('accountId', String(accountId));
-    params.set('model', modelName);
-    params.set('from', 'routes');
-    navigate(`/tokens?${params.toString()}`);
+    const params = new URLSearchParams({
+      tab: 'tokens',
+      create: '1',
+      accountId: String(accountId),
+      model: modelName,
+      from: 'routes',
+    });
+    navigate(`/accounts?${params}`);
   };
 
   const handleDeleteChannel = async (channelId: number, routeId: number) => {
@@ -1483,11 +1493,106 @@ export default function TokenRoutes() {
     await load();
   };
 
+  const routeFilters = (
+    <RouteFilterBar
+      totalRouteCount={baseFilteredRoutes.length}
+      activeBrand={activeBrand}
+      setActiveBrand={setActiveBrand}
+      activeSite={activeSite}
+      setActiveSite={setActiveSite}
+      activeEndpointType={activeEndpointType}
+      setActiveEndpointType={setActiveEndpointType}
+      activeGroupFilter={activeGroupFilter}
+      setActiveGroupFilter={setActiveGroupFilter}
+      enabledFilter={enabledFilter}
+      setEnabledFilter={setEnabledFilter}
+      enabledCounts={enabledCounts}
+      brandList={brandList}
+      siteList={siteList}
+      endpointTypeList={endpointTypeList}
+      groupRouteList={groupRouteList}
+      collapsed={!isMobile && filterCollapsed}
+      onToggle={() => {
+        if (isMobile) {
+          setShowFilters(false);
+          return;
+        }
+        if (filterCollapsed) loadCandidates();
+        setFilterCollapsed((prev) => !prev);
+      }}
+    />
+  );
+
   return (
     <div className="animate-fade-in" style={{ minHeight: 400 }}>
-      {/* Toolbar: search + sort + actions */}
+      <PageHeader
+        title={tr('模型路由')}
+        actions={(
+          <>
+            <button
+              onClick={handleRefreshRouteDecisions}
+              disabled={loadingDecision}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '7px 12px' }}
+            >
+              {loadingDecision ? (
+                <><span className="spinner spinner-sm" /> {tr('刷新中...')}</>
+              ) : (
+                tr('刷新选中概率')
+              )}
+            </button>
+
+            <button
+              onClick={handleRebuild}
+              disabled={rebuilding}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '7px 12px' }}
+            >
+              {rebuilding ? (
+                <><span className="spinner spinner-sm" /> {tr('重建中...')}</>
+              ) : (
+                tr('自动重建')
+              )}
+            </button>
+
+            <button
+              onClick={() => {
+                loadCandidates();
+                resetRouteForm();
+                setShowManual(true);
+              }}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '7px 12px' }}
+            >
+              {tr('新建群组')}
+            </button>
+
+            <button
+              onClick={toggleBatchSelectMode}
+              className={`btn ${batchSelectMode ? 'btn-primary' : 'btn-ghost'}`}
+              style={{ border: '1px solid var(--color-border)', padding: '7px 12px' }}
+            >
+              {batchSelectMode ? tr('退出批量') : tr('批量操作')}
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={showZeroChannelRoutes}
+              onClick={() => {
+                if (!showZeroChannelRoutes) loadCandidates();
+                setShowZeroChannelRoutes((prev) => !prev);
+              }}
+              className="btn btn-ghost"
+              style={{ border: '1px solid var(--color-border)', padding: '7px 12px' }}
+            >
+              {showZeroChannelRoutes ? tr('隐藏 0 通道路由') : tr('显示 0 通道路由')}
+            </button>
+          </>
+        )}
+      />
+
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
-        <div className="toolbar-search" style={{ minWidth: 220, flex: 1, maxWidth: 360 }}>
+        <div className="toolbar-search" style={{ minWidth: 0, flex: '1 1 220px', maxWidth: isMobile ? '100%' : 360 }}>
           <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path
               strokeLinecap="round"
@@ -1503,7 +1608,7 @@ export default function TokenRoutes() {
           />
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', minWidth: 0 }}>
           <div style={{ minWidth: 128 }}>
             <ModernSelect
               size="sm"
@@ -1532,138 +1637,24 @@ export default function TokenRoutes() {
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, borderLeft: '1px solid var(--color-border)', paddingLeft: 8 }}>
-          <button
-            onClick={handleRefreshRouteDecisions}
-            disabled={loadingDecision}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '7px 12px' }}
-          >
-            {loadingDecision ? (
-              <><span className="spinner spinner-sm" /> {tr('刷新中...')}</>
-            ) : (
-              tr('刷新选中概率')
-            )}
-          </button>
-
-          <button
-            onClick={handleRebuild}
-            disabled={rebuilding}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '7px 12px' }}
-          >
-            {rebuilding ? (
-              <><span className="spinner spinner-sm" /> {tr('重建中...')}</>
-            ) : (
-              tr('自动重建')
-            )}
-          </button>
-
-          <button
-            onClick={() => {
-              loadCandidates();
-              resetRouteForm();
-              setShowManual(true);
-            }}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '7px 12px' }}
-          >
-            {tr('新建群组')}
-          </button>
-
-          <button
-            onClick={toggleBatchSelectMode}
-            className={`btn ${batchSelectMode ? 'btn-primary' : 'btn-ghost'}`}
-            style={{ border: '1px solid var(--color-border)', padding: '7px 12px' }}
-          >
-            {batchSelectMode ? tr('退出批量') : tr('批量操作')}
-          </button>
-
-          <button
-            type="button"
-            aria-pressed={showZeroChannelRoutes}
-            onClick={() => {
-              if (!showZeroChannelRoutes) loadCandidates();
-              setShowZeroChannelRoutes((prev) => !prev);
-            }}
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '7px 12px' }}
-          >
-            {showZeroChannelRoutes ? tr('隐藏 0 通道路由') : tr('显示 0 通道路由')}
-          </button>
-        </div>
-
         <span className="badge badge-info" style={{ fontSize: 12, fontWeight: 500, marginLeft: 'auto' }}>
           {tr('共')} {filteredRoutes.length} {tr('条路由')}
         </span>
       </div>
 
-      {/* Collapsible filter panel */}
       <ResponsiveFilterPanel
         isMobile={isMobile}
         mobileOpen={showFilters}
         onMobileClose={() => setShowFilters(false)}
         mobileTitle={tr('筛选路由')}
-        mobileTriggerWrapperClassName=""
-        mobileTrigger={(
-          <button
-            className="btn btn-ghost"
-            style={{ border: '1px solid var(--color-border)', padding: '7px 12px', marginBottom: 8 }}
-            onClick={() => {
-              loadCandidates();
-              setShowFilters(true);
-            }}
-          >
-            {tr('筛选')}
-          </button>
-        )}
-        mobileContent={(
-          <RouteFilterBar
-            totalRouteCount={baseFilteredRoutes.length}
-            activeBrand={activeBrand}
-            setActiveBrand={setActiveBrand}
-            activeSite={activeSite}
-            setActiveSite={setActiveSite}
-            activeEndpointType={activeEndpointType}
-            setActiveEndpointType={setActiveEndpointType}
-            activeGroupFilter={activeGroupFilter}
-            setActiveGroupFilter={setActiveGroupFilter}
-            enabledFilter={enabledFilter}
-            setEnabledFilter={setEnabledFilter}
-            enabledCounts={enabledCounts}
-            brandList={brandList}
-            siteList={siteList}
-            endpointTypeList={endpointTypeList}
-            groupRouteList={groupRouteList}
-            collapsed={false}
-            onToggle={() => setShowFilters(false)}
-          />
-        )}
-        desktopContent={(
-          <RouteFilterBar
-            totalRouteCount={baseFilteredRoutes.length}
-            activeBrand={activeBrand}
-            setActiveBrand={setActiveBrand}
-            activeSite={activeSite}
-            setActiveSite={setActiveSite}
-            activeEndpointType={activeEndpointType}
-            setActiveEndpointType={setActiveEndpointType}
-            activeGroupFilter={activeGroupFilter}
-            setActiveGroupFilter={setActiveGroupFilter}
-            enabledFilter={enabledFilter}
-            setEnabledFilter={setEnabledFilter}
-            enabledCounts={enabledCounts}
-            brandList={brandList}
-            siteList={siteList}
-            endpointTypeList={endpointTypeList}
-            groupRouteList={groupRouteList}
-            collapsed={filterCollapsed}
-            onToggle={() => {
-              if (filterCollapsed) loadCandidates();
-              setFilterCollapsed((prev) => !prev);
-            }}
-          />
-        )}
+        onMobileOpen={() => {
+          loadCandidates();
+          setShowFilters(true);
+        }}
+        mobileTriggerLabel={tr('筛选')}
+        mobileTriggerWrapperStyle={{ marginBottom: 8 }}
+        mobileContent={routeFilters}
+        desktopContent={routeFilters}
       />
 
       {/* Manual route panel */}
@@ -1682,34 +1673,35 @@ export default function TokenRoutes() {
         onCancel={handleCancelEditRoute}
       />
 
-      {/* Route card grid */}
-      {/* Batch selection floating bar */}
       {batchSelectMode && (
-        <div className="route-batch-bar">
-          <span style={{ fontSize: 13, fontWeight: 500 }}>
-            {tr('已选择')} <b>{selectedRouteIds.size}</b> / {selectableRouteIds.size} {tr('条路由')}
-          </span>
+        <ResponsiveBatchActionBar
+          isMobile={isMobile}
+          desktopClassName="route-batch-bar"
+          desktopStyle={{ padding: '8px 10px' }}
+          infoStyle={{ fontWeight: 500 }}
+          info={(
+            <>{tr('已选择')} <b>{actionableRouteIds.length}</b> / {selectableRouteIds.size} {tr('条路由')}</>
+          )}
+        >
           <button className="btn btn-ghost" style={{ padding: '4px 12px', fontSize: 12 }} onClick={selectAllRoutes}>{tr('全选')}</button>
           <button className="btn btn-ghost" style={{ padding: '4px 12px', fontSize: 12 }} onClick={deselectAllRoutes}>{tr('取消全选')}</button>
-          <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
-            <button
-              className="btn btn-ghost"
-              style={{ padding: '6px 16px', fontSize: 13 }}
-              disabled={selectedRouteIds.size === 0 || batchUpdatingRoutes}
-              onClick={() => handleBatchUpdateRoutes('disable')}
-            >
-              {batchUpdatingRoutes ? <><span className="spinner spinner-sm" /> {tr('处理中...')}</> : tr('批量禁用')}
-            </button>
-            <button
-              className="btn btn-primary"
-              style={{ padding: '6px 16px', fontSize: 13 }}
-              disabled={selectedRouteIds.size === 0 || batchUpdatingRoutes}
-              onClick={() => handleBatchUpdateRoutes('enable')}
-            >
-              {batchUpdatingRoutes ? <><span className="spinner spinner-sm" /> {tr('处理中...')}</> : tr('批量启用')}
-            </button>
-          </div>
-        </div>
+          <button
+            className="btn btn-ghost"
+            style={{ padding: '6px 16px', fontSize: 13, marginLeft: isMobile ? undefined : 'auto' }}
+            disabled={batchUpdateDisabled}
+            onClick={() => handleBatchUpdateRoutes('disable')}
+          >
+            {batchUpdatingRoutes ? <><span className="spinner spinner-sm" /> {tr('处理中...')}</> : tr('批量禁用')}
+          </button>
+          <button
+            className="btn btn-primary"
+            style={{ padding: '6px 16px', fontSize: 13 }}
+            disabled={batchUpdateDisabled}
+            onClick={() => handleBatchUpdateRoutes('enable')}
+          >
+            {batchUpdatingRoutes ? <><span className="spinner spinner-sm" /> {tr('处理中...')}</> : tr('批量启用')}
+          </button>
+        </ResponsiveBatchActionBar>
       )}
 
       <div className={isMobile ? 'mobile-card-list' : 'route-card-grid'}>
