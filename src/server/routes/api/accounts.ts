@@ -11,7 +11,10 @@ import { and, eq } from "drizzle-orm";
 import { refreshBalance } from "../../services/balanceService.js";
 import { getAdapter } from "../../services/platforms/index.js";
 import {
+  batchUpdateAccounts,
   convergeAccountMutation,
+  deleteAccount,
+  isAccountBatchAction,
   rebuildRoutesBestEffort,
 } from "../../services/accountMutationWorkflow.js";
 import {
@@ -45,6 +48,7 @@ import { createRateLimitGuard } from "../../middleware/requestRateLimit.js";
 import {
   getAccountsPage,
   getAccountsSnapshot,
+  projectAccountListMetadata,
   buildCapabilitiesForAccount,
   buildCapabilitiesFromCredentialMode,
   resolveStoredCredentialMode,
@@ -386,6 +390,9 @@ export async function accountsRoutes(app: FastifyInstance) {
         forceRefresh: request.query.view === "management" || parseQueryFlag(request.query.refresh),
       });
       reply.header("x-accounts-snapshot-cache", snapshot.cacheStatus);
+      if (request.query.view === "list") {
+        return { generatedAt: snapshot.generatedAt, ...projectAccountListMetadata(snapshot.payload) };
+      }
       if (request.query.view === "management") {
         reply.header("Cache-Control", "no-store");
         return { generatedAt: snapshot.generatedAt, accounts: snapshot.payload.accounts.map(projectManagementAccount) };
@@ -1379,8 +1386,7 @@ export async function accountsRoutes(app: FastifyInstance) {
     "/api/accounts/:id",
     async (request) => {
       const id = parseInt(request.params.id);
-      await db.delete(schema.accounts).where(eq(schema.accounts.id, id)).run();
-      await rebuildRoutesBestEffort();
+      await deleteAccount(id);
       return { success: true };
     },
   );
@@ -1396,72 +1402,12 @@ export async function accountsRoutes(app: FastifyInstance) {
     if (ids.length === 0) {
       return reply.code(400).send({ message: "ids is required" });
     }
-    if (!["enable", "disable", "delete", "refreshBalance"].includes(action)) {
+    if (!isAccountBatchAction(action)) {
       return reply.code(400).send({ message: "Invalid action" });
     }
 
-    const successIds: number[] = [];
-    const failedItems: Array<{ id: number; message: string }> = [];
-    let shouldRebuildRoutes = false;
-
-    for (const id of ids) {
-      try {
-        if (action === "refreshBalance") {
-          const result = await refreshBalance(id);
-          if (!result) {
-            failedItems.push({
-              id,
-              message: "Account not found or balance refresh unsupported",
-            });
-            continue;
-          }
-          successIds.push(id);
-          continue;
-        }
-
-        const existing = await db
-          .select()
-          .from(schema.accounts)
-          .where(eq(schema.accounts.id, id))
-          .get();
-        if (!existing) {
-          failedItems.push({ id, message: "Account not found" });
-          continue;
-        }
-
-        if (action === "delete") {
-          await db
-            .delete(schema.accounts)
-            .where(eq(schema.accounts.id, id))
-            .run();
-          shouldRebuildRoutes = true;
-        } else {
-          const nextStatus = action === "enable" ? "active" : "disabled";
-          await db
-            .update(schema.accounts)
-            .set({ status: nextStatus, updatedAt: new Date().toISOString() })
-            .where(eq(schema.accounts.id, id))
-            .run();
-        }
-
-        successIds.push(id);
-      } catch (error: any) {
-        failedItems.push({
-          id,
-          message: error?.message || "Batch operation failed",
-        });
-      }
-    }
-
-    if (shouldRebuildRoutes) {
-      await rebuildRoutesBestEffort();
-    }
-
-    return {
-      success: true,
-      successIds,
-      failedItems,
-    };
+    const { successIds, failedItems } = await batchUpdateAccounts(ids, action);
+    return { success: true, successIds, failedItems };
   });
 
   app.post<{ Body: unknown }>(

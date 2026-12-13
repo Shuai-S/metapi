@@ -80,6 +80,16 @@ export type AccountsSnapshotPayload = {
   sites: Array<typeof schema.sites.$inferSelect>;
 };
 
+/** 列表仅需排序、选择、汇总与站点选项，明细由分页接口提供。 */
+export function projectAccountListMetadata(snapshot: AccountsSnapshotPayload) {
+  return {
+    accounts: snapshot.accounts.map(({ id, isPinned, sortOrder, balance, status, credentialMode, capabilities }) => ({
+      id, isPinned, sortOrder, balance, status, credentialMode, capabilities,
+    })),
+    sites: snapshot.sites.map(({ id, name, platform, url }) => ({ id, name, platform, url })),
+  };
+}
+
 const ACCOUNTS_SNAPSHOT_TTL_MS = 15_000;
 const accountsSnapshotPersistence =
   createAdminSnapshotPersistence<AccountsSnapshotPayload>({

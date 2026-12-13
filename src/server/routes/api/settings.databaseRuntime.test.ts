@@ -2,7 +2,7 @@ import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import { withConfig } from '../../test-fixtures/withConfig.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
 type DbModule = typeof import('../../db/index.js');
 
@@ -72,6 +72,37 @@ describe('settings database runtime config api', () => {
     const dbUrl = await db.select().from(schema.settings).where(eq(schema.settings.key, 'db_url')).get();
     expect(dbType?.value).toBe(JSON.stringify('postgres'));
     expect(dbUrl?.value).toBe(JSON.stringify('postgres://metapi:secret@127.0.0.1:5432/postgres'));
+  });
+
+  it('records a database settings event without the connection string', async () => {
+    const response = await app.inject({
+      method: 'PUT', url: '/api/settings/database/runtime',
+      payload: { dialect: 'mysql', connectionString: 'mysql://user@db.example.com:3306/example', ssl: true },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(await db.select().from(schema.events).all()).toMatchObject([{
+      type: 'status', level: 'info', relatedType: 'settings',
+      title: '数据库运行配置已更新', message: '已保存运行数据库配置：mysql (SSL)（重启后生效）',
+      createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/),
+    }]);
+  });
+
+  it('keeps the saved config and a successful response if event logging fails', async () => {
+    await db.run(sql`CREATE TRIGGER fail_settings_event BEFORE INSERT ON events
+      BEGIN SELECT RAISE(ABORT, 'event failure'); END`);
+    try {
+      const response = await app.inject({
+        method: 'PUT', url: '/api/settings/database/runtime',
+        payload: { dialect: 'sqlite', connectionString: 'target.db' },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json()).toMatchObject({ success: true });
+      expect(await db.select().from(schema.events).all()).toHaveLength(0);
+      const saved = await db.select().from(schema.settings).where(eq(schema.settings.key, 'db_url')).get();
+      expect(saved?.value).toBe(JSON.stringify('target.db'));
+    } finally {
+      await db.run(sql`DROP TRIGGER fail_settings_event`);
+    }
   });
 
   it('rejects invalid runtime database config payload', async () => {

@@ -34,7 +34,7 @@ import {
   parseBackupWebdavConfigPayload,
   parseBackupWebdavExportPayload,
 } from '../../contracts/settingsRoutePayloads.js';
-import { formatUtcSqlDateTime } from '../../services/localTimeService.js';
+import { appendSettingsEvent } from '../../services/settingsEventService.js';
 import { getRequestClientIp } from '../../middleware/auth.js';
 import { normalizeSiteProxyUrl, withExplicitProxyRequestInit } from '../../services/siteProxy.js';
 import { performFactoryReset } from '../../services/factoryResetService.js';
@@ -62,25 +62,6 @@ const DB_URL_SETTING_KEY = 'db_url';
 const DB_SSL_SETTING_KEY = 'db_ssl';
 const SYSTEM_PROXY_TEST_PROBE_URL = 'https://www.gstatic.com/generate_204';
 const SYSTEM_PROXY_TEST_TIMEOUT_MS = 15_000;
-
-async function appendSettingsEvent(input: {
-  type: 'checkin' | 'balance' | 'proxy' | 'status' | 'token';
-  title: string;
-  message: string;
-  level?: 'info' | 'warning' | 'error';
-}) {
-  try {
-    const createdAt = formatUtcSqlDateTime(new Date());
-    await db.insert(schema.events).values({
-      type: input.type,
-      title: input.title,
-      message: input.message,
-      level: input.level || 'info',
-      relatedType: 'settings',
-      createdAt,
-    }).run();
-  } catch { }
-}
 
 function extractNestedErrorMessages(error: unknown): string[] {
   const messages: string[] = [];
@@ -397,7 +378,7 @@ export async function settingsRoutes(app: FastifyInstance) {
       }
 
       const result = await migrateCurrentDatabase(parsedBody.data);
-      appendSettingsEvent({
+      void appendSettingsEvent({
         type: 'status',
         title: '数据库迁移已完成',
         message: `目标 ${result.dialect}，已迁移站点 ${result.rows.sites}、账号 ${result.rows.accounts}、令牌 ${result.rows.accountTokens}、路由 ${result.rows.tokenRoutes}、通道 ${result.rows.routeChannels}、设置 ${result.rows.settings}`,
@@ -548,7 +529,7 @@ export async function settingsRoutes(app: FastifyInstance) {
   app.post('/api/settings/maintenance/clear-usage', async () => {
     const { deletedProxyLogs } = await clearUsageData();
 
-    appendSettingsEvent({
+    void appendSettingsEvent({
       type: 'status',
       title: '占用统计与使用日志已清理',
       message: `已清理使用日志 ${deletedProxyLogs} 条，并重置路由与账号占用统计`,

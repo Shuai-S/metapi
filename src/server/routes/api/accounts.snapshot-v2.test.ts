@@ -97,6 +97,13 @@ describe("accounts snapshot v2", () => {
     const cached = await app.inject({ method: "GET", url: "/api/accounts" });
     expect(cached.headers["x-accounts-snapshot-cache"]).toBe("hit");
     expect(cached.json()).toEqual(response.json());
+    const metadata = await app.inject({ method: "GET", url: "/api/accounts?view=list" });
+    expect(metadata.headers["x-accounts-snapshot-cache"]).toBe("hit");
+    expect(metadata.json().accounts[0].id).toBe(account.id);
+    expect(Object.keys(metadata.json().accounts[0]).sort()).toEqual([
+      "balance", "capabilities", "credentialMode", "id", "isPinned", "sortOrder", "status",
+    ]);
+    expect(Object.keys(metadata.json().sites[0]).sort()).toEqual(["id", "name", "platform", "url"]);
     const body = response.json() as {
       generatedAt: string;
       accounts: Array<{

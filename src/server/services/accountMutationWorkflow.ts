@@ -1,3 +1,5 @@
+import { eq } from 'drizzle-orm';
+import { db, schema } from '../db/index.js';
 import { errorMessage } from '../shared/errors.js';
 import { refreshBalance } from './balanceService.js';
 import {
@@ -25,6 +27,59 @@ export type CoverageBatchRebuildResult =
 
 export async function rebuildRoutesBestEffort(): Promise<boolean> {
   return routeRefreshWorkflow.rebuildRoutesBestEffort();
+}
+
+const batchActions = ['enable', 'disable', 'delete', 'refreshBalance'] as const;
+type AccountBatchAction = (typeof batchActions)[number];
+
+export function isAccountBatchAction(action: string): action is AccountBatchAction {
+  return batchActions.some((item) => item === action);
+}
+
+async function deleteAccountRow(id: number) {
+  await db.delete(schema.accounts).where(eq(schema.accounts.id, id)).run();
+}
+
+export async function deleteAccount(id: number) {
+  // 单删保持幂等。删除已提交，重建失败不改变删除结果。
+  await deleteAccountRow(id);
+  await rebuildRoutesBestEffort();
+}
+
+export async function batchUpdateAccounts(ids: number[], action: AccountBatchAction) {
+  const successIds: number[] = [];
+  const failedItems: Array<{ id: number; message: string }> = [];
+
+  for (const id of ids) {
+    try {
+      if (action === 'refreshBalance') {
+        if (!await refreshBalance(id)) {
+          failedItems.push({ id, message: 'Account not found or balance refresh unsupported' });
+          continue;
+        }
+      } else {
+        const existing = await db.select({ id: schema.accounts.id }).from(schema.accounts)
+          .where(eq(schema.accounts.id, id)).get();
+        if (!existing) {
+          failedItems.push({ id, message: 'Account not found' });
+          continue;
+        }
+        if (action === 'delete') {
+          await deleteAccountRow(id);
+        } else {
+          await db.update(schema.accounts)
+            .set({ status: action === 'enable' ? 'active' : 'disabled', updatedAt: new Date().toISOString() })
+            .where(eq(schema.accounts.id, id)).run();
+        }
+      }
+      successIds.push(id);
+    } catch (error) {
+      failedItems.push({ id, message: errorMessage(error, 'Batch operation failed') });
+    }
+  }
+
+  if (action === 'delete' && successIds.length > 0) await rebuildRoutesBestEffort();
+  return { successIds, failedItems };
 }
 
 export async function convergeAccountMutation(input: {
