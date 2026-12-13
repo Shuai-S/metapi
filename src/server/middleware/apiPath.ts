@@ -61,6 +61,11 @@ export function isApiPath(path: string): boolean {
   return hasPrefix(path, '/api');
 }
 
+export function isPublicApiRoute(url: string): boolean {
+  const path = normalizeRequestPath(url);
+  return path.startsWith('/api/oauth/callback/');
+}
+
 export function isProxyApiPath(path: string): boolean {
   return hasPrefix(path, '/v1')
     || hasPrefix(path, '/v1beta')

@@ -46,8 +46,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - name: Check translation configuration
         id: config

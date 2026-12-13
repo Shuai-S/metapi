@@ -87,15 +87,6 @@ docker compose up -d
 
 Or use a `.env` file.
 
-### Q: Desktop version fails to start {#q-桌面版启动失败}
-
-**A:** Troubleshooting steps:
-
-1. Confirm that you downloaded the desktop installer matching your system
-2. If an unknown publisher prompt appears when running on Windows for the first time, first confirm that the installer comes from the official Releases
-3. If the desktop version reports that the backend failed to start, first check the log directory in the tray menu
-4. If you need to deploy to a server, use Docker / Docker Compose instead of the desktop installer
-
 ---
 
 ## Proxy {#代理相关}
@@ -183,10 +174,10 @@ For the complete Nginx configuration reference, see [Deployment Guide](./deploym
 
 ### Q: How do I migrate data {#q-数据迁移怎么做}
 
-**A:** Two methods:
+**A:** Three methods:
 
-1. **In-app import/export** (recommended): use the Import/Export page in the admin backend; suitable for migration between SQLite / MySQL / Postgres / Desktop
-2. **Directory migration**: only applicable to instances currently running on SQLite (including the local data directory of the desktop version)
+1. **In-app import/export** (recommended): use the Import/Export page in the admin backend; suitable for migration between SQLite / MySQL / Postgres
+2. **Directory migration**: only applicable to instances currently running on SQLite
 3. **Native database migration**: if the current database is MySQL / Postgres, use the database’s own backup/restore tools rather than only copying `data/`
 
 ### Q: How do I clean up historical data {#q-如何清理历史数据}

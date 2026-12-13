@@ -6,12 +6,11 @@
 |------|----------|--------------|----------|
 | Long-term operation on cloud servers / NAS / home hosts | Docker / Docker Compose / Zeabur | Fixed service address, such as `http://your-host:4000` or a reverse proxy domain | The `DATA_DIR` you mounted / persistent volume |
 | Free cloud deployment (24/7 online) | Render + TiDB + UptimeRobot | The `.onrender.com` domain assigned by Render or a custom domain | TiDB Serverless (external MySQL database) |
-| Local use on a personal computer | Desktop app installer | Desktop window; by default, the local client connects directly using `http://127.0.0.1:4000`; LAN clients can use the current machine IP + `4000`; if overridden, access via the actual port in `METAPI_DESKTOP_SERVER_PORT` | Electron `app.getPath('userData')/data` |
 | Secondary development / debugging | Local development | Frontend `http://localhost:5173`, backend defaults to `http://localhost:4000` | `./data` in the repository or a custom `DATA_DIR` |
 
 > [!NOTE]
 > - The standalone deployment path using the `Release` archive + Node.js runtime is no longer provided.
-> - For production/long-term operation, use the Docker-based options; the desktop version is intended for local single-machine use; to run from source, follow the local development workflow.
+> - We recommend Docker for production. To run from source, follow the local development workflow.
 
 ## In-App One-Click Upgrade {#应用内一键升级}
 
@@ -70,7 +69,7 @@ Users of 1.3.x must first switch to a complete image of 1.4.0 or higher to get t
 Subsequent Development and Stable releases use independent, fixed tags and signed artifacts. GitHub Latest and Docker `latest`
 point only to the highest published stable version; Development releases do not overwrite them.
 
-When building from source, `npm run build:web` selects the admin UI from the major version in the root `package.json`. A v1.x package serves the original UI and a v2.x package serves V2g. Each serves its UI at `/` and uses the shared server source and database migrations. Docker images, server bundles and desktop packages include the UI built for that release. Use the full release tag to select a specific version.
+When building from source, `npm run build:web` selects the admin UI from the major version in the root `package.json`. A v1.x package serves the original UI and a v2.x package serves V2g. Each serves its UI at `/` and uses the shared server source and database migrations. Docker images and server bundles include the UI built for that release. Use the full release tag to select a specific version.
 
 Docker images use anonymous volumes by default. After mounting a runtime volume that can be reused across container recreation
 via Compose or Docker commands, set `UPDATE_CENTER_RUNTIME_PERSISTENT=true` to declare persistence.
@@ -244,41 +243,15 @@ docker run -d --name metapi \
 > - `./runtime:/app/runtime` — persists in-app upgrade versions and rollback state
 > - You can also use an absolute path: `/your/custom/path:/app/data`
 
-## Desktop Deployment (Windows / macOS / Linux) {#桌面版部署-windows-macos-linux}
-
-The desktop version is intended for local use on personal computers. For the basic installation and configuration process, see [Quick Start → Desktop Startup](./getting-started.md#方式二-桌面版启动-windows-macos-linux).
-
-### Desktop Version Features {#桌面版特性}
-
-- Built-in local Metapi service; no need to manually prepare a Node.js runtime environment
-- The tray menu supports reopening the window, restarting the backend, and launching at startup
-- Supports in-app update checks based on GitHub Releases
-
-> [!IMPORTANT]
-> On the desktop version's first launch, if `AUTH_TOKEN` is not explicitly injected, the administrator login token defaults to `change-me-admin-token`.
-> This is only suitable for initial local debugging; change it immediately after the first login.
-
-### Desktop Version Upgrades {#桌面版升级}
-
-1. Install the new version through the in-app update prompt, or download the latest installer from Releases and install it over the existing version
-2. The user data directory is preserved, and the original data continues to be used automatically after the upgrade
-3. To troubleshoot startup issues, check the latest logs under `app.getPath('userData')/logs` first
-
-### Choosing a Linux package {#linux-安装包选择}
-
-- Fedora / RHEL / CentOS / openSUSE: prefer `.rpm`
-- Debian / Ubuntu / Linux Mint: prefer `.deb`
-- Other distributions can use `.AppImage`
-
 ## Running Locally for Development (Source Code Debugging) {#本地开发运行-源码调试}
 
-For the complete workflow for development, debugging, or submitting a PR, see [Quick Start → Local Development Startup](./getting-started.md#方式三-本地开发启动) and [CONTRIBUTING.md](https://github.com/cita-777/metapi/blob/main/CONTRIBUTING.md).
+For the complete workflow for development, debugging, or submitting a PR, see [Quick Start → Local Development Startup](./getting-started.md#方式二-本地开发启动) and [CONTRIBUTING.md](https://github.com/cita-777/metapi/blob/main/CONTRIBUTING.md).
 
 ---
 
 ## Reverse Proxy {#反向代理}
 
-The following reverse proxy configurations are intended for Docker / server mode. The desktop version's built-in backend listens on `0.0.0.0:4000` by default, but it is usually still used as a standalone desktop application; if you want to provide access to LAN or public clients, configure the firewall, reverse proxy, and authentication boundaries yourself. If you explicitly set `METAPI_DESKTOP_SERVER_PORT`, change `4000` in the examples to the corresponding port.
+The examples use the default server port `4000`. If you change it, update the reverse proxy configuration to match.
 
 > [!IMPORTANT]
 > Metapi does not trust `X-Forwarded-For` by default; the client IP is taken from the TCP direct peer. When placed behind a reverse proxy and you need `ADMIN_IP_ALLOWLIST` or IP-based rate limiting, write the reverse proxy's own addresses into `TRUSTED_PROXIES` (comma-separated IP / CIDR, e.g. `127.0.0.1,172.16.0.0/12`). Only connections from these addresses will use the forwarded headers.
@@ -356,9 +329,8 @@ The data directory differs by run mode:
 | Docker / Docker Compose / Zeabur | `DATA_DIR` inside the container (commonly `/app/data`) | Must be mapped to a host directory or platform persistent volume |
 | Render + TiDB | TiDB Serverless (external MySQL) | No local persistence; all data is stored in the TiDB cloud database |
 | Local development | `DATA_DIR`, default `./data` | Located in the current repository working directory |
-| Desktop version | `app.getPath('userData')/data` | Not in the repository directory; preserved when upgrading the desktop app |
 
-Desktop version logs are located in `app.getPath('userData')/logs`; in Docker / local development mode, logs follow the output of their respective processes or the log directory you configured.
+For Docker and local development, check the process output or your configured log directory.
 
 As long as you back up the corresponding data directory, upgrades and restarts will generally not lose existing configuration or SQLite data.
 

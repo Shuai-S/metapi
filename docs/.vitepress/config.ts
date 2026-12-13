@@ -133,7 +133,7 @@ export default withMermaid(
               `## ${copy.featuresTitle} {#features}\n${copy.routingDescription} ${copy.localDescription}`,
               `## ${copy.companionTitle} {#companion}\n${copy.demoNote}`,
               `## ${copy.setupTitle} {#start}\n${copy.stepDeployDescription} ${copy.stepConnectDescription}`,
-              `## ${copy.downloadTitle} {#download}\n${copy.serverDescription} ${copy.desktopTitle}`,
+              `## ${copy.downloadTitle} {#download}\n${copy.serverDescription} ${copy.downloadDescription}`,
             ];
             return md.render(sections.join('\n\n'), env);
           }

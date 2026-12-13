@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { load } from 'js-yaml';
 
 describe('docker and release workflows', () => {
   it('uses Node 25 and only publishes amd64 and arm64 images', () => {
@@ -38,6 +39,16 @@ describe('docker and release workflows', () => {
     expect(dockerfile).not.toContain('/app/runtime/.persistent');
     expect(compose).toContain('./runtime:/app/runtime');
     expect(compose).toContain('UPDATE_CENTER_RUNTIME_PERSISTENT: "true"');
+  });
+
+  it('publishes signed server bundles and builds images after bundle verification', () => {
+    const source = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
+    const { jobs } = load(source) as { jobs: Record<string, { needs?: string | string[] }> };
+    expect(jobs['build-server-bundle'].needs).toBe('verify');
+    expect(jobs['publish-release'].needs).toEqual(['verify', 'build-server-bundle']);
+    expect(jobs['publish-docker-arch'].needs).toBe('build-server-bundle');
+    expect(jobs['publish-docker'].needs).toEqual(['publish-docker-arch', 'publish-release']);
+    expect(source).toContain('gh release upload "$RELEASE_TAG" server-assets/*.tar.gz');
   });
 
   it('smoke-tests each native server bundle before publishing it', () => {

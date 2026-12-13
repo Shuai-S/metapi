@@ -29,8 +29,7 @@ beforeAll(async () => {
   vi.stubEnv('AUTH_TOKEN', 'management-fixture');
   database = await migrateTestDb();
   const { authMiddleware } = await import('../../middleware/auth.js');
-  const { createAdminAuthHook } = await import('../../middleware/apiPath.js');
-  const { isPublicApiRoute } = await import('../../desktop.js');
+  const { createAdminAuthHook, isPublicApiRoute } = await import('../../middleware/apiPath.js');
   app = await createRouteApp(async (server) => {
     server.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
     await server.register((await import('./sites.js')).sitesRoutes);

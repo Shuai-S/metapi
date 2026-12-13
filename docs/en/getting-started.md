@@ -12,7 +12,6 @@ Prepare the corresponding environment according to your use case:
 |------|----------|----------|
 | Long-term operation on cloud server / NAS / home host | Docker / Docker Compose | Docker and Docker Compose |
 | Free cloud deployment (24h online) | Render + TiDB + UptimeRobot | Register free Render / TiDB Cloud / UptimeRobot accounts; see [Render deployment guide](./deployment.md#render-deployment) for details |
-| Local use on a personal computer | Desktop installer | Download the desktop installer for your system from [Releases](https://github.com/cita-777/metapi/releases) |
 | Secondary development / debugging | Local development | Node.js 25+ and npm |
 
 ## Method 1: Docker Compose Deployment (Recommended) {#方式一-docker-compose-部署-推荐}
@@ -70,33 +69,7 @@ Open `http://localhost:4000` and log in with the value of `AUTH_TOKEN`.
 > If it is not explicitly set (non-Compose scenario), the default value is `change-me-admin-token` (recommended only for local debugging).\
 > If you have changed the admin token in the backend "Settings", use the new token for subsequent logins.
 
-## Method 2: Desktop Startup (Windows / macOS / Linux) {#方式二-桌面版启动-windows-macos-linux}
-
-If you are using it locally on a personal computer, download the desktop installer directly:
-
-1. Open [Releases](https://github.com/cita-777/metapi/releases) to download the desktop installer matching your system
-2. Install and start Metapi Desktop
-3. The desktop shell automatically starts the local service and saves data, so you do not need to manually set up a Node.js environment
-
-| Item | Description |
-|------|------|
-| Management UI | After the app starts, it opens the desktop window directly; there is no need to assume a fixed `http://localhost:4000` |
-| Local backend address | The desktop version's built-in service listens on `0.0.0.0:4000` by default; the desktop window and local curl can continue to use `http://127.0.0.1:4000`; for other devices on the LAN, use the current machine's actual IP + `4000`; to change the port, explicitly set `METAPI_DESKTOP_SERVER_PORT` |
-| Data directory | Stored in `app.getPath('userData')/data`, not the `./data` in the repository |
-| Log directory | Stored in `app.getPath('userData')/logs`; the tray menu provides `Open Logs Folder` |
-
-For Linux package selection and the initial login token, see [Deployment → Desktop deployment](./deployment.md#桌面版部署-windows-macos-linux).
-
-> [!TIP]
-> - Common paths on Windows are `%APPDATA%\Metapi\data` and `%APPDATA%\Metapi\logs`.
-> - If the port is not additionally overridden, other local clients can connect directly to `http://127.0.0.1:4000`.
-
-> [!WARNING]
-> **Port conflict troubleshooting:** The desktop version uses port `4000` by default; if that port is occupied by another application:
-> - Set the environment variable `METAPI_DESKTOP_SERVER_PORT=<指定端口>` to change to a free port
-> - Or close the application occupying `4000` and restart Metapi Desktop
-
-## Method 3: Local Development Startup {#方式三-本地开发启动}
+## Method 2: Local Development Startup {#方式二-本地开发启动}
 
 ```bash
 git clone https://github.com/cita-777/metapi.git
@@ -229,20 +202,8 @@ Choose the verification entry point based on how you're running it:
 |----------|----------|----------------|
 | Docker / Docker Compose | `http://localhost:4000` | `http://localhost:4000` |
 | Local development | `http://localhost:5173` | `http://localhost:4000` |
-| Desktop version | Use the desktop window directly | Defaults to `http://127.0.0.1:4000`; if `METAPI_DESKTOP_SERVER_PORT` is set, use the actual port from the logs. For other devices on the LAN, use the current machine's IP + the same port |
 
 Follow the [client integration quick self-check](./client-integration.md#快速自检) using the proxy URL from the table and your downstream key to test model listing and chat.
-
-### Desktop version: verify directly with 4000 by default {#桌面版-默认直接用-4000-验证}
-
-Open `Open Logs Folder` from the tray menu and look for startup information like the following in the latest logs:
-
-```text
-Dashboard: http://127.0.0.1:4000
-Proxy API: http://127.0.0.1:4000/v1/chat/completions
-```
-
-If you set `METAPI_DESKTOP_SERVER_PORT`, use the port shown in the logs. When testing from another device on the LAN, replace `127.0.0.1` with the computer’s LAN IP and make sure its firewall allows that port.
 
 ## Next steps {#下一步}
 

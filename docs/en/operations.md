@@ -2,12 +2,12 @@
 
 ## Data Backup {#数据备份}
 
-### Option 1: Directory backup (SQLite / Desktop, recommended) {#方式一-目录备份-sqlite-desktop-推荐}
+### Option 1: Directory backup (SQLite, recommended) {#方式一-目录备份-sqlite-推荐}
 
 If Metapi is currently running on SQLite, the simplest backup method is to back up the data directory directly:
 
-- Docker / local development: `data/` in the repository
-- Desktop: the `data/` subdirectory under the application user data directory
+- Docker uses the host directory or persistent volume mounted at `DATA_DIR`.
+- Local development uses the directory specified by `DATA_DIR`, which defaults to `data/` in the repository.
 
 ```bash
 # 手动备份
@@ -20,7 +20,7 @@ cp -r data/ data-backup-$(date +%Y%m%d)/
 Recommendations:
 - Run an automatic backup once per day
 - Retain backups for the last 7–30 days
-- On Desktop, exit the application before backing up
+- Stop the service before copying the SQLite data directory and restart it once the copy finishes
 - If the active database has already been switched to MySQL / Postgres, do not back up only `data/`
 - Do not commit backup files to Git
 
@@ -68,9 +68,9 @@ Exports are JSON files and can be used for cross-instance migration.
 
 ## Data Recovery {#数据恢复}
 
-### Directory recovery (SQLite / Desktop) {#目录恢复-sqlite-desktop}
+### Directory recovery (SQLite) {#目录恢复-sqlite}
 
-For server-side SQLite, restore using the following process. For Desktop, exit the application first, replace `data/` under the application user data directory, and then restart.
+The following example restores SQLite data with Docker Compose.
 
 ```bash
 # 1. 停止容器
@@ -114,11 +114,6 @@ npm run dev
 # 日志直接输出到终端
 ```
 
-### Desktop {#desktop}
-
-- Prefer `Open Logs Folder` from the tray menu
-- The data directory and log directory for Desktop's built-in backend are both under the application user data directory
-
 ### Key logs to watch {#重点关注的日志}
 
 | Location | Log fragment | What to check |
@@ -134,13 +129,13 @@ npm run dev
 
 ### Manual check {#手动检查}
 
-Check model listing and chat with the [client integration quick self-check](./client-integration.md#快速自检). The default local address is `http://127.0.0.1:4000`. If you set `METAPI_DESKTOP_SERVER_PORT` for the desktop app, use the actual port shown in the logs.
+Check model listing and chat with the [client integration quick self-check](./client-integration.md#快速自检). The default local address is `http://127.0.0.1:4000`.
 
 ### Automated monitoring recommendations {#自动化监控建议}
 
 - Periodically request `/v1/models` and check the returned status code and model count
 - Periodically send sample requests to `/v1/chat/completions` to check end-to-end availability
-- SQLite / Desktop: monitor disk space (SQLite WAL logs may grow)
+- SQLite: monitor disk space (SQLite WAL logs may grow)
 - MySQL / Postgres: monitor external database space, connection count, and slow queries
 - Monitor Docker container status
 

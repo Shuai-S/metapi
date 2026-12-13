@@ -2,12 +2,12 @@
 
 ## 数据备份
 
-### 方式一：目录备份（SQLite / Desktop，推荐）
+### 方式一：目录备份（SQLite，推荐）
 
 如果当前运行的是 SQLite，最简单的备份方式是直接备份数据目录：
 
-- Docker / 本地开发：仓库内的 `data/`
-- Desktop：应用用户数据目录下的 `data/` 子目录
+- Docker：挂载到 `DATA_DIR` 的宿主机目录或持久化卷
+- 本地开发：`DATA_DIR` 指定的目录，默认为仓库内的 `data/`
 
 ```bash
 # 手动备份
@@ -20,7 +20,7 @@ cp -r data/ data-backup-$(date +%Y%m%d)/
 建议：
 - 每日自动备份一次
 - 保留最近 7~30 天
-- Desktop 备份前先退出应用
+- 直接复制 SQLite 数据目录前先停止服务，复制完成后再启动
 - 如果当前运行库已切到 MySQL / Postgres，不能只备份 `data/`
 - 备份文件不要提交到 Git
 
@@ -68,9 +68,9 @@ pg_dump -h <HOST> -U <USER> -d metapi -F c -f metapi-backup-$(date +%Y%m%d).dump
 
 ## 数据恢复
 
-### 目录恢复（SQLite / Desktop）
+### 目录恢复（SQLite）
 
-服务端 SQLite 可按下面流程恢复；Desktop 则先退出应用，再替换应用用户数据目录下的 `data/` 后重新启动。
+以下示例使用 Docker Compose 恢复 SQLite 数据。
 
 ```bash
 # 1. 停止容器
@@ -114,11 +114,6 @@ npm run dev
 # 日志直接输出到终端
 ```
 
-### Desktop
-
-- 优先使用托盘菜单的 `Open Logs Folder`
-- Desktop 内置后端的数据目录和日志目录都位于应用用户数据目录下
-
 ### 重点关注的日志
 
 | 记录位置 | 日志片段 | 排查方法 |
@@ -134,13 +129,13 @@ npm run dev
 
 ### 手动检查
 
-按[客户端接入 → 快速自检](./client-integration.md#快速自检)检查模型列表和对话。默认本机地址为 `http://127.0.0.1:4000`；桌面版改过端口时，以日志中的 `METAPI_DESKTOP_SERVER_PORT` 实际值为准。
+按[客户端接入 → 快速自检](./client-integration.md#快速自检)检查模型列表和对话。默认本机地址为 `http://127.0.0.1:4000`。
 
 ### 自动化监控建议
 
 - 定时请求 `/v1/models`，检查返回状态码和模型数量
 - 定时抽样请求 `/v1/chat/completions`，检查端到端可用性
-- SQLite / Desktop：监控磁盘空间（SQLite WAL 日志可能增长）
+- SQLite：监控磁盘空间（SQLite WAL 日志可能增长）
 - MySQL / Postgres：监控外部数据库空间、连接数和慢查询
 - 监控 Docker 容器状态
 

@@ -1,6 +1,5 @@
 import { fetchMock } from '../test-fixtures/undiciMock.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildDesktopServerEnv } from '../../desktop/runtime.js';
 
 import {
   buildServerReleaseAssetName,
@@ -18,14 +17,9 @@ import {
 describe('updateCenterVersionService', () => {
   beforeEach(() => fetchMock.mockReset());
 
-  it('uses the desktop application version even when the packaged cwd has no package.json', () => {
-    const cwd = vi.spyOn(process, 'cwd').mockReturnValue('/missing/Metapi.app/Contents/Resources');
-    const env = buildDesktopServerEnv({
-      inheritedEnv: { METAPI_RELEASE_VERSION: '0.0.0' },
-      userDataDir: '/tmp/metapi-version-data', logsDir: '/tmp/metapi-version-logs',
-      port: 4000, appVersion: '1.4.0',
-    });
-    vi.stubEnv('METAPI_RELEASE_VERSION', env.METAPI_RELEASE_VERSION);
+  it('uses the server release version when the working directory has no package.json', () => {
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue('/missing/metapi-runtime');
+    vi.stubEnv('METAPI_RELEASE_VERSION', '1.4.0');
     try {
       expect(getCurrentRuntimeVersion()).toBe('1.4.0');
     } finally {

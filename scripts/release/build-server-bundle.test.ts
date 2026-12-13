@@ -1,11 +1,13 @@
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createTempDir } from '../../src/server/test-fixtures/tempDir.js';
 import { spawnSync } from 'node:child_process';
 import { assertBuiltWebVersion } from './web-release.mjs';
 
 import {
   assertNativeBuildTarget,
+  copyRuntimeDist,
   normalizeArch,
   normalizeVersion,
   parseArgs,
@@ -61,10 +63,23 @@ describe('server release bundle builder', () => {
     }
   });
 
-  it('keeps the published bundle focused on server runtime files', () => {
+  it('stages only web and server builds even if dist contains other artifacts', () => {
+    const root = createTempDir('metapi-release-dist-');
+    const dist = resolve(root, 'dist');
+    const target = resolve(root, 'staging/dist');
+    for (const dir of ['web', 'server', 'shared', 'stale']) {
+      mkdirSync(resolve(dist, dir), { recursive: true });
+      writeFileSync(resolve(dist, dir, 'index.js'), dir);
+    }
+    writeFileSync(resolve(dist, 'server/index.d.ts'), '');
+    copyRuntimeDist(dist, target);
+    expect(readdirSync(target).sort()).toEqual(['server', 'web']);
+    expect(readdirSync(resolve(target, 'server'))).toEqual(['index.js']);
+    expect(readFileSync(resolve(target, 'web/index.js'), 'utf8')).toBe('web');
+  });
+
+  it('rebuilds native runtime dependencies without test artifacts', () => {
     const builderSource = readFileSync(new URL('./build-server-bundle.mjs', import.meta.url), 'utf8');
-    expect(builderSource).toContain("'desktop'");
-    expect(builderSource).toContain("path.endsWith('.d.ts')");
     expect(builderSource).toContain("['rebuild', 'better-sqlite3'");
     expect(builderSource).toContain("test_extension.node");
   });

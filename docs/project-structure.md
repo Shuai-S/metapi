@@ -6,23 +6,20 @@
 
 ```text
 metapi/
-├── build/                # 打包静态资源（如 Electron 图标）
 ├── data/                 # 默认运行时数据目录（SQLite、日志、导出文件）
-├── dist/                 # 构建产物（web / server / desktop）
+├── dist/                 # 构建产物（web / server）
 ├── docker/               # Dockerfile、Compose 与部署模板
 ├── docs/                 # VitePress 文档、截图、Logo 与社区规范
 ├── drizzle/              # Drizzle SQL 迁移与 meta 快照
 ├── scripts/              # 品牌资源、文档、开发与发布脚本
 ├── src/
 │   ├── brand/            # π 角色定义与渲染
-│   ├── desktop/          # Electron 主进程与桌面运行时
 │   ├── server/           # Fastify 服务、数据库与代理编排
 │   ├── shared/           # 前后端共用的契约和纯函数
 │   └── web/              # React 管理后台
 ├── tmp/                  # 临时调试文件（已 gitignore）
 ├── restart.bat           # Windows 快捷重启入口，转发到 scripts/dev/restart.bat
 ├── package.json          # 脚本入口与依赖清单
-├── electron-builder.yml  # 桌面打包配置
 ├── drizzle.config.ts     # Drizzle 配置
 ├── vite.config.ts        # Web 构建配置
 └── tsconfig*.json        # TypeScript 配置
@@ -36,7 +33,6 @@ metapi/
 src/server/
 ├── index.ts              # Fastify 启动、运行时初始化、启动摘要输出
 ├── config.ts             # 环境变量解析与 Fastify 配置
-├── desktop.ts            # 桌面模式下的静态资源与公开路由适配
 ├── nativeModuleGuard.ts  # better-sqlite3 ABI 兼容检查
 ├── contracts/            # 管理 API 请求载荷的校验与类型
 ├── db/                   # schema、连接、迁移、兼容列修复
@@ -73,21 +69,11 @@ src/web/
 - 页面级测试和 helper 与页面代码同目录维护。
 - 通用展示组件放 `components/`；只被单页消费的纯逻辑优先放 `pages/helpers/`。
 
-### `src/desktop`
-
-```text
-src/desktop/
-├── main.ts               # Electron 主进程入口
-├── runtime.ts            # 桌面运行时端口 / 路径解析
-└── runtime.test.ts       # 桌面运行时测试
-```
-
 ## 脚本与文档目录
 
 ```text
 scripts/
 ├── brand/                # 生成品牌资源与官网标题字体
-├── desktop/              # Electron 打包钩子（afterPack / afterSign）
 ├── dev/                  # 本地开发脚本（run-server.ts / restart.bat / db-smoke.ts）
 ├── docs/                 # 准备中文页面、翻译与结构校验
 ├── release/               # Linux 服务器 Release Bundle 构建
@@ -111,5 +97,4 @@ docs/
 
 - 测试文件尽量与被测源码同目录，命名使用 `*.test.ts` 或 `*.test.tsx`。
 - 运行时数据放 `data/`，临时排障文件放 `tmp/`，不要散落在仓库根目录。
-- 桌面打包脚本统一放 `scripts/desktop/`，不要把一次性签名或打包命令写进根目录批处理。
 - 文档站真正对外可访问的静态资源放 `docs/public/`；仍需继续编辑的素材保留在 `docs/logos/` 或 `docs/screenshots/`。

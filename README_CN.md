@@ -405,7 +405,7 @@ docker run -d --name metapi \
 > 若在 Compose 外运行且未显式设置 `AUTH_TOKEN`，默认为 `change-me-admin-token`（仅用于本地调试）。
 > 如果在「设置」面板中修改了管理员令牌，后续登录请使用新令牌。
 
-Docker Compose、桌面安装包、反向代理、升级与数据库选项等详见 [部署指南](https://metapi.cita777.me/zh/deployment)。
+Docker Compose、反向代理、升级与数据库选项等详见 [部署指南](https://metapi.cita777.me/zh/deployment)。
 
 📖 **[环境变量与配置](https://metapi.cita777.me/zh/configuration)** · **[代理接口与客户端接入](https://metapi.cita777.me/zh/client-integration)** · **[常见问题](https://metapi.cita777.me/zh/faq)**
 

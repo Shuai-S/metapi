@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export function verifyPublicAssets(release, expectedNames) {
@@ -12,7 +12,7 @@ export function verifyPublicAssets(release, expectedNames) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const release = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-  const desktop = readdirSync('release-assets');
-  const server = readdirSync('server-assets').filter((name) => name.endsWith('.tar.gz') || ['checksums.txt', 'checksums.txt.sigstore.json'].includes(name));
-  verifyPublicAssets(release, [...desktop, ...server].map((name) => basename(name)));
+  const bundles = readdirSync('server-assets').filter((name) => name.endsWith('.tar.gz'));
+  if (!bundles.length) throw new Error('Expected server release bundles');
+  verifyPublicAssets(release, [...bundles, 'checksums.txt', 'checksums.txt.sigstore.json']);
 }

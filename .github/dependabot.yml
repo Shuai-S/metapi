@@ -30,9 +30,6 @@ updates:
       - dependency-name: "undici"
         update-types:
           - "version-update:semver-major"
-      - dependency-name: "cross-env"
-        update-types:
-          - "version-update:semver-major"
       - dependency-name: "drizzle-orm"
         update-types:
           - "version-update:semver-major"

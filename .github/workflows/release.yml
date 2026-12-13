@@ -20,8 +20,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
-      version: ${{ steps.release.outputs.version }}
-      channel: ${{ steps.release.outputs.channel }}
       prerelease: ${{ steps.release.outputs.prerelease }}
 
     steps:
@@ -48,273 +46,6 @@ jobs:
 
       - name: Build
         run: npm run build
-
-      - name: Upload built dist
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: metapi-dist-${{ github.sha }}
-          path: dist
-          if-no-files-found: error
-
-  build-packages:
-    name: Build Desktop Package (${{ matrix.platform }})
-    needs: verify
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux
-            runner: ubuntu-latest
-            artifactLabel: linux-x64
-          - platform: windows
-            # 当前锁定的 node-gyp 支持 VS 2022。windows-latest 已切换到 VS 2026。
-            runner: windows-2022
-            artifactLabel: windows-x64
-          - platform: mac-arm64
-            runner: macos-15
-            artifactLabel: mac-arm64
-            packageCommand: npm run package:desktop -- --mac --arm64
-            expectedMacArch: arm64
-          - platform: mac-x64
-            runner: macos-15-intel
-            artifactLabel: mac-x64
-            packageCommand: npm run package:desktop:mac:intel
-            expectedMacArch: x64
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 25
-          cache: npm
-
-      - name: Restore Electron cache (Windows)
-        if: runner.os == 'Windows'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ${{ runner.temp }}/.cache/electron
-            ${{ runner.temp }}/.cache/electron-builder
-            ${{ env.LOCALAPPDATA }}\electron\Cache
-            ${{ env.LOCALAPPDATA }}\electron-builder\Cache
-          key: electron-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'electron-builder.yml') }}
-          restore-keys: |
-            electron-cache-${{ runner.os }}-
-
-      - name: Restore Electron cache (Linux)
-        if: runner.os == 'Linux'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ${{ runner.temp }}/.cache/electron
-            ${{ runner.temp }}/.cache/electron-builder
-            ${{ runner.temp }}/.cache/appimage-tools
-            ~/.cache/electron
-            ~/.cache/electron-builder
-          key: electron-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'electron-builder.yml') }}
-          restore-keys: |
-            electron-cache-${{ runner.os }}-
-
-      - name: Restore Electron cache (macOS)
-        if: runner.os == 'macOS'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ${{ runner.temp }}/.cache/electron
-            ${{ runner.temp }}/.cache/electron-builder
-            ~/Library/Caches/electron
-            ~/Library/Caches/electron-builder
-          key: electron-cache-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'electron-builder.yml') }}
-          restore-keys: |
-            electron-cache-${{ runner.os }}-
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Install Linux packaging dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y rpm
-
-      - name: Download built dist
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: metapi-dist-${{ github.sha }}
-          path: dist
-
-      - name: Build desktop artifacts (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          npm_config_cache: ${{ runner.temp }}/.npm
-          ELECTRON_CACHE: ${{ runner.temp }}/.cache/electron
-          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/.cache/electron-builder
-          ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-          npm_config_electron_builder_binaries_mirror: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-          WIN_CSC_LINK_INPUT: ${{ secrets.CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD_INPUT: ${{ secrets.CSC_KEY_PASSWORD }}
-        run: |
-          if ($env:WIN_CSC_LINK_INPUT) { $env:WIN_CSC_LINK = $env:WIN_CSC_LINK_INPUT }
-          if ($env:WIN_CSC_KEY_PASSWORD_INPUT) { $env:WIN_CSC_KEY_PASSWORD = $env:WIN_CSC_KEY_PASSWORD_INPUT }
-          for ($attempt = 1; $attempt -le 2; $attempt++) {
-            Write-Host "Desktop build attempt $attempt/2"
-            npm run package:desktop
-            if ($LASTEXITCODE -eq 0) {
-              break
-            }
-            if ($attempt -eq 2) {
-              exit $LASTEXITCODE
-            }
-            Start-Sleep -Seconds 90
-          }
-
-      - name: Smoke test packaged native modules (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          ELECTRON_RUN_AS_NODE: 1
-        run: |
-          $appRoot = Join-Path $PWD 'release\win-unpacked\resources\app'
-          $exePath = Join-Path $PWD 'release\win-unpacked\Metapi.exe'
-          Push-Location $appRoot
-          try {
-            & $exePath -e "require('./node_modules/better-sqlite3'); console.log('better-sqlite3 ok')"
-            if ($LASTEXITCODE -ne 0) {
-              exit $LASTEXITCODE
-            }
-          } finally {
-            Pop-Location
-          }
-
-      - name: Build desktop artifacts (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          npm_config_cache: ${{ runner.temp }}/.npm
-          ELECTRON_CACHE: ${{ runner.temp }}/.cache/electron
-          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/.cache/electron-builder
-          ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-          npm_config_electron_builder_binaries_mirror: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-        run: |
-          set -euo pipefail
-          for attempt in 1 2; do
-            echo "Desktop build attempt ${attempt}/2"
-            if npm run package:desktop; then
-              break
-            fi
-            if [ "$attempt" -eq 2 ]; then
-              exit 1
-            fi
-            sleep 90
-          done
-
-      - name: Build desktop artifacts (macOS)
-        if: startsWith(matrix.platform, 'mac-')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          npm_config_cache: ${{ runner.temp }}/.npm
-          ELECTRON_CACHE: ${{ runner.temp }}/.cache/electron
-          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/.cache/electron-builder
-          ELECTRON_BUILDER_BINARIES_MIRROR: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-          npm_config_electron_builder_binaries_mirror: https://github.com/electron-userland/electron-builder-binaries/releases/download/
-          APPLE_ID_INPUT: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD_INPUT: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID_INPUT: ${{ secrets.APPLE_TEAM_ID }}
-          PACKAGE_COMMAND: ${{ matrix.packageCommand }}
-        run: |
-          set -euo pipefail
-          if [ -n "${APPLE_ID_INPUT:-}" ]; then export APPLE_ID="$APPLE_ID_INPUT"; fi
-          if [ -n "${APPLE_APP_SPECIFIC_PASSWORD_INPUT:-}" ]; then export APPLE_APP_SPECIFIC_PASSWORD="$APPLE_APP_SPECIFIC_PASSWORD_INPUT"; fi
-          if [ -n "${APPLE_TEAM_ID_INPUT:-}" ]; then export APPLE_TEAM_ID="$APPLE_TEAM_ID_INPUT"; fi
-          for attempt in 1 2; do
-            echo "Desktop build (${PACKAGE_COMMAND}) attempt ${attempt}/2"
-            if eval "${PACKAGE_COMMAND}"; then
-              break
-            fi
-            if [ "$attempt" -eq 2 ]; then
-              exit 1
-            fi
-            sleep 90
-          done
-
-      - name: Verify packaged macOS architecture
-        if: startsWith(matrix.platform, 'mac-')
-        shell: bash
-        env:
-          expectedMacArch: ${{ matrix.expectedMacArch }}
-        run: |
-          node scripts/desktop/verifyMacArchitecture.mjs --release-dir release --expected-arch "$expectedMacArch"
-
-      - name: Smoke test packaged backend startup
-        run: node scripts/desktop/smokePackagedBackend.mjs --release-dir release
-
-      - name: Upload desktop package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: metapi-desktop-${{ github.run_id }}-${{ matrix.artifactLabel }}
-          path: |
-            release/*.exe
-            release/*.dmg
-            release/*.zip
-            release/*.AppImage
-            release/*.deb
-            release/*.rpm
-            release/*.blockmap
-            release/latest*.yml
-            release/latest*.json
-            release/dev*.yml
-            release/dev*.json
-          if-no-files-found: error
-
-  prepare-desktop-assets:
-    name: Prepare Desktop Release Assets
-    needs: [verify, build-packages]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: 25
-          cache: npm
-
-      - name: Install dependencies for asset validation
-        run: npm ci --ignore-scripts --no-audit --no-fund
-
-      - name: Download separate desktop artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: metapi-desktop-${{ github.run_id }}-*
-          path: desktop-artifacts
-
-      - name: Assemble desktop assets and verify macOS update metadata
-        env:
-          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
-          RELEASE_CHANNEL: ${{ needs.verify.outputs.channel }}
-        run: node scripts/desktop/assembleReleaseAssets.mjs desktop-artifacts release-assets "$GITHUB_RUN_ID" "$RELEASE_VERSION" "$RELEASE_CHANNEL"
-
-      - name: Upload assembled desktop assets
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: metapi-release-desktop-${{ github.run_id }}
-          path: release-assets
-          compression-level: 0
-          if-no-files-found: error
 
   build-server-bundle:
     name: Build Server Bundle (${{ matrix.arch }})
@@ -347,8 +78,6 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: npm ci --no-audit --no-fund
 
       - name: Rebuild native modules for target architecture
@@ -485,7 +214,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [verify, prepare-desktop-assets, build-server-bundle]
+    needs: [verify, build-server-bundle]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     if: startsWith(github.ref, 'refs/tags/')
@@ -496,12 +225,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Download assembled desktop assets
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: metapi-release-desktop-${{ github.run_id }}
-          path: release-assets
 
       - name: Download server bundle artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -528,9 +251,7 @@ jobs:
         run: cosign sign-blob --yes --bundle server-assets/checksums.txt.sigstore.json server-assets/checksums.txt
 
       - name: Show release files
-        run: |
-          ls -la release-assets
-          ls -la server-assets
+        run: ls -la server-assets
 
       - name: Prepare draft release with all verified assets
         shell: bash
@@ -550,7 +271,7 @@ jobs:
           else
             gh release create "$RELEASE_TAG" --verify-tag --draft --prerelease="$PRERELEASE" --latest=false --generate-notes
           fi
-          gh release upload "$RELEASE_TAG" release-assets/* server-assets/*.tar.gz \
+          gh release upload "$RELEASE_TAG" server-assets/*.tar.gz \
             server-assets/checksums.txt server-assets/checksums.txt.sigstore.json --clobber
 
       - name: Publish the complete release
@@ -572,7 +293,7 @@ jobs:
 
   publish-docker-arch:
     name: Publish Docker Image (${{ matrix.arch }})
-    needs: build-packages
+    needs: build-server-bundle
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     if: startsWith(github.ref, 'refs/tags/')

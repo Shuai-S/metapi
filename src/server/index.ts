@@ -12,6 +12,7 @@ import {
   createAdminAuthHook,
   isApiPath,
   isProxyApiPath,
+  isPublicApiRoute,
   normalizeRequestPath,
 } from './middleware/apiPath.js';
 import { sitesRoutes } from './routes/api/sites.js';
@@ -82,7 +83,6 @@ import {
 } from './services/usageAggregationService.js';
 import { reloadBackupWebdavScheduler } from './services/backupService.js';
 import { ensureRuntimeDatabaseReady } from './runtimeDatabaseBootstrap.js';
-import { isPublicApiRoute, registerDesktopRoutes } from './desktop.js';
 import { existsSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, normalize, resolve, sep } from 'path';
@@ -233,7 +233,6 @@ await app.register(cors);
 app.addHook('onRequest', createAdminAuthHook(authMiddleware, isPublicApiRoute));
 
 // Register API routes
-await app.register(registerDesktopRoutes);
 await app.register(sitesRoutes);
 await app.register(accountsRoutes);
 await app.register(checkinRoutes);

@@ -2,7 +2,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import sharp from "sharp";
 import { renderPiIcon } from "../../src/brand/pi.js";
-import { generateDesktopIconAssets } from "../desktop/generate-icons.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 async function write(path: string, data: string | Buffer) {
@@ -14,9 +13,7 @@ const png = (size: number) =>
   sharp(Buffer.from(renderPiIcon(size)))
     .png()
     .toBuffer();
-const icon = await png(512);
-for (const path of ["src/web/public/logo.png", "build/icon.png"])
-  await write(path, icon);
+await write("src/web/public/logo.png", await png(512));
 await write("src/web/public/logo.svg", renderPiIcon());
 for (const base of ["docs/logos", "docs/public/logos"]) {
   await write(`${base}/pi.svg`, renderPiIcon());
@@ -56,13 +53,4 @@ for (const base of ["src/web/public", "docs/public"]) {
   await write(`${base}/favicon-64.png`, medium);
   await write(`${base}/favicon.ico`, Buffer.concat([header, small]));
 }
-await generateDesktopIconAssets({
-  sourcePath: resolve(root, "src/web/public/logo.png"),
-  buildOutputPath: resolve(root, "build/desktop-icon.png"),
-  webOutputPath: resolve(root, "src/web/public/desktop-icon.png"),
-  trayTemplateOutputPath: resolve(
-    root,
-    "src/web/public/desktop-tray-template.png",
-  ),
-});
-console.log("已从统一 π 轮廓生成官网、管理端、README 和桌面图标。");
+console.log("已从统一 π 轮廓生成官网、管理端和 README 图标。");

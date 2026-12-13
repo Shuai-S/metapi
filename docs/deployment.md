@@ -6,12 +6,11 @@
 |------|----------|--------------|----------|
 | 云服务器 / NAS / 家用主机长期运行 | Docker / Docker Compose / Zeabur | 固定服务地址，例如 `http://your-host:4000` 或反向代理域名 | 你挂载的 `DATA_DIR` / 持久化卷 |
 | 免费云部署（24h 在线） | Render + TiDB + UptimeRobot | Render 分配的 `.onrender.com` 域名或自定义域名 | TiDB Serverless（外部 MySQL 数据库） |
-| 个人电脑本地使用 | 桌面版安装包 | 桌面窗口；默认本机客户端直连使用 `http://127.0.0.1:4000`，局域网客户端可使用当前机器 IP + `4000`；如有覆盖则按 `METAPI_DESKTOP_SERVER_PORT` 的实际端口访问 | Electron `app.getPath('userData')/data` |
 | 二次开发 / 调试 | 本地开发 | 前端 `http://localhost:5173`，后端默认 `http://localhost:4000` | 仓库内 `./data` 或自定义 `DATA_DIR` |
 
 > [!NOTE]
 > - 当前不再提供 `Release` 压缩包 + Node.js 运行时的独立部署路径。
-> - 生产/长期运行请用 Docker 系列方案；桌面版面向单机本地使用；源码运行请走本地开发流程。
+> - 生产环境推荐 Docker。需要从源码运行时，请按本地开发流程操作。
 
 ## 应用内一键升级
 
@@ -69,7 +68,7 @@ bootstrap 替换该版本的 runtime 目录并照常执行健康检查，因此�
 后续开发版和正式版都使用独立、固定的 tag 和签名制品。GitHub Latest 与 Docker `latest`
 仅指向已发布的最高正式版；开发版不会覆盖它们。
 
-从源码构建时，`npm run build:web` 按根 `package.json` 的主版本选择管理界面。v1.x 包使用原版管理界面，v2.x 包使用 V2g，两者各自从 `/` 访问，并采用同一份服务端源码和数据库迁移。Docker、独立服务包和桌面包都使用该发行版本的前端构建结果。需要指定版本时，使用对应的完整发布标签。
+从源码构建时，`npm run build:web` 按根 `package.json` 的主版本选择管理界面。v1.x 包使用原版管理界面，v2.x 包使用 V2g，两者各自从 `/` 访问，并采用同一份服务端源码和数据库迁移。Docker 镜像和独立服务包都使用该发行版本的前端构建结果。需要指定版本时，使用对应的完整发布标签。
 
 Docker 镜像默认使用匿名卷。通过 Compose 或 Docker 命令挂载可在容器重建时复用的
 runtime 卷后，设置 `UPDATE_CENTER_RUNTIME_PERSISTENT=true` 声明持久化。
@@ -243,41 +242,15 @@ docker run -d --name metapi \
 > - `./runtime:/app/runtime` — 持久化应用内升级版本与回滚状态
 > - 也可以使用绝对路径：`/your/custom/path:/app/data`
 
-## 桌面版部署（Windows / macOS / Linux）
-
-桌面版面向个人电脑本地使用，基本安装与配置流程见 [快速上手 → 桌面版启动](./getting-started.md#方式二-桌面版启动-windows-macos-linux)。
-
-### 桌面版特性
-
-- 内置本地 Metapi 服务，无需手动准备 Node.js 运行环境
-- 托盘菜单支持重新打开窗口、重启后端、开机自启
-- 支持基于 GitHub Releases 的应用内更新检查
-
-> [!IMPORTANT]
-> 桌面版首次启动时，如果没有显式注入 `AUTH_TOKEN`，管理员登录令牌默认是 `change-me-admin-token`。
-> 这只适合本机初始调试使用，首次登录后应立即修改。
-
-### 桌面版升级
-
-1. 通过应用内更新提示安装新版本，或从 Releases 下载最新安装包覆盖安装
-2. 用户数据目录会保留，升级后自动继续使用原有数据
-3. 如需排查启动问题，优先查看 `app.getPath('userData')/logs` 下的最新日志
-
-### Linux 安装包选择
-
-- Fedora / RHEL / CentOS / openSUSE 优先使用 `.rpm`
-- Debian / Ubuntu / Linux Mint 优先使用 `.deb`
-- 其他发行版可使用 `.AppImage`
-
 ## 本地开发运行（源码调试）
 
-开发、调试或提交 PR 的完整流程见 [快速上手 → 本地开发启动](./getting-started.md#方式三-本地开发启动) 和 [CONTRIBUTING.md](https://github.com/cita-777/metapi/blob/main/CONTRIBUTING.md)。
+开发、调试或提交 PR 的完整流程见 [快速上手 → 本地开发启动](./getting-started.md#方式二-本地开发启动) 和 [CONTRIBUTING.md](https://github.com/cita-777/metapi/blob/main/CONTRIBUTING.md)。
 
 ---
 
 ## 反向代理
 
-以下反向代理配置面向 Docker / 服务器模式。桌面版内置后端默认监听 `0.0.0.0:4000`，但通常仍作为单机桌面应用使用；如果要给局域网或公网客户端访问，请自行配置防火墙、反向代理和认证边界。若你显式设置了 `METAPI_DESKTOP_SERVER_PORT`，请把示例里的 `4000` 改成对应端口。
+以下示例使用默认服务端口 `4000`。如果修改了端口，请同步调整反向代理配置。
 
 > [!IMPORTANT]
 > Metapi 默认不信任 `X-Forwarded-For`，客户端 IP 取 TCP 直连对端。放在反向代理后面且需要 `ADMIN_IP_ALLOWLIST` 或按 IP 限流时，请把反向代理自身的地址写进 `TRUSTED_PROXIES`（逗号分隔的 IP / CIDR，例如 `127.0.0.1,172.16.0.0/12`）。只有来自这些地址的连接才会采用转发头。
@@ -355,9 +328,8 @@ docker image prune -f
 | Docker / Docker Compose / Zeabur | 容器内 `DATA_DIR`（常见为 `/app/data`） | 需要映射到宿主机目录或平台持久化卷 |
 | Render + TiDB | TiDB Serverless（外部 MySQL） | 无本地持久化，数据全部存储在 TiDB 云端数据库 |
 | 本地开发 | `DATA_DIR`，默认 `./data` | 位于当前仓库工作目录 |
-| 桌面版 | `app.getPath('userData')/data` | 不在仓库目录里，升级桌面应用时会保留 |
 
-桌面版日志位于 `app.getPath('userData')/logs`；Docker / 本地开发模式的日志则跟随各自进程输出或你配置的日志目录。
+Docker 和本地开发模式的日志可在进程输出或配置的日志目录中查看。
 
 只要备份了对应的数据目录，升级、重启通常都不会丢失现有配置和 SQLite 数据。
 

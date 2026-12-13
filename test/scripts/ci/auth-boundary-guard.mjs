@@ -7,9 +7,8 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
 export const BOUNDARY_FILES = [
-  { id: 'apiPath', path: 'src/server/middleware/apiPath.ts', pick: 'file' },
+  { id: 'apiPath', path: 'src/server/middleware/apiPath.ts', pick: 'api-path' },
   { id: 'auth', path: 'src/server/middleware/auth.ts', pick: 'file' },
-  { id: 'isPublicApiRoute', path: 'src/server/desktop.ts', pick: 'public-route' },
   { id: 'trustProxy', path: 'src/server/config.ts', pick: 'trust-proxy' },
 ];
 
@@ -21,7 +20,7 @@ export function normalizeText(text) {
 
 export function extractIsPublicApiRoute(source) {
   const text = normalizeText(source);
-  const file = ts.createSourceFile('desktop.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const file = ts.createSourceFile('apiPath.ts', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   if (file.parseDiagnostics.length) return null;
   const declaration = file.statements.find((node) => ts.isFunctionDeclaration(node)
     && node.name?.text === 'isPublicApiRoute' && node.body
@@ -38,7 +37,7 @@ export function extractTrustProxyPortion(source) {
 }
 
 export function selectPortion(source, pick) {
-  if (pick === 'public-route') return extractIsPublicApiRoute(source);
+  if (pick === 'api-path' && !extractIsPublicApiRoute(source)) return null;
   if (pick === 'trust-proxy') return extractTrustProxyPortion(source);
   return normalizeText(source);
 }

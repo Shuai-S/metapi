@@ -1,8 +1,7 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildConfig, buildFastifyOptions } from '../config.js';
-import { isPublicApiRoute, registerDesktopRoutes } from '../desktop.js';
-import { createAdminAuthHook, isApiPath, isOriginFormTarget, isProxyApiPath, normalizeRequestPath } from './apiPath.js';
+import { createAdminAuthHook, isApiPath, isOriginFormTarget, isProxyApiPath, isPublicApiRoute, normalizeRequestPath } from './apiPath.js';
 import { responseCompressionHook } from './responseCompression.js';
 
 const TEST_TOKEN = 'unit-test-admin-token';
@@ -32,7 +31,6 @@ describe('admin API auth guard', () => {
         reply.code(401).send({ error: 'Missing Authorization header' });
       }
     }, isPublicApiRoute));
-    await app.register(registerDesktopRoutes);
     for (const route of ['/api/sites', '/api/settings/runtime', '/api/accounts/:id']) {
       app.get(route, async () => {
         handlerHits += 1;
@@ -84,14 +82,13 @@ describe('admin API auth guard', () => {
   });
 
   it('keeps explicitly public API routes and non-API routes open', async () => {
-    expect((await app.inject({ method: 'GET', url: '/api/desktop/health' })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/api/oauth/callback/codex' })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url: '/public-page' })).statusCode).toBe(200);
   });
 
   it('does not treat a protected route as public because of its path shape', () => {
     expect(isPublicApiRoute('/api/oauth/callback/../../sites')).toBe(false);
-    expect(isPublicApiRoute('/api/desktop/health')).toBe(true);
+    expect(isPublicApiRoute('/api/stats/dashboard')).toBe(false);
   });
 
   it('normalizes request paths the way the router resolves them', () => {

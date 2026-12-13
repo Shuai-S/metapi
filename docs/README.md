@@ -30,7 +30,7 @@ npm run docs:build
 
 中英文源文件的位置、页面生成和译文提交流程见[官网语言与文档翻译](./translation.md)。
 
-毛绒 π 的轮廓和表情由 `src/brand/pi.ts` 统一定义。修改后运行 `npm run brand:assets`，同步官网、管理端、桌面和 README 图标，再运行相关测试与构建。`piDom.ts` 只处理展示和生命周期，不请求业务数据；官网中的状态切换是明确标注的演示。
+毛绒 π 的轮廓和表情由 `src/brand/pi.ts` 统一定义。修改后运行 `npm run brand:assets`，同步官网、管理端和 README 图标，再运行相关测试与构建。`piDom.ts` 只处理展示和生命周期，不请求业务数据；官网中的状态切换是明确标注的演示。
 
 ## 内容地图
 

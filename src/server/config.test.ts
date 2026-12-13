@@ -11,10 +11,9 @@ describe('buildConfig', () => {
     expect(config.dataDir).toBe('./data');
   });
 
-  it('aligns desktop deployments with server deployments for listen host', () => {
+  it('applies the configured server host, port and data directory', () => {
     const config = buildConfig({
       HOST: '0.0.0.0',
-      METAPI_DESKTOP: '1',
       PORT: '4312',
       DATA_DIR: '/tmp/metapi-data',
     });
@@ -24,7 +23,7 @@ describe('buildConfig', () => {
     expect(config.dataDir).toBe('/tmp/metapi-data');
   });
 
-  it('honors explicit loopback host outside desktop mode', () => {
+  it('honors an explicit loopback host', () => {
     const config = buildConfig({
       HOST: '127.0.0.1',
     });

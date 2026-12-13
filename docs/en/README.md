@@ -30,7 +30,7 @@ To enable the site, select **GitHub Actions** under **Settings → Pages → Bui
 
 For source locations, page generation, and translation submissions, see [Site Language and Documentation Translation](./translation.md).
 
-The outline and expressions of Plush π are uniformly defined by `src/brand/pi.ts`. After changes, run `npm run brand:assets` to sync the icons for the official site, admin console, desktop, and README, then run the relevant tests and builds. `piDom.ts` only handles display and lifecycle and does not request business data; the status toggle on the official site is a clearly labeled demo.
+The outline and expressions of Plush π are uniformly defined by `src/brand/pi.ts`. After changes, run `npm run brand:assets` to sync the icons for the official site, admin console, and README, then run the relevant tests and builds. `piDom.ts` only handles display and lifecycle and does not request business data; the status toggle on the official site is a clearly labeled demo.
 
 ## Content map {#内容地图}
 

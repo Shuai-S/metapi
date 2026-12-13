@@ -74,18 +74,9 @@ The app will be available at `http://localhost:4000` (backend) and `http://local
 ```bash
 npm run dev              # Start backend + frontend with hot reload / 启动后端 + 前端热更新
 npm run dev:server       # Start backend only / 仅启动后端
-npm run build            # Build all (web + server + desktop) / 构建全部
+npm run build            # Build all (web + server) / 构建全部
 npm run build:web        # Build frontend only / 仅构建前端
 npm run build:server     # Build backend only / 仅构建后端
-```
-
-### Desktop Application / 桌面应用
-
-```bash
-npm run dev:desktop              # Start desktop app in dev mode / 开发模式启动桌面应用
-npm run build:desktop            # Build desktop app / 构建桌面应用
-npm run dist:desktop             # Package desktop app / 打包桌面应用
-npm run dist:desktop:mac:intel   # Package for macOS Intel / 打包 macOS Intel 版本
 ```
 
 ### Documentation / 文档
@@ -204,7 +195,7 @@ chore: upgrade Vite to 6.0
 `release.yml` 验证 tag 与包版本一致，并在 AMD64/ARM64 原生 Linux 环境构建、冒烟。
 服务器校验清单由 GitHub Actions OIDC 签名，全部资产上传到草稿后才公开。
 开发版不会标记为 GitHub Latest，也不会推进 Docker `latest`。
-应用内双渠道适用于服务器更新；Electron 的自动更新有独立机制。
+应用内更新支持服务器正式版和开发版两个渠道。
 
 数据库变化必须同步 Drizzle schema、SQLite migration 与生成的多方言契约。
 制品记录结构指纹与迁移 SQL 哈希；历史迁移不得改写。相同契约支持版本双向切换，

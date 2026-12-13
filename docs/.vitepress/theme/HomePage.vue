@@ -49,7 +49,7 @@ const currentState = computed(() => states.value.find(item => item.id === state.
         <p class="lede">{{ t('heroDescription') }}<br />{{ t('heroDescriptionEnd') }}</p>
         <div class="actions">
           <a class="button primary" :href="docLink('/getting-started')">{{ t('getStarted') }}</a>
-          <a class="button" href="https://github.com/cita-777/metapi/releases">{{ t('downloadDesktop') }}</a>
+          <a class="button" href="https://github.com/cita-777/metapi/releases">{{ t('releases') }}</a>
         </div>
       </div>
       <div class="protocols" data-reveal data-reveal-order="3">
@@ -139,7 +139,7 @@ const currentState = computed(() => states.value.find(item => item.id === state.
         <p>{{ t('downloadDescription') }}<br />{{ t('downloadDescriptionEnd') }}</p>
       </div>
       <div class="download-options">
-        <a href="https://github.com/cita-777/metapi/releases" data-reveal><span class="download-symbol" aria-hidden="true">↓</span><h3>{{ t('desktopTitle') }}</h3><p>macOS · Windows · Linux</p><strong>{{ t('latestRelease') }} ↗</strong></a>
+        <a href="https://github.com/cita-777/metapi/releases" data-reveal><span class="download-symbol" aria-hidden="true">↓</span><h3>GitHub Releases</h3><p>Linux · amd64 · arm64</p><strong>{{ t('latestRelease') }} ↗</strong></a>
         <a :href="docLink('/deployment')" data-reveal data-reveal-order="1"><span class="download-symbol" aria-hidden="true">⌁</span><h3>{{ t('serverTitle') }}</h3><p>{{ t('serverDescription') }}</p><strong>{{ t('readDeployment') }} ↗</strong></a>
       </div>
     </section>

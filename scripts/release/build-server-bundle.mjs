@@ -86,15 +86,12 @@ function removeNativeTestArtifacts(root) {
   }
 }
 
-function removeRuntimeNoise(distRoot) {
-  for (const path of [
-    'desktop',
-    'shared',
-  ]) {
-    rmSync(join(distRoot, path), { recursive: true, force: true });
+function copyRuntimeDist(source, target) {
+  for (const name of ['web', 'server']) {
+    copyIfPresent(join(source, name), join(target, name));
   }
-  if (!existsSync(distRoot)) return;
-  for (const path of collectFiles(distRoot)) {
+  removeSymlinks(target);
+  for (const path of collectFiles(target)) {
     if (path.endsWith('.d.ts')) rmSync(path, { force: true });
   }
 }
@@ -164,13 +161,11 @@ async function main() {
   mkdirSync(staging, { recursive: true });
 
   try {
-    copyIfPresent(resolve(SCRIPT_ROOT, 'dist'), join(staging, 'dist'));
+    copyRuntimeDist(resolve(SCRIPT_ROOT, 'dist'), join(staging, 'dist'));
     mkdirSync(join(staging, 'scripts/runtime'), { recursive: true });
     for (const file of readdirSync(resolve(SCRIPT_ROOT, 'scripts/runtime')).filter((name) => name.endsWith('.mjs'))) {
       copyIfPresent(resolve(SCRIPT_ROOT, 'scripts/runtime', file), join(staging, 'scripts/runtime', file));
     }
-    removeSymlinks(join(staging, 'dist'));
-    removeRuntimeNoise(join(staging, 'dist'));
     assertBuiltWebVersion(readFileSync(join(staging, 'dist/web/index.html'), 'utf8'), version);
     copyIfPresent(resolve(SCRIPT_ROOT, 'drizzle'), join(staging, 'drizzle'));
     copyIfPresent(resolve(SCRIPT_ROOT, 'node_modules'), join(staging, 'node_modules'));
@@ -235,6 +230,7 @@ if (isMain) {
 
 export {
   assertNativeBuildTarget,
+  copyRuntimeDist,
   hashPayload,
   normalizeArch,
   normalizeVersion,
