@@ -11,8 +11,8 @@ export type Pagination = {
 };
 
 export type UsePaginationOptions = {
-  /** 总条数，用于推导页数。 */
-  total: number;
+  /** 未收到服务端响应时传 null，此时保留 URL 页码。 */
+  total: number | null;
   /** 默认每页条数，缺省 DEFAULT_PAGE_SIZE。 */
   defaultPageSize?: number;
   /** 是否读写 URL（page / pageSize），缺省 true。为 false 时只做内存态分页。 */
@@ -84,72 +84,51 @@ export function usePagination(options: UsePaginationOptions): PaginationControls
   const search = searchParams.toString();
   const normalizedDefaultPageSize = toPositiveInteger(defaultPageSize) ?? DEFAULT_PAGE_SIZE;
 
-  const [pagination, setPagination] = useState<Pagination>(() => (
-    urlSync ? readSearch(search, normalizedDefaultPageSize) : { page: 1, pageSize: normalizedDefaultPageSize }
-  ));
-  const lastSearchRef = useRef(search);
+  // URL 模式直接从路由派生状态，切换页签、前进和后退不会被上一帧的本地状态覆盖。
+  const [local, setLocal] = useState<Pagination>({ page: 1, pageSize: normalizedDefaultPageSize });
+  const pagination = urlSync ? readSearch(search, normalizedDefaultPageSize) : local;
+  const { pageSize } = pagination;
+  const previous = useRef({ resetKey, urlSync, search });
+  const shouldReset = previous.current.resetKey !== resetKey
+    && previous.current.urlSync === urlSync && (!urlSync || previous.current.search === search);
+  const requested = shouldReset ? 1 : pagination.page;
+  const page = total === null ? requested : clampPage(requested, pageSize, total);
+  const pageCount = total === null ? page : countPages(pageSize, total);
 
-  const pageCount = countPages(pagination.pageSize, total);
-  const page = clampPage(pagination.page, pagination.pageSize, total);
-
-  // 外部 URL 变化（浏览器前进/后退、别处写入）时回读。
-  useEffect(() => {
-    if (!urlSync || lastSearchRef.current === search) return;
-    lastSearchRef.current = search;
-    const next = readSearch(search, normalizedDefaultPageSize);
-    setPagination((current) => (current.page === next.page && current.pageSize === next.pageSize ? current : next));
-  }, [normalizedDefaultPageSize, search, urlSync]);
-
-  // 越界（总条数变少、URL 直填）时收敛到末页。
-  useEffect(() => {
-    if (pagination.page === page) return;
-    setPagination((current) => (current.page === page ? current : { ...current, page }));
-  }, [page, pagination.page]);
-
-  // resetKey 变化时回到第 1 页。
-  const resetKeyRef = useRef(resetKey);
-  useEffect(() => {
-    if (resetKeyRef.current === resetKey) return;
-    resetKeyRef.current = resetKey;
-    setPagination((current) => (current.page === 1 ? current : { ...current, page: 1 }));
-  }, [resetKey]);
-
-  // 回写 URL：默认值不落 URL，用 replace 避免每翻一页多一条历史。
-  useEffect(() => {
-    if (!urlSync) return;
+  const commit = useCallback((next: Pagination) => {
+    if (!urlSync) {
+      setLocal(next);
+      return;
+    }
     const params = new URLSearchParams(search);
-    const nextPage = page > 1 ? String(page) : null;
-    const nextPageSize = pagination.pageSize === normalizedDefaultPageSize ? null : String(pagination.pageSize);
-    if (!needsParam(params, PAGE_PARAM, nextPage) && !needsParam(params, PAGE_SIZE_PARAM, nextPageSize)) return;
-    setSearchParams((previous) => {
-      const next = new URLSearchParams(previous);
-      if (nextPage === null) next.delete(PAGE_PARAM);
-      else next.set(PAGE_PARAM, nextPage);
-      if (nextPageSize === null) next.delete(PAGE_SIZE_PARAM);
-      else next.set(PAGE_SIZE_PARAM, nextPageSize);
-      return next;
-    }, { replace: true });
-  }, [normalizedDefaultPageSize, page, pagination.pageSize, search, setSearchParams, urlSync]);
+    const pageParam = next.page > 1 ? String(next.page) : null;
+    const sizeParam = next.pageSize === normalizedDefaultPageSize ? null : String(next.pageSize);
+    if (!needsParam(params, PAGE_PARAM, pageParam) && !needsParam(params, PAGE_SIZE_PARAM, sizeParam)) return;
+    if (pageParam === null) params.delete(PAGE_PARAM);
+    else params.set(PAGE_PARAM, pageParam);
+    if (sizeParam === null) params.delete(PAGE_SIZE_PARAM);
+    else params.set(PAGE_SIZE_PARAM, sizeParam);
+    setSearchParams(params, { replace: true });
+  }, [normalizedDefaultPageSize, search, setSearchParams, urlSync]);
 
-  const setPage = useCallback((nextPage: number) => {
-    setPagination((current) => {
-      const target = clampPage(nextPage, current.pageSize, total);
-      return current.page === target ? current : { ...current, page: target };
-    });
-  }, [total]);
+  useEffect(() => {
+    previous.current = { resetKey, urlSync, search };
+    if (urlSync || pagination.page !== page) commit({ page, pageSize });
+  }, [commit, page, pageSize, pagination.page, resetKey, search, urlSync]);
+
+  const setPage = useCallback((next: number) => {
+    const target = total === null ? toPositiveInteger(next) ?? 1 : clampPage(next, pageSize, total);
+    commit({ page: target, pageSize });
+  }, [commit, pageSize, total]);
 
   const setPageSize = useCallback((size: number) => {
-    setPagination((current) => {
-      const next = toPositiveInteger(size);
-      if (next === null || !isKnownPageSize(next, normalizedDefaultPageSize)) return current;
-      if (current.pageSize === next) return current;
-      return { page: 1, pageSize: next };
-    });
-  }, [normalizedDefaultPageSize]);
+    const next = toPositiveInteger(size);
+    if (next !== null && isKnownPageSize(next, normalizedDefaultPageSize) && next !== pageSize) {
+      commit({ page: 1, pageSize: next });
+    }
+  }, [commit, normalizedDefaultPageSize, pageSize]);
 
-  const reset = useCallback(() => {
-    setPagination((current) => (current.page === 1 ? current : { ...current, page: 1 }));
-  }, []);
+  const reset = useCallback(() => commit({ page: 1, pageSize }), [commit, pageSize]);
 
   const scrollPositionsRef = useRef<Map<string, number>>(new Map());
 

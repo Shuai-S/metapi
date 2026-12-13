@@ -11,11 +11,11 @@ type MobileFilterSheetProps = {
 export default function MobileFilterSheet({
   open,
   onClose,
-  title = '筛选',
+  title,
   children,
 }: MobileFilterSheetProps) {
   return (
-    <MobileDrawer open={open} onClose={onClose} title={title} closeLabel="关闭筛选">
+    <MobileDrawer open={open} onClose={onClose} title={title || '筛选'} closeLabel="关闭筛选">
       <div className="mobile-filter-panel">
         {children}
       </div>

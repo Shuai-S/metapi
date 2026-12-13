@@ -5,6 +5,7 @@ type ResponsiveBatchActionBarProps = {
   isMobile: boolean;
   info: React.ReactNode;
   children: React.ReactNode;
+  desktopClassName?: string;
   desktopStyle?: React.CSSProperties;
   infoStyle?: React.CSSProperties;
 };
@@ -26,6 +27,7 @@ export default function ResponsiveBatchActionBar({
   isMobile,
   info,
   children,
+  desktopClassName = 'card',
   desktopStyle,
   infoStyle,
 }: ResponsiveBatchActionBarProps) {
@@ -34,7 +36,7 @@ export default function ResponsiveBatchActionBar({
   }
 
   return (
-    <div className="card" style={{ ...DEFAULT_DESKTOP_STYLE, ...desktopStyle }}>
+    <div className={desktopClassName} style={{ ...DEFAULT_DESKTOP_STYLE, ...desktopStyle }}>
       <span style={{ ...DEFAULT_INFO_STYLE, ...infoStyle }}>{info}</span>
       {children}
     </div>

@@ -3161,7 +3161,7 @@ textarea {
 }
 
 /* ===== Greeting ===== */
-.greeting {
+.dashboard-heading .page-title {
   font-size: 22px;
   font-weight: 700;
   color: var(--color-text-primary);
@@ -3188,6 +3188,13 @@ textarea {
   letter-spacing: -0.01em;
 }
 
+.page-heading {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.page-description,
 .page-subtitle {
   margin: var(--space-1) 0 0;
   font-size: var(--font-size-help);
@@ -3467,18 +3474,21 @@ textarea {
   margin-bottom: 16px;
 }
 
-.list-toolbar-head {
+.page-header.list-toolbar-head {
+  margin-bottom: 0;
   align-items: center;
   gap: 16px;
 }
 
-.list-toolbar-title-group {
+.list-toolbar-head .page-heading {
   display: flex;
   align-items: baseline;
   gap: 12px;
   flex-wrap: wrap;
   min-width: 0;
 }
+
+.list-toolbar-head .page-description { margin: 0; }
 
 .list-toolbar-summary {
   font-size: 12px;
@@ -3629,8 +3639,30 @@ textarea {
 }
 
 .list-toolbar-mobile-trigger {
+  border: 1px solid var(--color-border);
   flex: 0 0 auto;
 }
+
+.account-groups-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-help);
+}
+
+.group-table-scroll { overflow-x: auto; }
+.group-results-table { width: 100%; table-layout: fixed; min-width: 860px; }
+.group-results-table th:nth-child(1) { width: 14%; }
+.group-results-table th:nth-child(2) { width: 12%; }
+.group-results-table th:nth-child(3) { width: 24%; }
+.group-results-table th:nth-child(4) { width: 12%; }
+.group-results-table th:nth-child(6),
+.group-results-table th:nth-child(7),
+.group-results-table th:nth-child(8) { width: 92px; }
+.group-results-table td { white-space: normal; overflow-wrap: anywhere; }
 
 /* 搜索独占一行、筛选在下一行左对齐：1333/1440 这类常见笔记本宽度下不会出现
    「重置被挤到第三行」的错位，也不会与标题行右对齐。 */
@@ -6699,6 +6731,31 @@ textarea {
     flex-wrap: wrap;
   }
 
+  .page-header .page-actions > .btn {
+    max-width: 100%;
+    min-height: 38px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .page-header.dashboard-heading {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: nowrap;
+  }
+
+  .dashboard-heading .page-actions { width: auto; }
+  .list-toolbar-head .page-heading { gap: var(--space-2); }
+  .account-groups-panel .mobile-card-list { padding: 0 var(--space-2); }
+  .main-content:has(.mobile-batch-bar) {
+    padding-bottom: calc(12rem + env(safe-area-inset-bottom));
+  }
+  .mobile-batch-bar {
+    max-height: min(45dvh, 10rem);
+    overflow-y: auto;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+
   .page-header .page-title {
     font-size: var(--font-size-page);
   }
@@ -6883,10 +6940,7 @@ textarea {
 
   .pagination {
     flex-wrap: wrap;
-  }
-
-  .pagination {
-    flex-wrap: wrap;
+    row-gap: var(--space-2);
   }
 
   .pagination-info {

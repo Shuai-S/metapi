@@ -35,6 +35,7 @@ afterEach(() => {
 
 describe('buildPageTokens', () => {
   it('首末页 + 当前页 ±1，中间用省略号折叠', () => {
+    expect(buildPageTokens(1, 10_000_000_000)).toEqual([1, 2, 'ellipsis-end', 10_000_000_000]);
     expect(buildPageTokens(1, 1)).toEqual([1]);
     expect(buildPageTokens(4, 7)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(buildPageTokens(5, 20)).toEqual([1, 'ellipsis-start', 4, 5, 6, 'ellipsis-end', 20]);
@@ -120,14 +121,15 @@ describe('PaginationBar', () => {
       .toEqual(['25', '50']);
   });
 
-  it('移动端只保留上一页/页码/下一页', async () => {
+  it('移动端保留页宽选择，双分页可按名称识别', async () => {
     stubViewport(480);
     const host = await renderDom(
-      <PaginationBar page={1} pageSize={20} total={200} onPageChange={vi.fn()} onPageSizeChange={vi.fn()} />,
+      <PaginationBar page={1} pageSize={20} total={200} labelPrefix="调试追踪" onPageChange={vi.fn()} onPageSizeChange={vi.fn()} />,
     );
 
     expect(host.textContent).not.toContain('共 200 条');
-    expect(host.querySelector('[role="combobox"]')).toBeNull();
+    expect(host.querySelector('[role="combobox"]')).not.toBeNull();
+    expect(buttonByLabel(host, '调试追踪' + tr('下一页'))).not.toBeNull();
     expect(pageButtons(host).length).toBeGreaterThan(0);
     expect(host.querySelector('.pagination-btn.active')?.textContent?.trim()).toBe('1');
   });

@@ -13,6 +13,8 @@ export type PaginationBarProps = {
   pageSizeOptions?: readonly number[];
   disabled?: boolean;
   className?: string;
+  labelPrefix?: string;
+  showRange?: boolean;
 };
 
 export type PageToken = number | 'ellipsis-start' | 'ellipsis-end';
@@ -23,8 +25,7 @@ export type PageToken = number | 'ellipsis-start' | 'ellipsis-end';
  */
 export function buildPageTokens(page: number, pageCount: number): PageToken[] {
   const safePageCount = Number.isFinite(pageCount) ? Math.max(1, Math.trunc(pageCount)) : 1;
-  const pageNumbers = Array.from({ length: safePageCount }, (_, index) => index + 1);
-  if (safePageCount <= 7) return pageNumbers;
+  if (safePageCount <= 7) return Array.from({ length: safePageCount }, (_, index) => index + 1);
 
   const current = Math.min(Math.max(1, Number.isFinite(page) ? Math.trunc(page) : 1), safePageCount);
   const start = Math.max(2, current - 1);
@@ -54,6 +55,8 @@ export function PaginationBar({
   pageSizeOptions,
   disabled = false,
   className,
+  labelPrefix = '',
+  showRange = false,
 }: PaginationBarProps) {
   const isMobile = useIsMobile();
   const safeTotal = toSafeTotal(total);
@@ -76,7 +79,7 @@ export function PaginationBar({
 
   if (safeTotal <= 0) {
     return (
-      <nav className={rootClassName} aria-label="分页">
+      <nav className={rootClassName} aria-label={labelPrefix + tr('分页')}>
         <span className="pagination-info">暂无数据</span>
       </nav>
     );
@@ -85,13 +88,18 @@ export function PaginationBar({
   const tokens = buildPageTokens(currentPage, pageCount);
 
   return (
-    <nav className={rootClassName} aria-label="分页">
-      {!isMobile && <span className="pagination-info">共 {safeTotal} 条</span>}
+    <nav className={rootClassName} aria-label={labelPrefix + tr('分页')}>
+      {(!isMobile || showRange) && (
+        <span className="pagination-info">
+          {showRange && `显示第 ${(currentPage - 1) * safePageSize + 1} - ${Math.min(currentPage * safePageSize, safeTotal)} 条，`}
+          共 {safeTotal} 条
+        </span>
+      )}
 
       <button
         type="button"
         className="pagination-btn"
-        aria-label={tr('上一页')}
+        aria-label={labelPrefix + tr('上一页')}
         disabled={disabled || currentPage <= 1}
         onClick={() => onPageChange(currentPage - 1)}
       >
@@ -127,7 +135,7 @@ export function PaginationBar({
       <button
         type="button"
         className="pagination-btn"
-        aria-label={tr('下一页')}
+        aria-label={labelPrefix + tr('下一页')}
         disabled={disabled || currentPage >= pageCount}
         onClick={() => onPageChange(currentPage + 1)}
       >
@@ -136,15 +144,16 @@ export function PaginationBar({
         </svg>
       </button>
 
-      {!isMobile && onPageSizeChange && (
+      {onPageSizeChange && (
         <div className="pagination-size">
           <span>{tr('每页条数')}</span>
           <div style={{ minWidth: 86 }}>
             <ModernSelect
               size="sm"
+              disabled={disabled}
               value={String(safePageSize)}
               options={sizeOptions}
-              aria-label={tr('每页条数')}
+              aria-label={labelPrefix + tr('每页条数')}
               onChange={(next) => {
                 const parsed = Number(next);
                 if (Number.isFinite(parsed) && parsed > 0) onPageSizeChange(parsed);

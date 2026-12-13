@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { createPortal } from 'react-dom';
+import React from 'react';
+import { useDialog } from './useDialog.js';
 import { useAnimatedVisibility } from './useAnimatedVisibility.js';
 
 type CenteredModalProps = {
@@ -28,51 +28,30 @@ export default function CenteredModal({
   showCloseButton = true,
 }: CenteredModalProps) {
   const presence = useAnimatedVisibility(open, 220);
-  const canUsePortal = typeof document !== 'undefined'
-    && !!document.body
-    && typeof document.body.appendChild === 'function'
-    && typeof document.body.removeChild === 'function';
-
-  useEffect(() => {
-    if (!open || !canUsePortal) return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [canUsePortal, open]);
-
-  useEffect(() => {
-    if (!open || !closeOnEscape || !canUsePortal) return;
-    const handleKeydown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', handleKeydown);
-    return () => {
-      document.removeEventListener('keydown', handleKeydown);
-    };
-  }, [canUsePortal, closeOnEscape, open, onClose]);
+  const dialog = useDialog(open && presence.shouldRender, onClose, closeOnEscape);
 
   if (!presence.shouldRender) return null;
 
-  const modal = (
+  return dialog.render(
     <div
+      inert={!open}
       className={`modal-backdrop ${presence.isVisible ? '' : 'is-closing'}`.trim()}
-      onClick={closeOnBackdrop ? onClose : undefined}
+      onClick={closeOnBackdrop ? dialog.close : undefined}
     >
       <div
+        {...dialog.panelProps}
+        aria-labelledby={dialog.titleId}
         className={`modal-content ${presence.isVisible ? '' : 'is-closing'}`.trim()}
         style={{ width: '100%', maxWidth }}
         onClick={(event) => event.stopPropagation()}
       >
         <div className="modal-header">
-          <div className="modal-title">{title}</div>
+          <div className="modal-title" id={dialog.titleId}>{title}</div>
           {showCloseButton ? (
             <button
               type="button"
               className="modal-close-button"
-              onClick={onClose}
+              onClick={dialog.close}
               aria-label="关闭弹框"
             >
               ×
@@ -86,6 +65,4 @@ export default function CenteredModal({
       </div>
     </div>
   );
-
-  return canUsePortal ? createPortal(modal, document.body) : modal;
 }

@@ -7,7 +7,7 @@ import { DEFAULT_PAGE_SIZE, PAGE_SIZE_OPTIONS, clampPage, usePagination } from '
 type HookResult = ReturnType<typeof usePagination>;
 
 type HarnessProps = {
-  total: number;
+  total: number | null;
   defaultPageSize?: number;
   urlSync?: boolean;
   resetKey?: string;
@@ -79,6 +79,20 @@ describe('clampPage', () => {
 });
 
 describe('usePagination URL 同步', () => {
+  it('未加载时保留页码，拿到结果再区分非空、越界与空列表', () => {
+    const path = '/accounts?tab=groups&page=3&pageSize=10';
+    const renderer = renderAt(path, { total: null });
+    expect(current()).toMatchObject({ page: 3, pageSize: 10, range: { from: 0, to: 0 } });
+    expect(observed.search).toBe('?tab=groups&page=3&pageSize=10');
+    act(() => { renderer.update(element(path, { total: 90 })); });
+    expect(current().page).toBe(3);
+    act(() => { renderer.update(element(path, { total: 12 })); });
+    expect(current().page).toBe(2);
+    act(() => { renderer.update(element(path, { total: 0 })); });
+    expect(current().page).toBe(1);
+    expect(observed.search).toBe('?tab=groups&pageSize=10');
+  });
+
   it('从 URL 读取 page/pageSize', () => {
     renderAt('/?page=3&pageSize=50', { total: 200 });
     expect(current().page).toBe(3);

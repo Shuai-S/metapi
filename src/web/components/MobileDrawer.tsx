@@ -1,5 +1,5 @@
-import React, { useEffect, useId, useState, useCallback } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useEffect, useState, useCallback } from 'react';
+import { useDialog } from './useDialog.js';
 
 type MobileDrawerProps = {
   open: boolean;
@@ -20,8 +20,6 @@ function MobileDrawer({
 }: MobileDrawerProps) {
   const [shouldRender, setShouldRender] = useState(open);
   const [isClosing, setIsClosing] = useState(false);
-  const titleId = useId();
-  const labelledBy = title ? titleId : undefined;
 
   useEffect(() => {
     if (open) {
@@ -42,45 +40,30 @@ function MobileDrawer({
     onClose();
   }, [onClose]);
 
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || typeof document === 'undefined') return;
-    const handleKeydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        handleClose();
-      }
-    };
-    document.addEventListener('keydown', handleKeydown);
-    return () => {
-      document.removeEventListener('keydown', handleKeydown);
-    };
-  }, [handleClose, open]);
+  const dialog = useDialog(open && shouldRender, handleClose);
 
   if (!shouldRender) return null;
 
-  const drawer = (
-    <div className={`mobile-drawer-root ${isClosing ? 'is-closing' : ''}`}>
+  return dialog.render(
+    <div className={`mobile-drawer-root ${isClosing ? 'is-closing' : ''}`} inert={!open}>
       <div
         className="mobile-drawer-backdrop"
-        onClick={handleClose}
+        onClick={dialog.close}
         aria-hidden="true"
       />
-      <div className={`mobile-drawer-panel mobile-drawer-panel-${side}`} role="dialog" aria-modal="true" aria-labelledby={labelledBy}>
+      <div
+        {...dialog.panelProps}
+        className={`mobile-drawer-panel mobile-drawer-panel-${side}`}
+        aria-labelledby={title ? dialog.titleId : undefined}
+        aria-label={title ? undefined : '导航'}
+      >
         <div className="mobile-drawer-toolbar">
           {title ? (
-            <div className="mobile-drawer-title" id={titleId}>
+            <div className="mobile-drawer-title" id={dialog.titleId}>
               {title}
             </div>
           ) : <div />}
-          <button type="button" className="mobile-drawer-close" onClick={handleClose} aria-label={closeLabel}>
+          <button type="button" className="mobile-drawer-close" onClick={dialog.close} aria-label={closeLabel}>
             ×
           </button>
         </div>
@@ -88,9 +71,6 @@ function MobileDrawer({
       </div>
     </div>
   );
-
-  const portalTarget = typeof document !== 'undefined' ? document.body : null;
-  return portalTarget ? createPortal(drawer, portalTarget) : drawer;
 }
 
 export { MobileDrawer };
