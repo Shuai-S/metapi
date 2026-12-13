@@ -38,6 +38,7 @@ describe('auth recovery policy', () => {
     ['AUTH_REFRESH_INVALID', 'refresh_rejected'],
     ['invalid_grant', 'refresh_rejected'],
     ['new-api session refresh failed: AUTH_SESSION_EXPIRED', 'refresh_rejected'],
+    ['new-api session refresh failed: rotated refresh cookie missing', 'refresh_rejected'],
     ['刷新凭证已被撤销', 'refresh_rejected'],
     [{ code: 'refresh_rejected' }, 'refresh_rejected'],
   ] as const)('requires manual action for %j', (error, reason) => {

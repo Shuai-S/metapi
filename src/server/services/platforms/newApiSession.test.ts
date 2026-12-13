@@ -98,6 +98,23 @@ describe('new-api managed session', () => {
     })).rejects.toThrow('refresh token is invalid (AUTH_REFRESH_INVALID)');
   });
 
+  it('fails closed when a successful refresh omits the rotated cookie', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      success: true,
+      data: {
+        access_token: 'access-token-2',
+        access_expires_at: 1_700_000_900,
+        session: { sid: SID },
+      },
+    }));
+
+    await expect(refreshNewApiSession('https://site.example', {
+      kind: NEW_API_MANAGED_SESSION_KIND,
+      refreshToken: REFRESH,
+      sessionId: SID,
+    })).rejects.toThrow('rotated refresh cookie missing');
+  });
+
   it('reports unsupported sites so callers can fall back to a password login', async () => {
     fetchMock.mockResolvedValueOnce(new Response('not found', { status: 404 }));
     await expect(refreshNewApiSession('https://old.example', {

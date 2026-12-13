@@ -164,6 +164,13 @@ export async function refreshNewApiSession(
 
   const tokenExpiresAt = parseNewApiAccessExpiresAt(data?.access_expires_at);
   const rotated = readSetCookieRefreshToken(response.headers);
+  // New API rotates the long-lived cookie on every refresh. A 200 response
+  // without the rotated Set-Cookie means a proxy stripped it or the parser
+  // missed it; keeping the old secret would replay a consumed token and get
+  // the whole session family revoked, so fail closed instead.
+  if (!rotated) {
+    throw new Error('new-api session refresh failed: rotated refresh cookie missing');
+  }
   const sessionData = isRecord(data?.session) ? data?.session : null;
   const responseSid = sessionData && typeof sessionData.sid === 'string' ? sessionData.sid.trim() : '';
 
@@ -172,8 +179,8 @@ export async function refreshNewApiSession(
     tokenExpiresAt,
     session: {
       kind: NEW_API_MANAGED_SESSION_KIND,
-      refreshToken: rotated || refreshToken,
-      sessionId: responseSid || session.sessionId || sessionIdFromRefreshToken(rotated || refreshToken),
+      refreshToken: rotated,
+      sessionId: responseSid || session.sessionId || sessionIdFromRefreshToken(rotated),
       tokenExpiresAt,
     },
   };

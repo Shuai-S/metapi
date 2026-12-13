@@ -120,7 +120,7 @@ describe('managedSessionService', () => {
     expect(h.invalidate).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses to overwrite a credential another worker replaced', async () => {
+  it('reuses the credential another worker already rotated', async () => {
     h.adapter = {
       supportsManagedSessionRefresh: true,
       refreshSession: vi.fn().mockResolvedValue({
@@ -129,10 +129,56 @@ describe('managedSessionService', () => {
       }),
     };
     h.joinGet.mockResolvedValue({ accounts: account(), sites: site() });
-    h.selectGet.mockResolvedValue(account({ accessToken: 'someone-else-token' }));
+    const winnerExtraConfig = JSON.stringify({
+      managedSession: {
+        kind: 'new-api-refresh-cookie',
+        refreshToken: 'sid.secret-winner',
+        sessionId: 'sid',
+      },
+    });
+    h.selectGet.mockResolvedValue(account({
+      accessToken: 'someone-else-token',
+      extraConfig: winnerExtraConfig,
+    }));
 
-    await expect(refreshManagedAccountSessionSingleflight(5)).rejects.toMatchObject({ code: 'credentials_changed' });
+    await expect(refreshManagedAccountSessionSingleflight(5)).resolves.toEqual({
+      accessToken: 'someone-else-token',
+      extraConfig: winnerExtraConfig,
+    });
     expect(h.updateSet).not.toHaveBeenCalled();
+  });
+
+  it('re-reads the winner after a compare-and-set conflict', async () => {
+    h.adapter = {
+      supportsManagedSessionRefresh: true,
+      refreshSession: vi.fn().mockResolvedValue({
+        accessToken: 'new-access-token',
+        session: { kind: 'new-api-refresh-cookie', refreshToken: 'sid.secret-two' },
+      }),
+    };
+    h.joinGet.mockResolvedValue({ accounts: account(), sites: site() });
+    const winnerExtraConfig = JSON.stringify({
+      managedSession: {
+        kind: 'new-api-refresh-cookie',
+        refreshToken: 'sid.secret-winner',
+        sessionId: 'sid',
+      },
+    });
+    h.selectGet
+      .mockResolvedValueOnce(account())
+      .mockResolvedValueOnce(account())
+      .mockResolvedValueOnce(account())
+      .mockResolvedValue(account({
+        accessToken: 'winner-token',
+        status: 'active',
+        extraConfig: winnerExtraConfig,
+      }));
+    h.updateRun.mockReturnValue({ changes: 0 });
+
+    await expect(refreshManagedAccountSessionSingleflight(5)).resolves.toEqual({
+      accessToken: 'winner-token',
+      extraConfig: winnerExtraConfig,
+    });
   });
 
   it('reports a rejected refresh and a platform that cannot refresh', async () => {

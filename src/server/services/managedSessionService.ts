@@ -1,10 +1,11 @@
-import { authSuccessPatch, AuthRecoveryPausedError, blockedRecovery, recordAuthFailure, sameRecoveryOwner } from './authRecoveryService.js';
+import { authSuccessPatch, AuthRecoveryPausedError, blockedRecovery, recordAuthFailure } from './authRecoveryService.js';
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { errorMessage } from '../shared/errors.js';
 import {
   getManagedSessionFromExtraConfig,
+  getSub2ApiAuthFromExtraConfig,
   mergeAccountExtraConfig,
   resolveProxyUrlFromExtraConfig,
   toStoredManagedSession,
@@ -116,7 +117,18 @@ export async function refreshManagedAccountSession(params: {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const current = await db.select().from(schema.accounts)
       .where(eq(schema.accounts.id, params.account.id)).get();
-    if (!current || !sameRecoveryOwner(params.account, current)) {
+    if (!current || current.status === 'disabled') {
+      throw new ManagedSessionRefreshError(
+        '刷新期间账号已失效，跳过本次写入',
+        'credentials_changed',
+      );
+    }
+    if (!sameRefreshOwner(params.account, current)) {
+      // Another worker rotated the same credential first. Its access token is
+      // the only one that matches the stored refresh secret; overwriting with
+      // ours would leave a consumed secret in the database.
+      const winner = adoptedRefreshOutcome(current);
+      if (winner) return winner;
       throw new ManagedSessionRefreshError(
         '刷新期间登录凭据已被替换，跳过本次写入',
         'credentials_changed',
@@ -143,7 +155,38 @@ export async function refreshManagedAccountSession(params: {
       return { accessToken, extraConfig: nextExtraConfig };
     }
   }
+  const latest = await db.select().from(schema.accounts)
+    .where(eq(schema.accounts.id, params.account.id)).get();
+  if (latest && !sameRefreshOwner(params.account, latest)) {
+    const winner = adoptedRefreshOutcome(latest);
+    if (winner) return winner;
+  }
   throw new ManagedSessionRefreshError('刷新期间账号已被修改，跳过本次写入', 'credentials_changed');
+}
+
+/**
+ * Compare only the credential fields a refresh competes over. Recovery metadata
+ * (for example authRecovery.lastSuccessAt) changes on every successful balance
+ * probe and must not be mistaken for another worker taking the credential.
+ */
+function sameRefreshOwner(before: AccountRow, current: AccountRow): boolean {
+  const currentManaged = getManagedSessionFromExtraConfig(current.extraConfig);
+  const beforeManaged = getManagedSessionFromExtraConfig(before.extraConfig);
+  const currentSub2Api = getSub2ApiAuthFromExtraConfig(current.extraConfig);
+  const beforeSub2Api = getSub2ApiAuthFromExtraConfig(before.extraConfig);
+  return before.identityRevision === current.identityRevision
+    && before.siteId === current.siteId
+    && before.accessToken === current.accessToken
+    && (beforeManaged?.refreshToken ?? '') === (currentManaged?.refreshToken ?? '')
+    && (beforeSub2Api?.refreshToken ?? '') === (currentSub2Api?.refreshToken ?? '');
+}
+
+/** Another worker already exchanged the credential; reuse its result. */
+function adoptedRefreshOutcome(current: AccountRow | null | undefined): ManagedSessionRefreshOutcome | null {
+  if (!current || current.status === 'disabled') return null;
+  const accessToken = String(current.accessToken || '').trim();
+  if (!accessToken) return null;
+  return { accessToken, extraConfig: current.extraConfig || '' };
 }
 
 async function loadAccountWithSite(accountId: number): Promise<{
