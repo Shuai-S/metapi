@@ -34,9 +34,12 @@ vi.mock('../db/index.js', () => {
     db: {
       select: () => selectChain,
       update: () => updateChain,
+      transaction: async (operation: (tx: unknown) => unknown) =>
+        operation({ select: () => selectChain, update: () => updateChain }),
     },
     schema: {
       accounts: { id: 'id', siteId: 'siteId', identityRevision: 'identityRevision', accessToken: 'accessToken', status: 'status', extraConfig: 'extraConfig' },
+      accountTokens: { accountId: 'accountId', accountIdentityRevision: 'accountIdentityRevision', identityStatus: 'identityStatus', revision: 'revision' },
       sites: { id: 'id' },
     },
   };
@@ -91,6 +94,7 @@ describe('account session password relogin service', () => {
       siteId: 3,
       username: 'user@example.com',
       accessToken: 'expired-access-token',
+      identityRevision: 1,
       apiToken: 'sk-old-token',
       status: 'expired',
       extraConfig: JSON.stringify({
@@ -150,6 +154,9 @@ describe('account session password relogin service', () => {
       refreshToken: 'fresh-refresh-token',
       tokenExpiresAt: 2_000_000_000,
     });
+    expect(persisted?.identityRevision).toBe(2);
+    expect(updateSetMock.mock.calls.find((call) => call[0]?.accountIdentityRevision === 2)?.[0])
+      .toMatchObject({ accountIdentityRevision: 2 });
     expect(syncTokensMock).toHaveBeenCalledWith(7, [
       { name: 'default', key: 'sk-fresh-token', enabled: true },
     ]);
@@ -308,5 +315,54 @@ describe('account session password relogin service', () => {
     });
     expect(second).toMatchObject({ success: false, accountId: 10 });
     expect(selectGetMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('bumps the identity revision and carries active tokens when a relogin rotates the credentials', async () => {
+    const account = {
+      id: 14,
+      siteId: 11,
+      username: 'revision@example.com',
+      accessToken: 'stale-session-token',
+      apiToken: null,
+      status: 'expired',
+      identityRevision: 4,
+      extraConfig: JSON.stringify({
+        credentialMode: 'session',
+        autoRelogin: {
+          username: 'revision@example.com',
+          passwordCipher: 'stored-cipher',
+        },
+      }),
+    };
+    const site = {
+      id: 11,
+      name: 'Revision Site',
+      url: 'https://revision.example.com',
+      platform: 'new-api',
+      status: 'active',
+    };
+    selectGetMock
+      .mockReturnValueOnce({ accounts: account, sites: site })
+      .mockImplementation(() => account);
+    updateSetMock.mockImplementation((updates) => Object.assign(account, updates));
+    decryptPasswordMock.mockReturnValue('revision-password');
+    adapterMock.login.mockResolvedValue({
+      success: true,
+      accessToken: 'rotated-session-token',
+      username: 'revision@example.com',
+    });
+    adapterMock.getApiToken.mockResolvedValue(null);
+    adapterMock.getApiTokens.mockResolvedValue([]);
+
+    const service = await import('./accountSessionReloginService.js');
+    const result = await service.autoReloginAccountWithStoredPasswordSingleflight(14);
+
+    expect(result.success).toBe(true);
+    const persisted = updateSetMock.mock.calls.find((call) => call[0]?.accessToken)?.[0];
+    expect(persisted?.identityRevision).toBe(5);
+    const carriedTokenUpdate = updateSetMock.mock.calls.find(
+      (call) => call[0]?.accountIdentityRevision !== undefined,
+    )?.[0];
+    expect(carriedTokenUpdate).toMatchObject({ accountIdentityRevision: 5 });
   });
 });

@@ -45,7 +45,10 @@ export async function updateAccountSessionCredentials(account: Account, site: Si
   const apiToken = input.updates?.apiToken === null ? null
     : sameIdentity && input.updates?.apiToken !== undefined ? input.updates.apiToken.trim() || null
       : verified.apiToken?.trim() || (sameIdentity ? account.apiToken : null);
-  const status = input.reactivate ? 'active' : input.updates?.status ?? account.status ?? 'active';
+  // 换用新 Session 只解除「过期」这类可恢复状态；停用是用户的显式意图，不能被换 Token 越权启用。
+  const status = input.reactivate && account.status !== 'disabled'
+    ? 'active'
+    : input.updates?.status ?? account.status ?? 'active';
   if (!sameIdentity) {
     const result = await commitVerifiedAccountIdentity(account, site, {
       operationKey: randomUUID(), expectedRevision: account.identityRevision, credentialMode: 'session',

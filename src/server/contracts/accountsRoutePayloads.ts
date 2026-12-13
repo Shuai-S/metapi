@@ -35,7 +35,7 @@ const accountUpdatePayloadSchema = z.object({
   note: z.string().max(2000).optional(),
   accessToken: z.string().optional(),
   apiToken: z.union([z.string(), z.null()]).optional(),
-  status: z.string().optional(),
+  status: z.enum(['active', 'disabled']).optional(),
   checkinEnabled: z.boolean().optional(),
   unitCost: z.union([z.number(), z.null()]).optional(),
   credentialMode: accountCredentialModeSchema.optional(),
@@ -56,6 +56,7 @@ const accountRebindSessionPayloadSchema = z.object({
 }).passthrough();
 
 const accountRebindPasswordPayloadSchema = z.object({
+  expectedIdentityRevision: z.number().int().positive().optional(),
   username: z.string().optional(),
   password: z.string().optional(),
 }).passthrough();
@@ -121,6 +122,9 @@ function formatAccountsPayloadError(error: z.ZodError): string {
   }
   if (firstPath === 'accessTokens') {
     return 'Invalid accessTokens. Expected string[].';
+  }
+  if (firstPath === 'status') {
+    return 'Invalid status. Expected active or disabled.';
   }
   if (firstPath === 'checkinEnabled') {
     return 'Invalid checkinEnabled. Expected boolean.';

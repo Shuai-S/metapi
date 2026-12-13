@@ -41,20 +41,29 @@ vi.mock('../db/index.js', () => {
     where: () => updateWhereChain,
   };
 
+  const database = {
+    select: () => selectChain,
+    insert: () => insertChain,
+    update: () => ({
+      set: (updates: Record<string, unknown>) => {
+        updateSetMock(updates);
+        return updateSetChain;
+      },
+    }),
+    transaction: async (operation: (tx: object) => unknown) => operation(database),
+  };
+
   return {
     runtimeDbDialect: 'sqlite',
-    db: {
-      select: () => selectChain,
-      insert: () => insertChain,
-      update: () => ({
-        set: (updates: Record<string, unknown>) => {
-          updateSetMock(updates);
-          return updateSetChain;
-        },
-      }),
-    },
+    db: database,
     schema: {
       accounts: { identityRevision: 'identityRevision', id: 'id', siteId: 'siteId', checkinEnabled: 'checkinEnabled', status: 'status', extraConfig: 'extraConfig' },
+      accountTokens: {
+        accountId: 'accountId',
+        accountIdentityRevision: 'accountIdentityRevision',
+        identityStatus: 'identityStatus',
+        revision: 'revision',
+      },
       sites: { id: 'id' },
       checkinLogs: {},
       events: {},

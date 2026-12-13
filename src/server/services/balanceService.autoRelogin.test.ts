@@ -59,6 +59,12 @@ vi.mock('../db/index.js', () => {
     db: database,
     schema: {
       accounts: { id: 'id', siteId: 'siteId', status: 'status', extraConfig: 'extraConfig' },
+      accountTokens: {
+        accountId: 'accountId',
+        accountIdentityRevision: 'accountIdentityRevision',
+        identityStatus: 'identityStatus',
+        revision: 'revision',
+      },
       sites: { id: 'id' },
       events: {},
     },

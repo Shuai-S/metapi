@@ -65,7 +65,6 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
       url: `/api/accounts/${account.id}`,
       payload: {
         username: 'expired-apikey-user',
-        status: 'expired',
         checkinEnabled: false,
         accessToken: '',
         apiToken: 'sk-new-valid-key',
@@ -95,7 +94,7 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
     expect(routeChannels.some((channel) => channel.accountId === account.id)).toBe(true);
   });
 
-  it('keeps an expired API key connection pinned when only status is edited', async () => {
+  it('rejects an explicit activation of an expired connection and keeps it pinned', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'Pinned Site',
       url: 'https://pinned.example.com',
@@ -107,7 +106,7 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
       siteId: site.id,
       username: 'status-only-user',
       accessToken: '',
-      apiToken: 'sk-still-expired',
+      apiToken: 'still-expired-key',
       status: 'expired',
       checkinEnabled: false,
       extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
@@ -123,10 +122,13 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
       },
     });
 
-    expect(response.statusCode).toBe(200);
-    expect(response.json()).toMatchObject({
+    expect(response.statusCode).toBe(409);
+    expect((response.json() as { message?: string }).message).toBe('该连接已过期，请重新授权后再启用');
+
+    const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(latest).toMatchObject({
       id: account.id,
-      username: 'status-only-user-edited',
+      username: 'status-only-user',
       status: 'expired',
     });
     expect(getModelsMock).not.toHaveBeenCalled();
@@ -180,7 +182,6 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
       url: `/api/accounts/${account.id}`,
       payload: {
         username: 'expired-apikey-user',
-        status: 'expired',
         checkinEnabled: false,
         accessToken: '',
         apiToken: 'sk-new-invalid-key',
@@ -217,5 +218,129 @@ describe('accounts api key recovery', { timeout: 15_000 }, () => {
       accountId: account.id,
       tokenId: null,
     }));
+  });
+
+  it('rejects status values outside active and disabled on account update', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Validation Site',
+      url: 'https://validation.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'validation-user',
+      accessToken: 'session-token',
+      status: 'active',
+    }).returning().get();
+
+    const response = await app.inject({
+      method: 'PUT',
+      url: `/api/accounts/${account.id}`,
+      payload: { status: 'expired' },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect((response.json() as { message?: string }).message).toBe(
+      'Invalid status. Expected active or disabled.',
+    );
+    const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(latest?.status).toBe('active');
+  });
+
+  it('refuses to enable a disabled connection that has no usable credential', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Credential Gate Site',
+      url: 'https://credential-gate.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'credential-gate-user',
+      accessToken: '',
+      apiToken: null,
+      status: 'disabled',
+      checkinEnabled: false,
+      extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
+    }).returning().get();
+
+    const response = await app.inject({
+      method: 'PUT',
+      url: `/api/accounts/${account.id}`,
+      payload: { status: 'active' },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect((response.json() as { message?: string }).message).toBe('缺少有效凭证，请先更换凭据');
+    const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(latest?.status).toBe('disabled');
+  });
+
+  it('enables a disabled connection that still holds a usable credential', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Credential Ready Site',
+      url: 'https://credential-ready.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'credential-ready-user',
+      accessToken: '',
+      apiToken: 'alive-key-value',
+      status: 'disabled',
+      checkinEnabled: false,
+      extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
+    }).returning().get();
+
+    const response = await app.inject({
+      method: 'PUT',
+      url: `/api/accounts/${account.id}`,
+      payload: { status: 'active' },
+    });
+
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({ id: account.id, status: 'active' });
+    const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(latest?.status).toBe('active');
+  });
+
+  it('still accepts non-activation edits on an expired connection', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'Expired Rename Site',
+      url: 'https://expired-rename.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'expired-rename-user',
+      accessToken: '',
+      apiToken: 'expired-rename-key',
+      status: 'expired',
+      checkinEnabled: false,
+      extraConfig: JSON.stringify({ credentialMode: 'apikey' }),
+    }).returning().get();
+
+    const response = await app.inject({
+      method: 'PUT',
+      url: `/api/accounts/${account.id}`,
+      payload: { username: 'renamed-expired-user', remark: 'renamed' },
+    });
+
+    expect(response.statusCode, response.body).toBe(200);
+    const latest = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
+    expect(latest).toMatchObject({
+      id: account.id,
+      username: 'renamed-expired-user',
+      remark: 'renamed',
+      status: 'expired',
+    });
+    expect(getModelsMock).not.toHaveBeenCalled();
   });
 });

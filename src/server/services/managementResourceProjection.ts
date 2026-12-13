@@ -2,7 +2,7 @@ import type { schema } from '../db/index.js';
 import type { ManagementAccount, ManagementSite } from '../shared/managementResources.js';
 import type { CheckinDetection } from '../../shared/checkinDetection.js';
 import type { AccountOverviewRow } from './accountsOverviewService.js';
-import { getAccountDisplayMetadata, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig } from './accountExtraConfig.js';
+import { getAccountDisplayMetadata, getAutoReloginConfig, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig } from './accountExtraConfig.js';
 
 type SiteProjectionInput = Omit<typeof schema.sites.$inferSelect, 'checkinDetection'> & {
   checkinDetection: CheckinDetection | null;
@@ -65,5 +65,23 @@ export function projectManagementAccount(account: AccountOverviewRow): Managemen
     site: { id: account.site.id, name: account.site.name, url: account.site.url, platform: account.site.platform, status: account.site.status },
     hasProxy: Boolean(getProxyUrlFromExtraConfig(account.extraConfig)),
     platformUserId: getPlatformUserIdFromExtraConfig(account.extraConfig) ?? null,
+    authRecovery: account.capabilities.proxyOnly
+      ? null
+      : (() => {
+          const recovery = account.authRecovery;
+          if (!recovery) return null;
+          return {
+            state: recovery.state,
+            reason: recovery.reason ?? null,
+            nextRetryAt: recovery.nextRetryAt ?? null,
+            lastSuccessAt: recovery.lastSuccessAt ?? null,
+          };
+        })(),
+    credential: {
+      hasSessionToken: Boolean(account.accessToken),
+      hasApiToken: Boolean(account.apiToken),
+      // 密码以 autoRelogin.passwordCipher 形式存在 extraConfig，账号行本身没有明文列。
+      hasPassword: Boolean(getAutoReloginConfig(account.extraConfig)),
+    },
   };
 }

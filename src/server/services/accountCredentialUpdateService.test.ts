@@ -109,4 +109,51 @@ describe('manual credential generation and ownership', () => {
     await expect(updates.applyAccountUpdateWorkflow({ accountId: account.id, expectedAccount: account, updates: { extraConfig: '{"credentialMode":"session","platformUserId":7,"oauth":{"provider":"codex","accountId":"different-user"}}' }, refreshModels: false })).rejects.toMatchObject({ statusCode: 409 });
     expect((await database.db.select().from(database.schema.accounts).get()).extraConfig).toBe(account.extraConfig);
   });
+
+  it('keeps a disabled connection disabled and skips the route rebuild when its verified session rotates', async () => {
+    const { account, site } = await fixture();
+    await database.db.update(database.schema.accounts).set({ status: 'disabled' }).where(eq(database.schema.accounts.id, account.id)).run();
+    const disabled = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, account.id)).get();
+    const result = await credentials.updateAccountSessionCredentials(disabled, site, { accessToken: 'rotated-session', reactivate: true });
+    expect(result.account).toMatchObject({ status: 'disabled', accessToken: 'rotated-session', identityRevision: 2 });
+    expect(mocks.rebuild).not.toHaveBeenCalled();
+  });
+
+  it('skips the route rebuild when only metadata changes', async () => {
+    const { account } = await fixture();
+    const result = await updates.applyAccountUpdateWorkflow({ accountId: account.id, expectedAccount: account, updates: { username: 'alice-renamed' }, refreshModels: false });
+    expect(result.account).toMatchObject({ username: 'alice-renamed' });
+    expect(mocks.rebuild).not.toHaveBeenCalled();
+  });
+
+  it('rebuilds routes when an active connection is disabled', async () => {
+    const { account } = await fixture();
+    const result = await updates.applyAccountUpdateWorkflow({ accountId: account.id, expectedAccount: account, updates: { status: 'disabled' }, refreshModels: false });
+    expect(result.account).toMatchObject({ status: 'disabled' });
+    expect(mocks.rebuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('rebuilds routes when credentials rotate on an active connection', async () => {
+    const { account } = await fixture('apikey');
+    const result = await updates.applyAccountUpdateWorkflow({ accountId: account.id, expectedAccount: account, updates: { apiToken: 'replacement-key-value' }, refreshModels: false });
+    expect(result.account).toMatchObject({ apiToken: 'replacement-key-value', status: 'active' });
+    expect(mocks.rebuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists an explicit disable even in the expired API key recovery flow', async () => {
+    const { account } = await fixture('apikey');
+    await database.db.update(database.schema.accounts).set({ status: 'expired' }).where(eq(database.schema.accounts.id, account.id)).run();
+    const expired = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, account.id)).get();
+    const result = await updates.applyAccountUpdateWorkflow({ accountId: expired.id, expectedAccount: expired, updates: { status: 'disabled' }, refreshModels: false, preserveExpiredStatus: true });
+    expect(result.account).toMatchObject({ status: 'disabled' });
+  });
+
+  it('keeps an expired connection expired without rebuilding when only metadata changes', async () => {
+    const { account } = await fixture('apikey');
+    await database.db.update(database.schema.accounts).set({ status: 'expired' }).where(eq(database.schema.accounts.id, account.id)).run();
+    const expired = await database.db.select().from(database.schema.accounts).where(eq(database.schema.accounts.id, account.id)).get();
+    const result = await updates.applyAccountUpdateWorkflow({ accountId: expired.id, expectedAccount: expired, updates: { username: 'expired-renamed' }, refreshModels: false, preserveExpiredStatus: true });
+    expect(result.account).toMatchObject({ status: 'expired', username: 'expired-renamed' });
+    expect(mocks.rebuild).not.toHaveBeenCalled();
+  });
 });

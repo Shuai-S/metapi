@@ -17,6 +17,7 @@ import {
 import {
   resolveAccountCredentialMode,
   getAutoReloginConfig,
+  getPlatformUserIdFromExtraConfig,
   getSub2ApiAuthFromExtraConfig,
   guessPlatformUserIdFromUsername,
   mergeAccountExtraConfig,
@@ -675,6 +676,47 @@ export async function accountsRoutes(app: FastifyInstance) {
     },
   );
 
+  // 创建前置查重：同一站点 + 同一平台身份是否已经有连接。
+  app.get<{
+    Querystring: { siteId?: string; platformUserId?: string };
+  }>("/api/accounts/lookup", async (request, reply) => {
+    const siteId = Number.parseInt(String(request.query.siteId ?? ""), 10);
+    const platformUserId = Number.parseInt(
+      String(request.query.platformUserId ?? ""),
+      10,
+    );
+    if (!Number.isFinite(siteId) || siteId <= 0) {
+      return reply.code(400).send({ success: false, message: "siteId 无效" });
+    }
+    if (!Number.isFinite(platformUserId) || platformUserId <= 0) {
+      return reply
+        .code(400)
+        .send({ success: false, message: "platformUserId 无效" });
+    }
+
+    const snapshot = await getAccountsSnapshot();
+    const matches = snapshot.payload.accounts
+      .filter(
+        (account) =>
+          account.siteId === siteId &&
+          getPlatformUserIdFromExtraConfig(account.extraConfig) ===
+            platformUserId,
+      )
+      .map((account) => ({
+        id: account.id,
+        username: account.username,
+        status: account.status ?? "active",
+        credentialMode: account.credentialMode,
+        identityRevision: account.identityRevision,
+        siteId: account.siteId,
+        balance: account.balance,
+        platformUserId,
+        authRecoveryState: account.authRecovery?.state ?? null,
+      }));
+
+    return { success: true, matches };
+  });
+
   app.post<{ Params: { id: string }; Body: unknown }>(
     "/api/accounts/:id/rebind-password",
     { preHandler: [limitAccountLogin] },
@@ -693,6 +735,25 @@ export async function accountsRoutes(app: FastifyInstance) {
           .send({ success: false, message: "账号 ID 无效" });
       }
 
+      if (parsedBody.data.expectedIdentityRevision !== undefined) {
+        const currentIdentity = await db
+          .select({ identityRevision: schema.accounts.identityRevision })
+          .from(schema.accounts)
+          .where(eq(schema.accounts.id, accountId))
+          .get();
+        if (!currentIdentity) {
+          return reply.code(404).send({ success: false, message: "账号不存在" });
+        }
+        if (
+          currentIdentity.identityRevision !==
+          parsedBody.data.expectedIdentityRevision
+        ) {
+          return reply
+            .code(409)
+            .send({ success: false, message: "连接身份已变更，请重新读取并验证" });
+        }
+      }
+
       const result = await reauthorizeAccountWithPassword({
         accountId,
         username: parsedBody.data.username,
@@ -708,13 +769,16 @@ export async function accountsRoutes(app: FastifyInstance) {
           });
       }
 
+      // 停用的连接换密码不改变路由可见面，跳过重建。
+      const rebuildRoutesAfterRelogin =
+        (result.account?.status || "active") === "active";
       const convergence = await convergeAccountMutation({
         accountId,
         preferredApiToken: result.preferredApiToken,
         defaultTokenSource: "password-relogin",
         refreshBalance: true,
         refreshModels: true,
-        rebuildRoutes: true,
+        rebuildRoutes: rebuildRoutesAfterRelogin,
         continueOnError: true,
       });
       const latest = await db
@@ -1119,7 +1183,9 @@ export async function accountsRoutes(app: FastifyInstance) {
           updates.apiToken = null;
         }
         if (updates.status === undefined) {
-          updates.status = "active";
+          // 重新登录只恢复「过期」这类可恢复状态；停用是用户的显式意图，
+          // 换密码登录不得越权启用（显式提交 status: "active" 仍然放行）。
+          updates.status = account.status === "disabled" ? "disabled" : "active";
         }
         updates.extraConfig = mergeAccountExtraConfig(
           baseExtraConfig,
@@ -1252,10 +1318,28 @@ export async function accountsRoutes(app: FastifyInstance) {
         if (request.query.view === 'management') return { ...managementAccountMutationResult(result.account), identityChanged: result.identityChanged };
         return result.account;
       }
-      const nextStatus =
-        typeof updates.status === "string" && updates.status.trim()
-          ? updates.status.trim()
-          : account.status || "active";
+      const requestedStatus =
+        typeof updates.status === "string" ? updates.status.trim() : "";
+      const nextStatus = requestedStatus || account.status || "active";
+      // 显式启用必须有可用凭据：既没有 session 令牌也没有 apiToken 的连接启用后只会空转。
+      const hasUsableCredential =
+        isNonEmptyString(nextAccessToken) || isNonEmptyString(nextApiToken);
+      if (
+        requestedStatus === "active" &&
+        account.status === "disabled" &&
+        !performedPasswordLogin &&
+        !hasUsableCredential
+      ) {
+        return reply
+          .code(400)
+          .send({ message: "缺少有效凭证，请先更换凭据" });
+      }
+      // 过期连接只能通过重新授权恢复；显式启用一律拒绝，避免静默停留在 expired。
+      if (requestedStatus === "active" && account.status === "expired") {
+        return reply
+          .code(409)
+          .send({ message: "该连接已过期，请重新授权后再启用" });
+      }
       const needsModelRefresh =
         Object.prototype.hasOwnProperty.call(body, "accessToken") ||
         Object.prototype.hasOwnProperty.call(body, "apiToken") ||

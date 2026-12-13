@@ -20,6 +20,7 @@ import {
   ensureDefaultTokenForAccount,
   syncTokensFromUpstream,
 } from './accountTokenService.js';
+import { carryActiveTokensToIdentityRevision } from './accountIdentityTransaction.js';
 import { setAccountRuntimeHealth } from './accountHealthService.js';
 import { getAdapter } from './platforms/index.js';
 import { revokeOtherManagedSessions } from './managedSessionService.js';
@@ -234,22 +235,31 @@ async function executePasswordRelogin(input: {
   const extraConfig = mergeAccountExtraConfig(latestOwner.extraConfig, {
     ...extraConfigPatch, ...authSuccessPatch(latestOwner.extraConfig),
   });
-  const saved = await db.update(schema.accounts)
-    .set({
-      accessToken,
-      username: hasSiteDisplayName ? loginDisplayName : latestOwner.username,
-      ...(preferredApiToken ? { apiToken: preferredApiToken } : {}),
-      status: latestOwner.status === 'disabled' ? 'disabled' : 'active',
-      extraConfig,
-      updatedAt: new Date().toISOString(),
-    })
-    .where(and(
-      eq(schema.accounts.id, account.id), eq(schema.accounts.identityRevision, account.identityRevision),
-      eq(schema.accounts.status, latestOwner.status),
-      exactTextMatch(schema.accounts.accessToken, latestOwner.accessToken, runtimeDbDialect),
-      exactTextMatch(schema.accounts.extraConfig, latestOwner.extraConfig, runtimeDbDialect),
-    )).run();
-  if (saved.changes !== 1) return changed;
+  // 新的密码登录签发了新凭据，语义等同一次凭据轮换：递增身份代次并搬运令牌，
+  // 与 PUT /accounts/:id、rebind-session 的代次语义保持一致；旧代次的后台操作随即失效。
+  const nextIdentityRevision = latestOwner.identityRevision + 1;
+  const saved = await db.transaction(async (tx) => {
+    const persisted = await tx.update(schema.accounts)
+      .set({
+        accessToken,
+        username: hasSiteDisplayName ? loginDisplayName : latestOwner.username,
+        ...(preferredApiToken ? { apiToken: preferredApiToken } : {}),
+        identityRevision: nextIdentityRevision,
+        status: latestOwner.status === 'disabled' ? 'disabled' : 'active',
+        extraConfig,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(and(
+        eq(schema.accounts.id, account.id), eq(schema.accounts.identityRevision, account.identityRevision),
+        eq(schema.accounts.status, latestOwner.status),
+        exactTextMatch(schema.accounts.accessToken, latestOwner.accessToken, runtimeDbDialect),
+        exactTextMatch(schema.accounts.extraConfig, latestOwner.extraConfig, runtimeDbDialect),
+      )).run();
+    if (persisted.changes !== 1) return false;
+    await carryActiveTokensToIdentityRevision(tx, account.id, latestOwner.identityRevision, nextIdentityRevision);
+    return true;
+  });
+  if (!saved) return changed;
 
   // Automatic recovery only: this login left the previous dashboard sessions
   // open, and sites cap concurrent sessions, so close them before the next

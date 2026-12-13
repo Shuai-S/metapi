@@ -48,6 +48,19 @@ export type ManagementAccount = {
   site: Pick<ManagementSite, 'id' | 'name' | 'url' | 'platform' | 'status'>;
   hasProxy: boolean;
   platformUserId: number | null;
+  /** 认证续期的派生状态（只读，不写库）；proxyOnly 连接恒为 null。 */
+  authRecovery: {
+    state: string;
+    reason: string | null;
+    nextRetryAt: string | null;
+    lastSuccessAt: string | null;
+  } | null;
+  /** 凭证存在性摘要，替代把 token 原文塞进列表响应。 */
+  credential: {
+    hasSessionToken: boolean;
+    hasApiToken: boolean;
+    hasPassword: boolean;
+  };
 };
 
 export type ManagementAccountsResponse = {

@@ -2,7 +2,12 @@ import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
 import { parseRecordOrEmpty } from '../shared/values.js';
-import { getPlatformUserIdFromExtraConfig, isApiKeyConnection } from './accountExtraConfig.js';
+import {
+  getPlatformUserIdFromExtraConfig,
+  getProxyUrlFromExtraConfig,
+  getUseSystemProxyFromExtraConfig,
+  isApiKeyConnection,
+} from './accountExtraConfig.js';
 import { AccountUpdateConflictError, carryActiveTokensToIdentityRevision } from './accountIdentityTransaction.js';
 import { invalidateSiteCaches } from './siteConfigurationService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
@@ -35,6 +40,44 @@ function credentialMetadata(extraConfig: string | null) {
   return JSON.stringify([value.sub2apiAuth, value.autoRelogin, value.oauth]);
 }
 
+type AccountUpdateImpactSource = {
+  status?: string | null;
+  accessToken?: string | null;
+  apiToken?: string | null;
+  extraConfig?: string | null;
+};
+
+export type AccountUpdateImpact = {
+  credentialsChanged: boolean;
+  statusChanged: boolean;
+  proxyChanged: boolean;
+  finalStatus: string;
+};
+
+/**
+ * 本次更新对路由/凭据的影响面。唯一的判定点：持久化用它决定身份代次是否递增，
+ * 工作流用它决定是否需要重建路由。
+ */
+export function resolveAccountUpdateImpact(
+  source: AccountUpdateImpactSource,
+  updates: Partial<typeof schema.accounts.$inferInsert>,
+  options: { preserveExpiredStatus?: boolean } = {},
+): AccountUpdateImpact {
+  const next = { ...source, ...updates } as AccountUpdateImpactSource;
+  const credentialsChanged = next.accessToken !== source.accessToken || next.apiToken !== source.apiToken
+    || credentialMetadata(next.extraConfig ?? null) !== credentialMetadata(source.extraConfig ?? null);
+  const finalStatus = options.preserveExpiredStatus
+    ? 'expired'
+    : next.status || source.status || 'active';
+  return {
+    credentialsChanged,
+    statusChanged: finalStatus !== (source.status || 'active'),
+    proxyChanged: getProxyUrlFromExtraConfig(next.extraConfig) !== getProxyUrlFromExtraConfig(source.extraConfig)
+      || getUseSystemProxyFromExtraConfig(next.extraConfig) !== getUseSystemProxyFromExtraConfig(source.extraConfig),
+    finalStatus,
+  };
+}
+
 export async function persistAccountUpdates(input: AccountUpdateWorkflowInput) {
   const source: typeof schema.accounts.$inferSelect | undefined = input.expectedAccount ?? await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.accountId)).get();
   if (!source || (input.expectedIdentityRevision !== undefined && source.identityRevision !== input.expectedIdentityRevision)) {
@@ -51,13 +94,15 @@ export async function persistAccountUpdates(input: AccountUpdateWorkflowInput) {
       && !(getPlatformUserIdFromExtraConfig(source.extraConfig) === undefined && getPlatformUserIdFromExtraConfig(next.extraConfig) === input.verifiedPlatformUserId))) {
     throw new AccountUpdateConflictError('连接身份变更需要重新验证，请使用身份变更操作');
   }
-  const credentialsChanged = next.accessToken !== source.accessToken || next.apiToken !== source.apiToken
-    || credentialMetadata(next.extraConfig) !== credentialMetadata(source.extraConfig);
+  const { credentialsChanged } = resolveAccountUpdateImpact(source, input.updates, {
+    preserveExpiredStatus: input.preserveExpiredStatus,
+  });
   const identityRevision = source.identityRevision + Number(credentialsChanged);
   const persistedUpdates: Partial<typeof schema.accounts.$inferInsert> = {
     ...input.updates,
     identityRevision,
-    ...(input.preserveExpiredStatus ? { status: 'expired' } : {}),
+    // 保留 expired 只覆盖「客户端未显式指定状态」的更新，显式 active/disabled 永远优先。
+    ...(input.preserveExpiredStatus && input.updates.status === undefined ? { status: 'expired' } : {}),
     updatedAt: new Date().toISOString(),
   };
 
@@ -94,12 +139,13 @@ export async function persistAccountUpdates(input: AccountUpdateWorkflowInput) {
 }
 
 export async function applyAccountUpdateWorkflow(input: AccountUpdateWorkflowInput) {
-  const identityRevision = await persistAccountUpdates(input);
-  const isExpiredApiKeyRecoveryFlow = Boolean(
-    input.preserveExpiredStatus
-    && input.allowInactiveModelRefresh
-    && input.reactivateAfterSuccessfulModelRefresh,
-  );
+  const source: typeof schema.accounts.$inferSelect | undefined = input.expectedAccount
+    ?? await db.select().from(schema.accounts).where(eq(schema.accounts.id, input.accountId)).get();
+  if (!source) throw new AccountUpdateConflictError('连接身份已变更，请重新读取');
+  const impact = resolveAccountUpdateImpact(source, input.updates, {
+    preserveExpiredStatus: input.preserveExpiredStatus,
+  });
+  const identityRevision = await persistAccountUpdates({ ...input, expectedAccount: source });
 
   const convergence = await convergeAccountMutation({
     accountId: input.accountId,
@@ -125,18 +171,22 @@ export async function applyAccountUpdateWorkflow(input: AccountUpdateWorkflowInp
       .run();
   }
 
-  const shouldRebuildRoutes = !isExpiredApiKeyRecoveryFlow
-    || convergence.modelRefreshResult?.status === 'success';
-  if (shouldRebuildRoutes) {
-    await rebuildRoutesBestEffort();
-  }
-
   const account: typeof schema.accounts.$inferSelect | undefined = await db.select()
     .from(schema.accounts)
     .where(and(eq(schema.accounts.id, input.accountId), eq(schema.accounts.identityRevision, identityRevision)))
     .get();
 
   if (!account) throw new AccountUpdateConflictError('本次更新已提交，但连接身份随后再次变更，请重新读取');
+
+  // 只有真正改变了路由可见面的更新才重建：凭据、状态或代理变化，且更新前或更新后
+  // 至少有一侧是 active（停用 active 连接必须让它的通道下线；停用态内的改动无需重建）。
+  const finalStatus = account.status || impact.finalStatus;
+  const previousStatusActive = (source.status || 'active') === 'active';
+  const routeVisibleChange = impact.credentialsChanged || impact.statusChanged || impact.proxyChanged;
+  const shouldRebuildRoutes = routeVisibleChange && (finalStatus === 'active' || previousStatusActive);
+  if (shouldRebuildRoutes) {
+    await rebuildRoutesBestEffort();
+  }
 
   return {
     account,

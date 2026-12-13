@@ -8,6 +8,7 @@ const loginMock = vi.fn();
 const getApiTokenMock = vi.fn();
 const getApiTokensMock = vi.fn();
 const convergeAccountMutationMock = vi.fn();
+const rebuildRoutesMock = vi.fn();
 
 vi.mock('../../services/platforms/index.js', () => ({
   getAdapter: () => ({
@@ -21,7 +22,7 @@ vi.mock('../../services/platforms/index.js', () => ({
 // 重绑之后的余额、模型和路由收敛由 accountMutationWorkflow 自己的测试覆盖，这里只检查路由请求了收敛。
 vi.mock('../../services/accountMutationWorkflow.js', () => ({
   convergeAccountMutation: (...args: unknown[]) => convergeAccountMutationMock(...args),
-  rebuildRoutesBestEffort: vi.fn(),
+  rebuildRoutesBestEffort: (...args: unknown[]) => rebuildRoutesMock(...args),
 }));
 
 type DbModule = typeof import('../../db/index.js');
@@ -44,6 +45,7 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     getApiTokenMock.mockReset();
     getApiTokensMock.mockReset();
     convergeAccountMutationMock.mockReset();
+    rebuildRoutesMock.mockReset();
     convergeAccountMutationMock.mockResolvedValue({
       refreshedBalance: null,
       refreshedModels: null,
@@ -284,6 +286,127 @@ describe('accounts rebind-session api', { timeout: 15_000 }, () => {
     expect(extra.autoRelogin?.username).toBe('password-user');
     expect(extra.autoRelogin?.passwordCipher).toBeTruthy();
     expect(extra.platformUserId).toBe(1004);
+  });
+
+  it('keeps a disabled connection disabled when its session token is rebound', async () => {
+    verifyTokenMock.mockResolvedValueOnce({
+      tokenType: 'session',
+      userInfo: { username: 'disabled-rebind' },
+      apiToken: 'disabled-rebind-key',
+    });
+    const site = await db.insert(schema.sites).values({
+      name: 'Disabled Rebind Site',
+      url: 'https://disabled-rebind.example.com',
+      platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'disabled-rebind',
+      accessToken: 'old-disabled-access',
+      status: 'disabled',
+      extraConfig: JSON.stringify({ platformUserId: 2001 }),
+    }).returning().get();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/accounts/${account.id}/rebind-session`,
+      payload: { accessToken: 'fresh-session-token' },
+    });
+
+    expect(response.statusCode, response.body).toBe(200);
+    const latest = await db.select().from(schema.accounts)
+      .where(eq(schema.accounts.id, account.id)).get();
+    expect(latest?.status).toBe('disabled');
+    expect(latest?.accessToken).toBe('fresh-session-token');
+    expect(latest?.identityRevision).toBe(account.identityRevision + 1);
+    expect(rebuildRoutesMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a disabled connection disabled and skips the route rebuild when it is reauthorized with a password', async () => {
+    loginMock.mockResolvedValueOnce({
+      success: true,
+      accessToken: 'relogin-disabled-session',
+      username: 'disabled-password-user',
+      platformUserId: 2002,
+    });
+    getApiTokenMock.mockResolvedValueOnce('disabled-password-key');
+    getApiTokensMock.mockResolvedValueOnce([
+      { name: 'default', key: 'disabled-password-key', enabled: true },
+    ]);
+
+    const site = await db.insert(schema.sites).values({
+      name: 'Disabled Password Site',
+      url: 'https://disabled-password.example.com',
+      platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'disabled-password-user',
+      accessToken: 'old-disabled-access',
+      status: 'disabled',
+      identityRevision: 1,
+      extraConfig: JSON.stringify({ credentialMode: 'session' }),
+    }).returning().get();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/accounts/${account.id}/rebind-password`,
+      payload: {
+        username: 'disabled-password-user',
+        password: 'current-secret-value',
+      },
+    });
+
+    expect(response.statusCode, response.body).toBe(200);
+    const latest = await db.select().from(schema.accounts)
+      .where(eq(schema.accounts.id, account.id)).get();
+    expect(latest?.status).toBe('disabled');
+    expect(latest?.identityRevision).toBe(account.identityRevision + 1);
+    expect(convergeAccountMutationMock).toHaveBeenCalledWith(expect.objectContaining({
+      accountId: account.id,
+      defaultTokenSource: 'password-relogin',
+      rebuildRoutes: false,
+    }));
+  });
+
+  it('keeps a disabled connection disabled when the edit form only rotates its password', async () => {
+    loginMock.mockResolvedValueOnce({
+      success: true,
+      accessToken: 'put-relogin-session',
+      username: 'disabled-put-user',
+      platformUserId: 2003,
+    });
+    getApiTokenMock.mockResolvedValueOnce('disabled-put-key');
+    getApiTokensMock.mockResolvedValueOnce([
+      { name: 'default', key: 'disabled-put-key', enabled: true },
+    ]);
+
+    const site = await db.insert(schema.sites).values({
+      name: 'Disabled Edit Site',
+      url: 'https://disabled-edit.example.com',
+      platform: 'new-api',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'disabled-put-user',
+      accessToken: 'old-disabled-access',
+      status: 'disabled',
+      identityRevision: 1,
+      extraConfig: JSON.stringify({ credentialMode: 'session', platformUserId: 2003 }),
+    }).returning().get();
+
+    const response = await app.inject({
+      method: 'PUT',
+      url: `/api/accounts/${account.id}`,
+      payload: { username: 'disabled-put-user', password: 'rotated-secret-value' },
+    });
+
+    expect(response.statusCode, response.body).toBe(200);
+    const latest = await db.select().from(schema.accounts)
+      .where(eq(schema.accounts.id, account.id)).get();
+    expect(latest?.status).toBe('disabled');
+    expect(latest?.accessToken).toBe('put-relogin-session');
+    expect(latest?.identityRevision).toBe(account.identityRevision + 1);
   });
 
   it('stores managed sub2api refresh token fields when provided during rebind', async () => {

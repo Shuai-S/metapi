@@ -223,4 +223,48 @@ describe('management resource projections', () => {
     expect(reveal.json()).toMatchObject({ key: 'sk-super-secret-test' });
     expect((await app.inject({ url: '/api/downstream-keys/999999/value', headers })).statusCode).toBe(404);
   });
+
+  it('projects auth recovery and credential presence without exposing credential material', async () => {
+    const { db, schema } = database;
+    const site = await db.insert(schema.sites).values({ name: 'recovery', platform: 'new-api', url: 'https://recovery.example.test' }).returning().get();
+    const sessionAccount = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'recovering',
+      accessToken: 'management-session-value',
+      credentialMode: 'session',
+      extraConfig: JSON.stringify({
+        authRecovery: {
+          state: 'cooldown', reason: 'network', message: 'retry later', failures: 2,
+          lastFailureAt: '2026-12-01T00:00:00.000Z', lastSuccessAt: '2026-11-30T00:00:00.000Z',
+          nextRetryAt: '2026-12-01T00:05:00.000Z',
+        },
+        autoRelogin: { username: 'recovering', passwordCipher: 'management-password-cipher' },
+      }),
+    }).returning().get();
+    const apiOnlyAccount = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'key-only', accessToken: '', apiToken: 'management-api-value', credentialMode: 'apikey',
+    }).returning().get();
+    const oauthAccount = await db.insert(schema.accounts).values({
+      siteId: site.id, username: 'oauth-only', accessToken: '', credentialMode: 'session',
+      extraConfig: JSON.stringify({ oauthProvider: 'codex' }),
+    }).returning().get();
+
+    const response = await app.inject({ url: '/api/accounts?view=management', headers });
+    expect(response.statusCode, response.body).toBe(200);
+    const byId = Object.fromEntries(response.json().accounts.map((account: { id: number }) => [account.id, account]));
+    expect(byId[sessionAccount.id]).toMatchObject({
+      status: 'active',
+      authRecovery: { state: 'cooldown', reason: 'network', nextRetryAt: '2026-12-01T00:05:00.000Z', lastSuccessAt: '2026-11-30T00:00:00.000Z' },
+      credential: { hasSessionToken: true, hasApiToken: false, hasPassword: true },
+    });
+    expect(byId[apiOnlyAccount.id]).toMatchObject({
+      credential: { hasSessionToken: false, hasApiToken: true, hasPassword: false },
+    });
+    // oauth / proxyOnly 连接没有可续期的会话，authRecovery 恒为 null。
+    expect(byId[oauthAccount.id]).toMatchObject({ authRecovery: null, credential: { hasSessionToken: false, hasPassword: false } });
+    const body = response.body;
+    expect(body).not.toContain('management-session-value');
+    expect(body).not.toContain('management-api-value');
+    expect(body).not.toContain('management-password-cipher');
+  });
 });
