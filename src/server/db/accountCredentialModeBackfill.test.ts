@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import {
+  buildAccountCredentialModeBackfillSql,
   normalizeAccountCredentialModeCounts,
   runSqliteAccountCredentialModeBackfill,
 } from './accountCredentialModeBackfill.js';
@@ -19,6 +20,16 @@ function createDatabase() {
 }
 
 describe('account credential mode backfill', () => {
+  it('casts JSON columns to text for external dialects', () => {
+    expect(buildAccountCredentialModeBackfillSql('postgres')).toContain(
+      "CAST(COALESCE(extra_config, '{}'::jsonb) AS TEXT)",
+    );
+    expect(buildAccountCredentialModeBackfillSql('mysql')).toContain(
+      'CAST(COALESCE(extra_config, JSON_OBJECT()) AS CHAR)',
+    );
+    expect(buildAccountCredentialModeBackfillSql('sqlite')).toContain("COALESCE(extra_config, '')");
+  });
+
   it('derives the column from the legacy JSON key and empty access token', () => {
     const sqlite = createDatabase();
     const insert = sqlite.prepare('INSERT INTO accounts (access_token, extra_config) VALUES (?, ?)');

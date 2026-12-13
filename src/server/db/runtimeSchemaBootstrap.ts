@@ -455,7 +455,7 @@ export async function ensureRuntimeDatabaseSchema(
   // Data backfill only rides along with a schema upgrade: an already-current
   // database must not receive non-DDL statements on every boot.
   if (statements.length > 0) {
-    await backfillAccountCredentialMode((sqlText) => client.execute(sqlText));
+    await backfillAccountCredentialMode((sqlText) => client.execute(sqlText), client.dialect);
   }
 
   await ensureLegacySchemaCompatibility(createLegacySchemaInspector(client));

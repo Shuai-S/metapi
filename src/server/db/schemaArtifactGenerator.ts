@@ -138,6 +138,12 @@ function formatDefaultValue(dialect: SqlDialect, column: SchemaContractColumn): 
     return ` DEFAULT ${column.defaultValue.toLowerCase()}`;
   }
 
+  // MySQL requires JSON defaults to be expressions, e.g. DEFAULT ('[]').
+  // A bare string literal is rejected with ER_BLOB_CANT_HAVE_DEFAULT.
+  if (dialect === 'mysql' && column.logicalType === 'json') {
+    return ` DEFAULT (${column.defaultValue})`;
+  }
+
   return ` DEFAULT ${column.defaultValue}`;
 }
 

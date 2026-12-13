@@ -12,6 +12,8 @@ describe('schema introspection normalization', () => {
     expect(normalizeDefaultValue("DEFAULT 'active'")).toBe("'active'");
     expect(normalizeDefaultValue('DEFAULT FALSE')).toBe('false');
     expect(normalizeDefaultValue("datetime('now')")).toBe("datetime('now')");
+    expect(normalizeDefaultValue("_latin1'[]'")).toBe("'[]'");
+    expect(normalizeDefaultValue("_utf8mb4\\'[]\\'")).toBe("'[]'");
   });
 
   it('reads mysql information_schema fields regardless of casing', () => {

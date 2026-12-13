@@ -65,6 +65,7 @@ describe('schema artifact generator', () => {
     expect(artifacts.mysqlBootstrap).toContain('`snapshot_key` TEXT NOT NULL');
     expect(artifacts.postgresBootstrap).toContain('"snapshot_key" TEXT NOT NULL');
     expect(artifacts.postgresBootstrap).toContain('"token_group"');
+    expect(artifacts.mysqlBootstrap).toContain("`models` JSON NOT NULL DEFAULT ('[]')");
   });
 
   it('generates additive upgrade sql for newly added tables, columns, indexes, and uniques', () => {

@@ -20,15 +20,28 @@ const SESSION_JSON_PATTERNS = [
 
 function buildJsonPatternPredicate(columnSql: string, patterns: string[]): string {
   return patterns
-    .map((pattern) => `LOWER(COALESCE(${columnSql}, '')) LIKE '${pattern}'`)
+    .map((pattern) => `LOWER(${columnSql}) LIKE '${pattern}'`)
     .join(' OR ');
 }
 
-export function buildAccountCredentialModeBackfillSql(): string {
+function buildExtraConfigTextExpression(dialect: AccountCredentialModeBackfillDialect): string {
+  if (dialect === 'postgres') {
+    return "CAST(COALESCE(extra_config, '{}'::jsonb) AS TEXT)";
+  }
+  if (dialect === 'mysql') {
+    return "CAST(COALESCE(extra_config, JSON_OBJECT()) AS CHAR)";
+  }
+  return "COALESCE(extra_config, '')";
+}
+
+export function buildAccountCredentialModeBackfillSql(
+  dialect: AccountCredentialModeBackfillDialect = 'sqlite',
+): string {
+  const extraConfigText = buildExtraConfigTextExpression(dialect);
   return [
     'UPDATE accounts SET credential_mode = CASE',
-    `  WHEN ${buildJsonPatternPredicate('extra_config', APIKEY_JSON_PATTERNS)} THEN 'apikey'`,
-    `  WHEN ${buildJsonPatternPredicate('extra_config', SESSION_JSON_PATTERNS)} THEN 'session'`,
+    `  WHEN ${buildJsonPatternPredicate(extraConfigText, APIKEY_JSON_PATTERNS)} THEN 'apikey'`,
+    `  WHEN ${buildJsonPatternPredicate(extraConfigText, SESSION_JSON_PATTERNS)} THEN 'session'`,
     "  WHEN COALESCE(access_token, '') = '' THEN 'apikey'",
     "  ELSE 'session'",
     'END',
@@ -68,8 +81,9 @@ export function normalizeAccountCredentialModeCounts(
 
 export async function backfillAccountCredentialMode(
   execute: (sqlText: string) => Promise<unknown>,
+  dialect: AccountCredentialModeBackfillDialect = 'sqlite',
 ): Promise<void> {
-  await execute(ACCOUNT_CREDENTIAL_MODE_BACKFILL_SQL);
+  await execute(buildAccountCredentialModeBackfillSql(dialect));
 }
 
 export interface SqliteAccountCredentialModeBackfillRunner {

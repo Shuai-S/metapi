@@ -167,6 +167,14 @@ function normalizeDefaultValueForColumn(
   }
 
   normalized = normalized.replace(/^default\s+/i, '').trim();
+  // Expression defaults may carry a charset introducer and escaped quotes,
+  // e.g. _utf8mb4\'[]\' from MySQL's DEFAULT ('[]') on a JSON column. Strip
+  // both so it round-trips as the plain literal stored in the schema contract.
+  normalized = normalized.replace(/^_[A-Za-z0-9]+\s*/, '');
+  const escapedLiteral = /^\\'([\s\S]*)\\'$/.exec(normalized);
+  if (escapedLiteral) {
+    normalized = `'${escapedLiteral[1].replace(/\\'/g, "'")}'`;
+  }
   normalized = unwrapSurroundingParentheses(normalized);
   normalized = normalized.replace(/::[\w\s.\[\]"]+/g, '').trim();
   normalized = unwrapSurroundingParentheses(normalized);
