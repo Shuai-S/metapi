@@ -1,6 +1,8 @@
 import '../../test-fixtures/isolatedDb.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { listOauthProviders } from './service.js';
 import {
+  getOAuthLoopbackCallbackServerState,
   startOAuthLoopbackCallbackServer,
   stopOAuthLoopbackCallbackServers,
 } from './localCallbackServer.js';
@@ -8,6 +10,19 @@ import {
 describe('oauth loopback callback server', () => {
   afterEach(async () => {
     await stopOAuthLoopbackCallbackServers();
+  });
+
+  it('shares failed listener state with provider discovery and clears it on stop', async () => {
+    const host = '127.0.0.1';
+    const listener = await startOAuthLoopbackCallbackServer('codex', { host, port: 0 });
+    const enabled = () => listOauthProviders().find((item) => item.provider === 'claude')?.enabled;
+    await expect(startOAuthLoopbackCallbackServer('claude', { host, port: listener.port }))
+      .rejects.toMatchObject({ code: 'EADDRINUSE' });
+    expect(getOAuthLoopbackCallbackServerState('claude')).toMatchObject({ attempted: true, ready: false });
+    expect(enabled()).toBe(false);
+    await stopOAuthLoopbackCallbackServers();
+    expect(getOAuthLoopbackCallbackServerState('claude')).toMatchObject({ attempted: false, ready: false });
+    expect(enabled()).toBe(true);
   });
 
   it('accepts codex oauth callback requests and closes the popup on success', async () => {

@@ -21,7 +21,7 @@ vi.mock('./providers.js', () => ({
       : null,
   listOAuthProviderDefinitions: () => [],
 }));
-vi.mock('../siteConfigurationService.js', () => ({ invalidateSiteCaches: vi.fn() }));
+vi.mock('../siteConfigurationCache.js', () => ({ invalidateSiteCaches: vi.fn() }));
 let database: typeof import('../../db/index.js');
 let oauth: typeof import('./service.js');
 let sessions: typeof import('./sessionStore.js');

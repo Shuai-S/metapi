@@ -3,6 +3,16 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { type AddressInfo } from 'node:net';
 import { getOAuthProviderDefinition, listOAuthProviderDefinitions } from './providers.js';
 import { handleOauthCallback } from './service.js';
+import {
+  clearOAuthLoopbackCallbackServerStates,
+  getOAuthLoopbackCallbackServerState,
+  normalizeOrigin,
+  recordOAuthLoopbackCallbackServerState,
+  resetOAuthLoopbackCallbackServerState,
+  type OAuthLoopbackCallbackServerState,
+} from './localCallbackState.js';
+
+export { getOAuthLoopbackCallbackServerState, type OAuthLoopbackCallbackServerState };
 
 type CallbackHandler = typeof handleOauthCallback;
 
@@ -12,20 +22,7 @@ type StartOAuthLoopbackCallbackServerOptions = {
   callbackHandler?: CallbackHandler;
 };
 
-export type OAuthLoopbackCallbackServerState = {
-  provider: string;
-  attempted: boolean;
-  ready: boolean;
-  host?: string;
-  port: number;
-  path: string;
-  origin: string;
-  redirectUri: string;
-  error?: string;
-};
-
 const servers = new Map<string, Server>();
-const states = new Map<string, OAuthLoopbackCallbackServerState>();
 const startPromises = new Map<string, Promise<OAuthLoopbackCallbackServerState>>();
 
 function renderCompletionPage(message: string): string {
@@ -49,33 +46,6 @@ function respondHtml(response: ServerResponse, statusCode: number, message: stri
     'Cache-Control': 'no-store',
   });
   response.end(renderCompletionPage(message));
-}
-
-function normalizeOrigin(host: string | undefined, port: number): string {
-  if (!host || host === '::' || host === '0.0.0.0') {
-    return `http://localhost:${port}`;
-  }
-  if (host.includes(':') && !host.startsWith('[')) {
-    return `http://[${host}]:${port}`;
-  }
-  return `http://${host}:${port}`;
-}
-
-function createDefaultState(provider: string): OAuthLoopbackCallbackServerState {
-  const definition = getOAuthProviderDefinition(provider);
-  if (!definition) {
-    throw new Error(`unsupported oauth provider: ${provider}`);
-  }
-  return {
-    provider,
-    attempted: false,
-    ready: false,
-    host: definition.loopback.host,
-    port: definition.loopback.port,
-    path: definition.loopback.path,
-    origin: normalizeOrigin(definition.loopback.host, definition.loopback.port),
-    redirectUri: definition.loopback.redirectUri,
-  };
 }
 
 async function handleCallbackRequest(
@@ -117,10 +87,6 @@ async function handleCallbackRequest(
   }
 }
 
-export function getOAuthLoopbackCallbackServerState(provider: string): OAuthLoopbackCallbackServerState {
-  return { ...(states.get(provider) || createDefaultState(provider)) };
-}
-
 export async function startOAuthLoopbackCallbackServer(
   provider: string,
   options: StartOAuthLoopbackCallbackServerOptions = {},
@@ -158,7 +124,7 @@ export async function startOAuthLoopbackCallbackServer(
         redirectUri,
         error: error.message || `failed to start ${provider} oauth callback server`,
       };
-      states.set(provider, failedState);
+      recordOAuthLoopbackCallbackServerState(failedState);
       servers.delete(provider);
       reject(error);
     };
@@ -184,7 +150,7 @@ export async function startOAuthLoopbackCallbackServer(
         origin: normalizeOrigin(listeningHost, listeningPort),
         redirectUri,
       };
-      states.set(provider, nextState);
+      recordOAuthLoopbackCallbackServerState(nextState);
       resolve(getOAuthLoopbackCallbackServerState(provider));
     });
   }).finally(() => {
@@ -211,7 +177,7 @@ export async function startOAuthLoopbackCallbackServers(
 export async function stopOAuthLoopbackCallbackServers(): Promise<void> {
   const activeServers = Array.from(servers.entries());
   servers.clear();
-  states.clear();
+  clearOAuthLoopbackCallbackServerStates();
   startPromises.clear();
 
   await Promise.all(activeServers.map(async ([provider, server]) => {
@@ -220,6 +186,6 @@ export async function stopOAuthLoopbackCallbackServers(): Promise<void> {
     }).catch((error) => {
       console.warn(`[oauth] 关闭 ${provider} 本地回调服务器失败`, error);
     });
-    states.set(provider, createDefaultState(provider));
+    resetOAuthLoopbackCallbackServerState(provider);
   }));
 }

@@ -6,7 +6,7 @@ import { isAccountTokenModelAllowed, isAccountTokenCurrentIdentity, serializeAcc
 
 const mocks = vi.hoisted(() => ({ models: vi.fn(), verify: vi.fn(), tokens: vi.fn() }));
 vi.mock('./platforms/index.js', () => ({ getAdapter: () => ({ getModels: mocks.models, verifyToken: mocks.verify, getApiTokens: mocks.tokens }) }));
-vi.mock('./siteConfigurationService.js', () => ({ invalidateSiteCaches: vi.fn() }));
+vi.mock('./siteConfigurationCache.js', () => ({ invalidateSiteCaches: vi.fn() }));
 let database: typeof import('../db/index.js');
 let identity: typeof import('./accountIdentityService.js');
 let tokenService: typeof import('./accountTokenService.js');

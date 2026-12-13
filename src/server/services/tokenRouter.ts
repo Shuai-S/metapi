@@ -33,11 +33,10 @@ import {
   getOauthRouteUnitStrategyLabel,
   listOauthRouteUnitMembersByUnitIds,
   loadOauthRouteUnitSummariesByIds,
-  type OAuthRouteUnitSummary,
-} from './oauth/routeUnitService.js';
+} from './oauth/routeUnitQueries.js';
 import {
   isExactTokenRouteModelPattern,
-  matchesTokenRouteModelPattern,
+  matchesTokenRouteModelPattern as matchesModelPattern,
   isTokenRouteRegexPattern,
   parseTokenRouteRegexPattern,
 } from '../../shared/tokenRoutePatterns.js';
@@ -45,25 +44,24 @@ import {
   normalizeTokenRouteMode,
   type RouteDecision,
   type RouteDecisionCandidate,
-  type RouteMode,
 } from '../../shared/tokenRouteContract.js';
+import {
+  cacheRouteMatch,
+  cacheRoutes,
+  getCachedRouteMatch,
+  getCachedRoutes,
+  invalidateRouteScopedCache,
+  invalidateTokenRouterCache,
+  liveStableFirstSelectionState,
+  patchCachedChannel,
+  type ChannelRow,
+  type RouteMatch,
+  type RouteRow,
+  type StableFirstObservationProgressState,
+} from './tokenRouterCache.js';
+import { normalizeModelAlias } from './tokenRouterModelAlias.js';
 
-interface RouteMatch {
-  route: RouteRow;
-  channels: Array<{
-    channel: typeof schema.routeChannels.$inferSelect;
-    account: typeof schema.accounts.$inferSelect;
-    site: typeof schema.sites.$inferSelect;
-    token: typeof schema.accountTokens.$inferSelect | null;
-    routeUnit: OAuthRouteUnitSummary | null;
-    routeUnitMembers: Array<{
-      member: typeof schema.oauthRouteUnitMembers.$inferSelect;
-      account: typeof schema.accounts.$inferSelect;
-      site: typeof schema.sites.$inferSelect;
-      token: null;
-    }>;
-  }>;
-}
+export { invalidateTokenRouterCache, matchesModelPattern, normalizeModelAlias };
 
 type RouteChannelCandidate = RouteMatch['channels'][number];
 
@@ -249,25 +247,11 @@ type StableFirstPoolPlan = {
   siteStateById: Map<number, StableFirstSitePoolState>;
 };
 
-type StableFirstObservationProgressState = {
-  requestCount: number;
-  lastObservationAtMs: number | null;
-};
-
 const siteRuntimeHealthStates = new Map<number, SiteRuntimeHealthState>();
 const siteModelRuntimeHealthStates = new Map<number, Map<string, SiteRuntimeHealthState>>();
-const stableFirstLastSelectedSiteByKey = new Map<string, number>();
 const MAX_STABLE_FIRST_ROTATION_KEYS = 1024;
-const stableFirstObservationProgressByKey = new Map<string, StableFirstObservationProgressState>();
-const stableFirstObservationSiteCooldownByKey = new Map<string, number>();
 const MAX_STABLE_FIRST_OBSERVATION_PROGRESS_KEYS = 1024;
 const MAX_STABLE_FIRST_OBSERVATION_SITE_COOLDOWN_KEYS = 4096;
-type StableFirstSelectionState = {
-  selectedSites: Map<string, number>;
-  progress: Map<string, StableFirstObservationProgressState>;
-  cooldowns: Map<string, number>;
-};
-const liveStableFirstSelectionState: StableFirstSelectionState = { selectedSites: stableFirstLastSelectedSiteByKey, progress: stableFirstObservationProgressByKey, cooldowns: stableFirstObservationSiteCooldownByKey };
 const requestIdentityRevisions = new WeakMap<object, { accounts: Map<number, number>; tokens: Map<number, number> }>();
 
 let siteRuntimeHealthLoaded = false;
@@ -939,8 +923,8 @@ function recordSiteRuntimeSuccess(siteId: number, latencyMs: number, modelName?:
 export function resetSiteRuntimeHealthState(): void {
   siteRuntimeHealthStates.clear();
   siteModelRuntimeHealthStates.clear();
-  stableFirstObservationProgressByKey.clear();
-  stableFirstObservationSiteCooldownByKey.clear();
+  liveStableFirstSelectionState.progress.clear();
+  liveStableFirstSelectionState.cooldowns.clear();
   siteRuntimeHealthLoaded = false;
   siteRuntimeHealthLoadPromise = null;
   if (siteRuntimeHealthSaveTimer) {
@@ -1052,42 +1036,9 @@ function filterSiteRuntimeBrokenCandidatesByModel(
     };
 }
 
-type RouteRow = typeof schema.tokenRoutes.$inferSelect & {
-  routeMode: RouteMode;
-  sourceRouteIds: number[];
-};
-type ChannelRow = typeof schema.routeChannels.$inferSelect;
-
-type RouteCacheSnapshot = {
-  loadedAt: number;
-  routes: RouteRow[];
-};
-
-type RouteMatchCacheSnapshot = {
-  loadedAt: number;
-  match: RouteMatch;
-};
-
-let routeCacheSnapshot: RouteCacheSnapshot = {
-  loadedAt: 0,
-  routes: [],
-};
-
-const routeMatchCache = new Map<number, RouteMatchCacheSnapshot>();
-
-function resolveTokenRouterCacheTtlMs(): number {
-  const raw = Math.trunc(config.tokenRouterCacheTtlMs);
-  return Math.max(100, raw);
-}
-
-function isCacheFresh(loadedAt: number, nowMs: number): boolean {
-  return nowMs - loadedAt < resolveTokenRouterCacheTtlMs();
-}
-
 async function loadEnabledRoutes(nowMs = Date.now()): Promise<RouteRow[]> {
-  if (isCacheFresh(routeCacheSnapshot.loadedAt, nowMs)) {
-    return routeCacheSnapshot.routes;
-  }
+  const cached = getCachedRoutes(nowMs);
+  if (cached) return cached;
 
   const rawRoutes = await db.select().from(schema.tokenRoutes)
     .where(eq(schema.tokenRoutes.enabled, true))
@@ -1111,10 +1062,7 @@ async function loadEnabledRoutes(nowMs = Date.now()): Promise<RouteRow[]> {
     routeMode: normalizeTokenRouteMode(route.routeMode),
     sourceRouteIds: Array.from(new Set(sourceIdsByRouteId.get(route.id) ?? [])),
   }));
-  routeCacheSnapshot = {
-    loadedAt: nowMs,
-    routes,
-  };
+  cacheRoutes(routes, nowMs);
   return routes;
 }
 
@@ -1126,9 +1074,9 @@ async function loadRouteMatch(route: RouteRow, nowMs = Date.now()): Promise<Rout
 async function loadRouteMatches(routes: RouteRow[], enabledRoutes: RouteRow[], nowMs = Date.now()): Promise<Map<number, RouteMatch>> {
   const matches = new Map<number, RouteMatch>();
   const pending = routes.filter((route) => {
-    const cached = routeMatchCache.get(route.id);
-    if (cached && isCacheFresh(cached.loadedAt, nowMs)) {
-      matches.set(route.id, cached.match);
+    const cached = getCachedRouteMatch(route.id, nowMs);
+    if (cached) {
+      matches.set(route.id, cached);
       return false;
     }
     return true;
@@ -1220,7 +1168,7 @@ async function loadRouteMatches(routes: RouteRow[], enabledRoutes: RouteRow[], n
     }));
 
     const match = { route, channels: mapped };
-    routeMatchCache.set(route.id, { loadedAt: nowMs, match });
+    cacheRouteMatch(match, nowMs);
     matches.set(route.id, match);
   }
   return matches;
@@ -1234,51 +1182,6 @@ type OutcomeLookup<T> = {
 function readOutcomeBinding<T>(query: OutcomeLookup<T>): Promise<T | undefined> {
   return runtimeDbDialect === 'sqlite' ? query.get() : query.for('update').get();
 }
-
-function patchCachedChannel(channelId: number, apply: (channel: ChannelRow) => void): void {
-  for (const entry of routeMatchCache.values()) {
-    const target = entry.match.channels.find((item) => item.channel.id === channelId);
-    if (!target) continue;
-    apply(target.channel);
-  }
-}
-
-function clearStableFirstCachesForRoute(routeId: number): void {
-  const routePrefix = `${routeId}:`;
-  for (const key of stableFirstLastSelectedSiteByKey.keys()) {
-    if (key.startsWith(routePrefix)) {
-      stableFirstLastSelectedSiteByKey.delete(key);
-    }
-  }
-  for (const key of stableFirstObservationProgressByKey.keys()) {
-    if (key.startsWith(routePrefix)) {
-      stableFirstObservationProgressByKey.delete(key);
-    }
-  }
-  for (const key of stableFirstObservationSiteCooldownByKey.keys()) {
-    if (key.startsWith(routePrefix)) {
-      stableFirstObservationSiteCooldownByKey.delete(key);
-    }
-  }
-}
-
-function invalidateRouteScopedCache(routeId: number): void {
-  if (!Number.isFinite(routeId) || routeId <= 0) return;
-  routeMatchCache.delete(routeId);
-  clearStableFirstCachesForRoute(routeId);
-}
-
-export function invalidateTokenRouterCache(): void {
-  routeCacheSnapshot = {
-    loadedAt: 0,
-    routes: [],
-  };
-  routeMatchCache.clear();
-  stableFirstLastSelectedSiteByKey.clear();
-  stableFirstObservationProgressByKey.clear();
-  stableFirstObservationSiteCooldownByKey.clear();
-}
-
 
 export function isChannelRecentlyFailed(
   channel: FailureAwareChannel,
@@ -1345,10 +1248,6 @@ type CostSignal = {
   unitCost: number;
   source: 'observed' | 'configured' | 'catalog' | 'fallback';
 };
-
-export function matchesModelPattern(model: string, pattern: string): boolean {
-  return matchesTokenRouteModelPattern(model, pattern);
-}
 
 function normalizeRouteDisplayName(displayName: string | null | undefined): string {
   return (displayName || '').trim();
@@ -1420,16 +1319,6 @@ function buildVisibleEnabledRoutes(routes: RouteRow[]): RouteRow[] {
       return matchesModelPattern(exactModel, groupRoute.modelPattern);
     });
   });
-}
-
-export function normalizeModelAlias(modelName: string): string {
-  const normalized = modelName.trim().toLowerCase();
-  if (!normalized) return '';
-  const slashIndex = normalized.lastIndexOf('/');
-  if (slashIndex >= 0 && slashIndex < normalized.length - 1) {
-    return normalized.slice(slashIndex + 1);
-  }
-  return normalized;
 }
 
 function isModelAliasEquivalent(left: string, right: string): boolean {
@@ -3953,6 +3842,6 @@ export const tokenRouter = new TokenRouter();
 
 export const __tokenRouterTestUtils = {
   resolveMappedModel,
-  getStableFirstRotationCacheSize: () => stableFirstLastSelectedSiteByKey.size,
+  getStableFirstRotationCacheSize: () => liveStableFirstSelectionState.selectedSites.size,
   rememberStableFirstSiteSelectionForKey,
 };

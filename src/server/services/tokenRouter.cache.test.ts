@@ -40,7 +40,7 @@ describe('TokenRouter runtime cache', () => {
     resetSiteRuntimeHealthState();
   });
 
-  it('keeps route snapshot inside TTL until explicit invalidation', async () => {
+  it.each(['router', 'site'])('shares the TTL snapshot across routers until %s invalidation', async (source) => {
     const site = await db.insert(schema.sites).values({
       name: 'cache-site',
       url: 'https://cache-site.example.com',
@@ -84,12 +84,37 @@ describe('TokenRouter runtime cache', () => {
     await db.delete(schema.routeChannels).where(eq(schema.routeChannels.routeId, route.id)).run();
     await db.delete(schema.tokenRoutes).where(eq(schema.tokenRoutes.id, route.id)).run();
 
-    const cachedSelection = await router.selectChannel('gpt-4o-mini');
-    expect(cachedSelection).toBeTruthy();
+    const otherRouter = new TokenRouter();
+    expect(await otherRouter.selectChannel('gpt-4o-mini')).toBeTruthy();
 
-    invalidateTokenRouterCache();
+    if (source === 'site') {
+      const { invalidateSiteCaches } = await import('./siteConfigurationService.js');
+      invalidateSiteCaches();
+    } else {
+      invalidateTokenRouterCache();
+    }
+    expect(await otherRouter.selectChannel('gpt-4o-mini')).toBeNull();
     const refreshedSelection = await router.selectChannel('gpt-4o-mini');
     expect(refreshedSelection).toBeNull();
+  });
+
+  it('evicts only the affected route from stable-first state, then clears all state via the site cache', async () => {
+    const { invalidateRouteScopedCache, liveStableFirstSelectionState: state } = await import('./tokenRouterCache.js');
+    const { invalidateSiteCaches } = await import('./siteConfigurationCache.js');
+    const { __tokenRouterTestUtils: router } = await import('./tokenRouter.js');
+    for (const key of ['1:model', '10:model']) {
+      router.rememberStableFirstSiteSelectionForKey(key, 42);
+      state.progress.set(key, { requestCount: 1, lastObservationAtMs: null });
+      state.cooldowns.set(`${key}:42`, 100);
+    }
+    invalidateRouteScopedCache(1);
+    expect([...state.selectedSites.keys()]).toEqual(['10:model']);
+    expect([...state.progress.keys()]).toEqual(['10:model']);
+    expect([...state.cooldowns.keys()]).toEqual(['10:model:42']);
+    invalidateSiteCaches();
+    expect(router.getStableFirstRotationCacheSize()).toBe(0);
+    expect(state.progress.size).toBe(0);
+    expect(state.cooldowns.size).toBe(0);
   });
 
   it('uses fibonacci-style cooldown across repeated failures', async () => {

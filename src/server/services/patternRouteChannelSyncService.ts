@@ -5,9 +5,10 @@ import {
   isUsableAccountToken,
 } from './accountTokenService.js';
 import { clearRouteDecisionSnapshot, clearRouteDecisionSnapshots } from './routeDecisionSnapshotStore.js';
-import { invalidateTokenRouterCache, matchesModelPattern, normalizeModelAlias } from './tokenRouter.js';
+import { invalidateTokenRouterCache } from './tokenRouterCache.js';
+import { normalizeModelAlias } from './tokenRouterModelAlias.js';
 import { normalizeTokenRouteMode } from '../../shared/tokenRouteContract.js';
-import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
+import { isExactTokenRouteModelPattern, matchesTokenRouteModelPattern as matchesModelPattern } from '../../shared/tokenRoutePatterns.js';
 import { upsertSetting } from '../db/upsertSetting.js';
 
 type DbExecutor = Pick<typeof db, 'select' | 'insert' | 'delete'>;

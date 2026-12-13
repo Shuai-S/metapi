@@ -29,7 +29,7 @@ vi.mock('./oauth/oauthAccount.js', () => ({
   getOauthInfoFromAccount: (...args: unknown[]) => getOauthInfoFromAccountMock(...args),
 }));
 
-vi.mock('./oauth/service.js', () => ({
+vi.mock('./oauth/providerHeaders.js', () => ({
   buildOauthProviderHeaders: (...args: unknown[]) => buildOauthProviderHeadersMock(...args),
 }));
 

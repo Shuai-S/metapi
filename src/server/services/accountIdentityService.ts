@@ -7,12 +7,11 @@ import { getAccountDisplayMetadata, getPlatformUserIdFromExtraConfig, getProxyUr
 import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
 import { runWithSiteApiEndpointPool } from './siteApiEndpointService.js';
 import { isMaskedTokenValue, normalizeTokenForDisplay, repairDefaultTokenForDatabase } from './accountTokenService.js';
-import { invalidateSiteCaches } from './siteConfigurationService.js';
+import { invalidateSiteCaches } from './siteConfigurationCache.js';
+import { ResourceIdentityError } from './accountIdentityError.js';
 import { buildAccountModelContextLengthScope, clearModelContextLengthCache } from './modelContextLengthCache.js';
 
-export class ResourceIdentityError extends Error {
-  constructor(readonly statusCode: number, message: string) { super(message); }
-}
+export { ResourceIdentityError };
 
 type IdentityResult = {
   committed: true;

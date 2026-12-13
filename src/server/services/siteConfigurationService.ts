@@ -13,8 +13,10 @@ import { parseSiteCustomHeadersInput } from './siteCustomHeaders.js';
 import { getAdapter } from './platforms/index.js';
 import { detectSite } from './siteDetector.js';
 import type { PlatformDetectionContext } from './platforms/base.js';
-import { invalidateSiteProxyCache, parseSiteProxyUrlInput } from './siteProxy.js';
-import { invalidateTokenRouterCache } from './tokenRouter.js';
+import { parseSiteProxyUrlInput } from './siteProxy.js';
+import { invalidateSiteCaches } from './siteConfigurationCache.js';
+
+export { invalidateSiteCaches };
 
 const invalidCheckinPreset = 'Invalid checkinPreset. Expected auto, none, or a known preset id.';
 const incompatibleCheckinPreset = 'checkinPreset does not match the selected platform.';
@@ -245,11 +247,6 @@ export async function loadSiteWithApiEndpoints(siteId: number) {
 }
 
 type ConfiguredSite = NonNullable<Awaited<ReturnType<typeof loadSiteWithApiEndpoints>>>;
-
-export function invalidateSiteCaches() {
-  invalidateSiteProxyCache();
-  invalidateTokenRouterCache();
-}
 
 async function propagateSiteStatus(tx: typeof db, siteId: number, status: SiteStatus) {
   await tx.update(schema.accounts)

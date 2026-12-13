@@ -25,7 +25,8 @@ import {
   resolvePlatformUserId,
   supportsDirectAccountRoutingConnection,
 } from './accountExtraConfig.js';
-import { invalidateTokenRouterCache, normalizeModelAlias } from './tokenRouter.js';
+import { invalidateTokenRouterCache } from './tokenRouterCache.js';
+import { normalizeModelAlias } from './tokenRouterModelAlias.js';
 import { getBlockedBrandRules, isModelBlockedByBrand } from './brandMatcher.js';
 import { config } from '../config.js';
 import { setAccountModelProbe, setAccountRuntimeHealth } from './accountHealthService.js';
@@ -36,7 +37,7 @@ import {
 import { withAccountProxyOverride } from './siteProxy.js';
 import { buildOauthIdentityBackfillPatch, buildStoredOauthStateFromAccount, getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { refreshOauthAccessTokenSingleflight } from './oauth/refreshSingleflight.js';
-import { listEnabledOauthRouteUnitsWithMembers } from './oauth/routeUnitService.js';
+import { listEnabledOauthRouteUnitsWithMembers } from './oauth/routeUnitQueries.js';
 import {
   buildAccountModelContextLengthScope,
   clearModelContextLengthCache,
