@@ -75,7 +75,7 @@ describe('Accounts connection proxy and enabled filter', () => {
   it('sends the proxy in the password login flow', async () => {
     const root = await renderPage();
     try {
-      act(() => button(root, '账号密码登录').props.onClick());
+      act(() => root.root.findByProps({ 'data-testid': 'add-kind-card-login' }).props.onClick());
       act(() => {
         root.root.findAllByType(ModernSelect).find((node) => node.props.placeholder === '选择站点')!.props.onChange('10');
         root.root.findByProps({ placeholder: '用户名' }).props.onChange({ target: { value: 'fixture-user' } });

@@ -124,6 +124,8 @@ const account = (oauthProvider: string | null = null): ManagementAccount => ({
   site: site(1),
   hasProxy: false,
   platformUserId: 7,
+  authRecovery: null,
+  credential: { hasSessionToken: true, hasApiToken: false, hasPassword: false },
 });
 const saved = (revision = 4, id = 7) => ({
   success: true as const,

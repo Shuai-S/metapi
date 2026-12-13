@@ -2,7 +2,6 @@ import { formInputStyle } from '../components/formStyles.js';
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api.js";
-import CenteredModal from "../components/CenteredModal.js";
 import ListToolbar, {
   type ToolbarFilter,
   type ToolbarMoreItem,
@@ -11,10 +10,8 @@ import SortableHeader, { resolveSortClick } from "../components/SortableHeader.j
 import GroupModelsModal, { type GroupModelsTarget } from "./accounts/GroupModelsModal.js";
 import { useStoredBoolean } from "../components/useStoredBoolean.js";
 import { ACCOUNTS_ENABLED_ONLY_STORAGE_KEY } from "../appLocalState.js";
-import ResponsiveFormGrid from "../components/ResponsiveFormGrid.js";
 import ResponsiveBatchActionBar from "../components/ResponsiveBatchActionBar.js";
 import { useToast } from "../components/Toast.js";
-import ModernSelect from "../components/ModernSelect.js";
 import { MobileCard, MobileField } from "../components/MobileCard.js";
 import { useIsMobile } from "../components/useIsMobile.js";
 import DeleteConfirmModal from "../components/DeleteConfirmModal.js";
@@ -27,21 +24,27 @@ import AuthRecoveryNotice, {
   authRecoveryBadges,
   resolveAuthRecovery,
 } from "./accounts/AuthRecoveryNotice.js";
-import AccountProxyField from "./accounts/AccountProxyField.js";
-import { isLowBalanceAmount, useLowBalanceThreshold } from "./accounts/balanceThreshold.js";
+import RowActionMenu from "./accounts/RowActionMenu.js";
+import ConnectionEditorPanel, {
+  type ConnectionEditorIntent,
+} from "./accounts/ConnectionEditorPanel.js";
+import CredentialReplacePanel from "./accounts/CredentialReplacePanel.js";
 import {
-  buildAddAccountPrereqHint,
-  buildVerifyFailureHint,
-  normalizeVerifyFailureMessage,
-} from "./helpers/accountVerifyFeedback.js";
+  connectionActionLoadingKey,
+  resolveConnectionActions,
+  type ConnectionActionKey,
+} from "./accounts/connectionActions.js";
+import { isLowBalanceAmount, useLowBalanceThreshold } from "./accounts/balanceThreshold.js";
 import {
   isTruthyFlag,
   parseAccountExtraConfig,
   parsePositiveInt,
   resolveAccountConnectionDisplay,
   resolveAccountCredentialMode,
+  resolveAccountDisplayName,
 } from "./helpers/accountConnection.js";
 import {
+  buildAccountFocusPath,
   clearFocusParams,
   readFocusAccountIntent,
 } from "./helpers/navigationFocus.js";
@@ -71,14 +74,10 @@ import {
   type ConnectionPageSort,
   type ConnectionTab,
 } from "./helpers/connectionListQuery.js";
-import { SITE_DOCS_URL } from "../docsLink.js";
 import { getSiteInitializationPreset } from "../../shared/siteInitializationPresets.js";
-import { parseBatchApiKeys } from "../../shared/apiKeyBatch.js";
 import { formatMonthDayTimeLocal } from "./helpers/checkinLogTime.js";
 
 type ConnectionsSegment = ConnectionTab;
-type EditableConnectionType = "session" | "apikey" | "password";
-type RebindMode = "session" | "password";
 
 /** 分组表可排序字段：全部由服务端/快照排序。 */
 type GroupSortField =
@@ -169,43 +168,7 @@ const ACCOUNT_SEGMENTS: Array<{
   },
 ];
 
-const SITE_SELECT_SEARCH_PLACEHOLDER = "筛选站点（名称 / 平台 / URL）";
 const ACCOUNT_SEARCH_PLACEHOLDER = "搜索账号 / 站点 / 状态 / ID";
-
-function createLoginForm() {
-  return { siteId: 0, username: "", password: "", remark: "", proxyUrl: "" };
-}
-
-function createTokenForm(credentialMode: "session" | "apikey" = "session") {
-  return {
-    siteId: 0,
-    username: "",
-    remark: "",
-    accessToken: "",
-    platformUserId: "",
-    refreshToken: "",
-    tokenExpiresAt: "",
-    proxyUrl: "",
-    credentialMode,
-    skipModelFetch: false,
-  };
-}
-
-function createRebindForm(
-  platformUserId = "",
-  mode: RebindMode = "session",
-  username = "",
-) {
-  return {
-    mode,
-    username,
-    password: "",
-    accessToken: "",
-    platformUserId,
-    refreshToken: "",
-    tokenExpiresAt: "",
-  };
-}
 
 function resolveConnectionsSegment(search: string): ConnectionsSegment {
   return readConnectionTab(search);
@@ -294,17 +257,13 @@ export default function Accounts() {
   );
   const [expandedAccountIds, setExpandedAccountIds] = useState<number[]>([]);
   const isMobile = useIsMobile();
-  const [showAdd, setShowAdd] = useState(false);
-  const [addMode, setAddMode] = useState<"token" | "login">("token");
-  const [loginForm, setLoginForm] = useState(createLoginForm);
-  const [tokenForm, setTokenForm] = useState(() => createTokenForm("session"));
-  const [createIntentPresetId, setCreateIntentPresetId] = useState<
-    string | null
-  >(null);
-  const [applyCreatePresetModels, setApplyCreatePresetModels] = useState(false);
-  const [verifyResult, setVerifyResult] = useState<any>(null);
-  const [verifying, setVerifying] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [editor, setEditor] = useState<{
+    mode: "create" | "edit";
+    account?: any;
+  } | null>(null);
+  const [credentialTarget, setCredentialTarget] = useState<any>(null);
+  const [createIntent, setCreateIntent] =
+    useState<ConnectionEditorIntent | null>(null);
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>(
     {},
   );
@@ -318,36 +277,6 @@ export default function Accounts() {
     accountName?: string;
     count?: number;
   }>(null);
-  const [editingAccount, setEditingAccount] = useState<any | null>(null);
-  const [editForm, setEditForm] = useState({
-    connectionType: "session" as EditableConnectionType,
-    username: "",
-    password: "",
-    status: "active",
-    checkinEnabled: true,
-    unitCost: "",
-    remark: "",
-    accessToken: "",
-    apiToken: "",
-    isPinned: false,
-    platformUserId: "",
-    refreshToken: "",
-    tokenExpiresAt: "",
-    proxyUrl: "",
-  });
-  const [savingEdit, setSavingEdit] = useState(false);
-  const [rebindTarget, setRebindTarget] = useState<any | null>(null);
-  const [rebindForm, setRebindForm] = useState(() => createRebindForm());
-  const [rebindVerifyResult, setRebindVerifyResult] = useState<any>(null);
-  const [rebindVerifying, setRebindVerifying] = useState(false);
-  const [rebindSaving, setRebindSaving] = useState(false);
-  // Sub2API sites can be rebound with the site email + password, which also
-  // captures a refresh token; every other platform still pastes a session.
-  const [rebindMode, setRebindMode] = useState<"password" | "token">("token");
-  const [rebindLoginForm, setRebindLoginForm] = useState({
-    email: "",
-    password: "",
-  });
   const [modelModal, setModelModal] = useState<{
     open: boolean;
     account: any | null;
@@ -376,17 +305,12 @@ export default function Accounts() {
   });
   const rowRefs = useRef<Map<number, HTMLTableRowElement>>(new Map());
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastRebindTargetRef = useRef<any | null>(null);
+  /** 深链定位未命中时的提示去重（同一账号只提示一次）。 */
+  const focusMissAccountRef = useRef<number | null>(null);
   const modelModalRequestSeqRef = useRef(0);
   const groupLoadSeqRef = useRef(0);
-  const rebindOperationRef = useRef(0);
-  const tokenVerificationRequestRef = useRef(0);
   const loadConnectionPageRef = useRef<() => void>(() => {});
   const toast = useToast();
-  if (rebindTarget) lastRebindTargetRef.current = rebindTarget;
-  const activeRebindTarget = rebindTarget || lastRebindTargetRef.current;
-  const isRebindSub2Api =
-    (activeRebindTarget?.site?.platform || "").toLowerCase() === "sub2api";
   const isConnectionListSegment = activeSegment === "connections";
 
   const updateConnectionQuery = (
@@ -537,72 +461,6 @@ export default function Accounts() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    tokenVerificationRequestRef.current += 1;
-    setVerifyResult(null);
-    setVerifying(false);
-    return () => { tokenVerificationRequestRef.current += 1; };
-  }, [tokenForm.siteId, tokenForm.accessToken, tokenForm.platformUserId, tokenForm.proxyUrl, activeSegment, addMode, showAdd]);
-
-  const selectedTokenSite = useMemo(
-    () => sites.find((item) => item.id === tokenForm.siteId) || null,
-    [sites, tokenForm.siteId],
-  );
-  const parsedApiKeys = useMemo(
-    () =>
-      tokenForm.credentialMode === "apikey"
-        ? parseBatchApiKeys(tokenForm.accessToken)
-        : [],
-    [tokenForm.credentialMode, tokenForm.accessToken],
-  );
-  const isBatchApiKeyInput =
-    tokenForm.credentialMode === "apikey" && parsedApiKeys.length > 1;
-  const siteSelectOptions = useMemo(
-    () => [
-      { value: "0", label: "选择站点" },
-      ...sites.map((site: any) => ({
-        value: String(site.id),
-        label: `${site.name} (${site.platform})`,
-        description: site.url || undefined,
-      })),
-    ],
-    [sites],
-  );
-  const isSub2ApiLoginSelected = sites.find((site: any) => site.id === loginForm.siteId)?.platform?.toLowerCase() === "sub2api";
-  const isSub2ApiSelected =
-    (selectedTokenSite?.platform || "").toLowerCase() === "sub2api";
-  const createIntentPreset = useMemo(
-    () => getSiteInitializationPreset(createIntentPresetId),
-    [createIntentPresetId],
-  );
-
-  const resetAddForms = (
-    credentialMode: "session" | "apikey" = "session",
-  ) => {
-    setAddMode("token");
-    setLoginForm(createLoginForm());
-    setTokenForm(createTokenForm(credentialMode));
-    setCreateIntentPresetId(null);
-    setApplyCreatePresetModels(false);
-    setVerifyResult(null);
-  };
-
-  const closeAddPanel = () => {
-    setShowAdd(false);
-    setVerifying(false);
-    setSaving(false);
-    resetAddForms();
-  };
-
-  const resolveAccountDisplayName = (account: any) => {
-    const username =
-      typeof account?.username === "string" ? account.username.trim() : "";
-    if (username) return username;
-    return resolveAccountCredentialMode(account) === "apikey"
-      ? "API Token 连接"
-      : "未命名";
-  };
-
   const visibleAccounts = useMemo(() => {
     if (!isConnectionListSegment) return [];
     return pageItems;
@@ -729,16 +587,6 @@ export default function Accounts() {
   const allVisibleAccountsSelected =
     visibleAccounts.length > 0 &&
     visibleAccounts.every((account) => selectedAccountIds.includes(account.id));
-  const verifyFailureHint = buildVerifyFailureHint(verifyResult);
-  const addAccountPrereqHint = buildAddAccountPrereqHint(verifyResult);
-  const editingOriginalConnectionType = editingAccount
-    ? resolveAccountConnectionDisplay(editingAccount).type
-    : "session";
-  const editPasswordPlaceholder =
-    editingOriginalConnectionType === "password"
-      ? "账号密码（留空则保留已保存密码）"
-      : "账号密码（转换为 Password 必填）";
-
   const setSegment = (nextSegment: ConnectionsSegment) => {
     const params = new URLSearchParams(location.search);
     if (nextSegment === "connections") params.delete("tab");
@@ -756,9 +604,8 @@ export default function Accounts() {
 
   useEffect(() => {
     if (isConnectionListSegment) return;
-    closeAddPanel();
-    if (rebindTarget) closeRebindPanel();
-    setEditingAccount(null);
+    setEditor(null);
+    setCredentialTarget(null);
   }, [activeSegment, isConnectionListSegment]);
 
   useEffect(() => {
@@ -778,17 +625,14 @@ export default function Accounts() {
     const initializationPreset = getSiteInitializationPreset(
       params.get("initPreset"),
     );
-    setShowAdd(true);
-    setAddMode("token");
-    setVerifyResult(null);
-    setCreateIntentPresetId(initializationPreset?.id || null);
-    setApplyCreatePresetModels(
-      Boolean(initializationPreset?.recommendedModels?.length),
-    );
-    setLoginForm(createLoginForm());
-    setTokenForm({
-      ...createTokenForm(credentialMode),
+    setCredentialTarget(null);
+    setEditor({ mode: "create" });
+    setCreateIntent({
+      requestId: Date.now(),
       siteId: requestedSiteId,
+      credentialMode,
+      presetId: initializationPreset?.id || null,
+      applyPresetModels: Boolean(initializationPreset?.recommendedModels?.length),
       skipModelFetch:
         credentialMode === "apikey" &&
         initializationPreset?.recommendedSkipModelFetch === true,
@@ -816,177 +660,6 @@ export default function Accounts() {
       }
     };
   }, []);
-
-  const handleLoginAdd = async () => {
-    if (!loginForm.siteId || !loginForm.username || !loginForm.password) return;
-    setSaving(true);
-    try {
-      const result = await api.loginAccount({ ...loginForm, proxyUrl: loginForm.proxyUrl.trim() || undefined });
-      if (result.success) {
-        closeAddPanel();
-        const msg = result.apiTokenFound
-          ? `账号 "${loginForm.username}" 已添加，API Token 已自动获取`
-          : `账号 "${loginForm.username}" 已添加（未找到 API Token，请手动设置）`;
-        toast.success(msg);
-        load(true);
-      } else {
-        toast.error(result.message || "登录失败");
-      }
-    } catch (e: any) {
-      toast.error(e.message || "登录请求失败");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleVerifyToken = async () => {
-    if (!tokenForm.siteId || !tokenForm.accessToken) return;
-    if (isBatchApiKeyInput) {
-      toast.info(
-        `检测到 ${parsedApiKeys.length} 个 API Token，批量模式会在添加时逐条校验`,
-      );
-      return;
-    }
-    const credentialMode =
-      tokenForm.credentialMode === "apikey" ? "apikey" : "session";
-    const requestId = ++tokenVerificationRequestRef.current;
-    setVerifying(true);
-    setVerifyResult(null);
-    try {
-      const result = await api.verifyToken({
-        siteId: tokenForm.siteId,
-        accessToken: tokenForm.accessToken,
-        platformUserId: tokenForm.platformUserId
-          ? parseInt(tokenForm.platformUserId)
-          : undefined,
-        credentialMode,
-        proxyUrl: tokenForm.proxyUrl.trim() || undefined,
-      });
-      if (tokenVerificationRequestRef.current !== requestId) return;
-      setVerifyResult(result);
-      if (result.success) {
-        if (result.tokenType === "apikey") {
-          toast.success(
-            `API Token 验证成功（可用模型 ${result.modelCount || 0} 个）`,
-          );
-        } else {
-          toast.success(
-            `Session 验证成功: ${result.userInfo?.username || "未知用户"}`,
-          );
-        }
-      } else {
-        toast.error(
-          normalizeVerifyFailureMessage(result.message || "Token 无效"),
-        );
-      }
-    } catch (e: any) {
-      if (tokenVerificationRequestRef.current !== requestId) return;
-      toast.error(normalizeVerifyFailureMessage(e?.message));
-      setVerifyResult({ success: false, message: e?.message });
-    } finally {
-      if (tokenVerificationRequestRef.current === requestId) setVerifying(false);
-    }
-  };
-
-  const handleTokenAdd = async () => {
-    if (!tokenForm.siteId || !tokenForm.accessToken) return;
-    if (
-      !isBatchApiKeyInput &&
-      !verifyResult?.success &&
-      !tokenForm.skipModelFetch
-    ) {
-      toast.error("请先验证 Token 成功后再添加账号");
-      return;
-    }
-    const credentialMode =
-      tokenForm.credentialMode === "apikey" ? "apikey" : "session";
-    const initializationPreset = createIntentPreset;
-    setSaving(true);
-    try {
-      const result = await api.addAccount({
-        siteId: tokenForm.siteId,
-        username: tokenForm.username.trim() || undefined,
-        remark: tokenForm.remark.trim() || undefined,
-        accessToken: tokenForm.accessToken,
-        accessTokens: isBatchApiKeyInput ? parsedApiKeys : undefined,
-        platformUserId: tokenForm.platformUserId
-          ? parseInt(tokenForm.platformUserId)
-          : undefined,
-        refreshToken:
-          isSub2ApiSelected && tokenForm.refreshToken.trim()
-            ? tokenForm.refreshToken.trim()
-            : undefined,
-        tokenExpiresAt:
-          isSub2ApiSelected && tokenForm.tokenExpiresAt.trim()
-            ? Number.parseInt(tokenForm.tokenExpiresAt.trim(), 10)
-            : undefined,
-        credentialMode,
-        skipModelFetch: tokenForm.skipModelFetch,
-        proxyUrl: tokenForm.proxyUrl.trim() || undefined,
-      });
-      if (result?.batch) {
-        closeAddPanel();
-        const createdCount = Number(result.createdCount) || 0;
-        const failedCount = Number(result.failedCount) || 0;
-        if (createdCount > 0) {
-          toast.success(
-            `批量添加完成：成功 ${createdCount}，失败 ${failedCount}`,
-          );
-        }
-        const failedItems = Array.isArray(result.items)
-          ? result.items.filter((item: any) => item?.status === "failed")
-          : [];
-        if (failedItems.length > 0) {
-          const firstMessage = failedItems[0]?.message || "创建失败";
-          toast.error(`失败 ${failedItems.length} 条：${firstMessage}`);
-        }
-        load(true);
-        return;
-      }
-      let seededRecommendedModels = false;
-      const recommendedModels = initializationPreset?.recommendedModels || [];
-      const createdAccountId = Number(result?.id) || 0;
-      const shouldSeedRecommendedModels =
-        credentialMode === "apikey" &&
-        tokenForm.skipModelFetch &&
-        applyCreatePresetModels &&
-        recommendedModels.length > 0 &&
-        createdAccountId > 0;
-      if (shouldSeedRecommendedModels) {
-        try {
-          await api.addAccountAvailableModels(
-            createdAccountId,
-            recommendedModels,
-          );
-          seededRecommendedModels = true;
-        } catch (seedErr: any) {
-          toast.error(seedErr?.message || "连接已添加，但推荐模型补录失败");
-        }
-      }
-      closeAddPanel();
-      if (result.queued) {
-        toast.info(result.message || "账号已添加，后台正在同步初始化信息。");
-      } else if (result.tokenType === "apikey") {
-        toast.success("已添加为 API Token 账号（可用于代理转发）");
-      } else {
-        const parts: string[] = [];
-        if (result.usernameDetected) parts.push("用户名已自动识别");
-        if (result.apiTokenFound) parts.push("API Token 已自动获取");
-        const extra = parts.length ? `（${parts.join("，")}）` : "";
-        toast.success(`账号已添加${extra}`);
-      }
-      if (seededRecommendedModels) {
-        toast.success(
-          `已补入 ${recommendedModels.length} 个推荐模型并重建路由`,
-        );
-      }
-      load(true);
-    } catch (e: any) {
-      toast.error(e.message || "添加失败");
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const withLoading = async (
     key: string,
@@ -1402,152 +1075,6 @@ export default function Accounts() {
     }
   };
 
-  const extractManagedSub2ApiAuth = (account: any) => {
-    const parsed = parseAccountExtraConfig(account);
-    const auth = parsed.sub2apiAuth || {};
-    return {
-      refreshToken:
-        typeof auth.refreshToken === "string" ? auth.refreshToken : "",
-      tokenExpiresAt: auth.tokenExpiresAt ? String(auth.tokenExpiresAt) : "",
-    };
-  };
-
-  const openEditPanel = (account: any) => {
-    const managedAuth = extractManagedSub2ApiAuth(account);
-    const proxyUrl = parseAccountExtraConfig(account)?.proxyUrl || "";
-    const connectionDisplay = resolveAccountConnectionDisplay(account);
-    closeAddPanel();
-    setRebindTarget(null);
-    setEditingAccount(account);
-    setEditForm({
-      connectionType: connectionDisplay.type,
-      username: account?.username || "",
-      password: "",
-      status: account?.status || "active",
-      checkinEnabled: account?.checkinEnabled !== false,
-      unitCost:
-        account?.unitCost === null || account?.unitCost === undefined
-          ? ""
-          : String(account.unitCost),
-      remark: account?.remark || "",
-      accessToken:
-        connectionDisplay.type === "apikey"
-          ? account?.apiToken || account?.accessToken || ""
-          : account?.accessToken || "",
-      apiToken: account?.apiToken || "",
-      isPinned: !!account?.isPinned,
-      platformUserId: extractPlatformUserId(account),
-      refreshToken: managedAuth.refreshToken,
-      tokenExpiresAt: managedAuth.tokenExpiresAt,
-      proxyUrl,
-    });
-  };
-
-  const closeEditPanel = () => {
-    setEditingAccount(null);
-    setSavingEdit(false);
-  };
-
-  const saveEditPanel = async () => {
-    if (!editingAccount) return;
-    const connectionType = editForm.connectionType;
-    const username = editForm.username.trim();
-    const password = editForm.password.trim();
-    const accessToken = editForm.accessToken.trim();
-    const apiToken = editForm.apiToken.trim();
-    const existingExtraConfig = parseAccountExtraConfig(editingAccount);
-    const autoRelogin = existingExtraConfig.autoRelogin;
-    const storedReloginUsername =
-      autoRelogin &&
-      typeof autoRelogin === "object" &&
-      !Array.isArray(autoRelogin)
-        ? String(autoRelogin.username || "").trim()
-        : "";
-    const hasStoredPassword = editingOriginalConnectionType === "password";
-    const passwordUsernameChanged =
-      hasStoredPassword &&
-      !!storedReloginUsername &&
-      username !== storedReloginUsername;
-
-    if (connectionType === "apikey" && !accessToken) {
-      toast.error("转换为 API Token 类型需要填写上游 API Token");
-      return;
-    }
-    if (connectionType === "session" && !accessToken) {
-      toast.error("转换为 Session 类型需要填写 Access Token");
-      return;
-    }
-    if (connectionType === "password") {
-      if (!username) {
-        toast.error("Password 类型需要填写账号名称");
-        return;
-      }
-      if (!password && (!hasStoredPassword || passwordUsernameChanged)) {
-        toast.error("转换为 Password 类型需要填写账号密码");
-        return;
-      }
-    }
-
-    const nextExtraConfig: Record<string, any> = {
-      ...existingExtraConfig,
-    };
-    const platformUserId = editForm.platformUserId.trim()
-      ? Number.parseInt(editForm.platformUserId.trim(), 10)
-      : null;
-    if (platformUserId && Number.isFinite(platformUserId)) {
-      nextExtraConfig.platformUserId = platformUserId;
-    } else {
-      delete nextExtraConfig.platformUserId;
-    }
-    if (connectionType !== "password") {
-      delete nextExtraConfig.autoRelogin;
-    }
-
-    setSavingEdit(true);
-    try {
-      const payload: Record<string, any> = {
-        username: username || undefined,
-        ...(connectionType === "password" && password ? { password } : {}),
-        status: editForm.status,
-        checkinEnabled:
-          connectionType === "apikey" ? false : editForm.checkinEnabled,
-        unitCost: editForm.unitCost.trim()
-          ? Number(editForm.unitCost.trim())
-          : null,
-        remark: editForm.remark.trim() || null,
-        credentialMode: connectionType === "apikey" ? "apikey" : "session",
-        extraConfig: JSON.stringify(nextExtraConfig),
-        isPinned: editForm.isPinned,
-        proxyUrl: editForm.proxyUrl.trim() || null,
-      };
-      if (connectionType === "apikey") {
-        payload.accessToken = "";
-        payload.apiToken = accessToken;
-      } else if (connectionType === "session") {
-        payload.accessToken = accessToken;
-        payload.apiToken = apiToken || null;
-      }
-      if (
-        (editingAccount?.site?.platform || "").toLowerCase() === "sub2api" &&
-        connectionType !== "apikey"
-      ) {
-        payload.refreshToken = editForm.refreshToken.trim() || null;
-        payload.tokenExpiresAt = editForm.tokenExpiresAt.trim()
-          ? Number.parseInt(editForm.tokenExpiresAt.trim(), 10)
-          : null;
-      }
-
-      await api.updateAccount(editingAccount.id, payload);
-      toast.success("账号已更新");
-      closeEditPanel();
-      load(true);
-    } catch (e: any) {
-      toast.error(e.message || "更新账号失败");
-    } finally {
-      setSavingEdit(false);
-    }
-  };
-
   const toggleAccountSelection = (accountId: number, checked: boolean) => {
     setSelectedAccountIds((current) =>
       checked
@@ -1666,210 +1193,64 @@ export default function Accounts() {
     toggleAccountSelection(accountId, !isSelected);
   };
 
-  const extractPlatformUserId = (account: any): string => {
-    const parsed = parseAccountExtraConfig(account);
-    const raw = parsed.platformUserId;
-    const value = Number.parseInt(String(raw ?? ""), 10);
-    if (Number.isFinite(value) && value > 0) return String(value);
-    const guessed = Number.parseInt(
-      String(account?.username || "").match(/(\d{3,8})$/)?.[1] || "",
-      10,
-    );
-    return Number.isFinite(guessed) && guessed > 0 ? String(guessed) : "";
-  };
-
-  const openRebindPanel = (account: any) => {
-    rebindOperationRef.current += 1;
-    setRebindSaving(false);
-    closeAddPanel();
-    setEditingAccount(null);
-    setRebindTarget(account);
-    const connectionDisplay = resolveAccountConnectionDisplay(account);
-    setRebindForm(
-      createRebindForm(
-        extractPlatformUserId(account),
-        connectionDisplay.type === "password" ? "password" : "session",
-        account?.username || "",
-      ),
-    );
-    setRebindVerifyResult(null);
-    const isSub2ApiSite =
-      (account?.site?.platform || "").toLowerCase() === "sub2api";
-    setRebindMode(isSub2ApiSite ? "password" : "token");
-    const displayName = resolveAccountDisplayName(account) || "";
-    setRebindLoginForm({
-      email: displayName.includes("@") ? displayName : "",
-      password: "",
+  /** 深链定位前先复位筛选：?focusAccountId 的目标可能正被搜索、筛选或「仅启用」藏起来。 */
+  const resetConnectionFiltersForFocus = () => {
+    if (storedEnabledOnly) setStoredEnabledOnly(false);
+    updateConnectionQuery({
+      q: "",
+      siteId: null,
+      hideDisabled: false,
+      health: null,
+      authState: null,
+      balanceStatus: null,
+      credentialMode: null,
+      checkin: null,
     });
   };
 
-  const closeRebindPanel = () => {
-    rebindOperationRef.current += 1;
-    setRebindTarget(null);
-    setRebindForm(createRebindForm());
-    setRebindVerifyResult(null);
-    setRebindVerifying(false);
-    setRebindSaving(false);
-    setRebindLoginForm({ email: "", password: "" });
-  };
-
-  // Rebind through the site's own login form: the password login also returns
-  // a fresh refresh token, so the account keeps renewing itself later.
-  const handlePasswordRebind = async () => {
-    if (!rebindTarget) return;
-    const email = rebindLoginForm.email.trim();
-    const password = rebindLoginForm.password;
-    if (!email || !password) {
-      toast.error("请输入站点邮箱和密码");
-      return;
-    }
-    const operation = ++rebindOperationRef.current;
-    setRebindSaving(true);
-    try {
-      const result = await api.loginAccount({
-        accountId: rebindTarget.id,
-        siteId: rebindTarget.siteId,
-        username: email,
-        password,
-      });
-      if (operation !== rebindOperationRef.current) { void load(true); return; }
-      if (!result?.success) {
-        toast.error(result?.message || "登录失败");
-        return;
-      }
-      if (result.account?.id && result.account.id !== rebindTarget.id) {
-        toast.info(
-          `登录成功，但站点返回的账号对应新建记录（ID ${result.account.id}），当前记录未复用，请在列表中确认`,
-        );
-      } else {
-        toast.success("已用邮箱密码重新绑定，会话与 refresh_token 均已更新");
-      }
-      closeRebindPanel();
-      load(true);
-    } catch (e: any) {
-      if (operation === rebindOperationRef.current) toast.error(e?.message || "登录失败");
-    } finally {
-      if (operation === rebindOperationRef.current) setRebindSaving(false);
-    }
-  };
-
-  const handleVerifyRebindToken = async () => {
-    if (!rebindTarget || !rebindForm.accessToken.trim()) return;
-    setRebindVerifying(true);
-    setRebindVerifyResult(null);
-    try {
-      const result = await api.verifyToken({
-        siteId: rebindTarget.siteId,
-        accessToken: rebindForm.accessToken.trim(),
-        platformUserId: rebindForm.platformUserId
-          ? Number.parseInt(rebindForm.platformUserId, 10)
-          : undefined,
-        credentialMode: "session",
-      });
-      setRebindVerifyResult(result);
-      if (result.success && result.tokenType === "session") {
-        toast.success("Session Token 验证成功，可以重新绑定");
-      } else if (result.success && result.tokenType !== "session") {
-        toast.error("当前是 API Token，不是 Session Token");
-      } else {
-        toast.error(
-          normalizeVerifyFailureMessage(result.message || "Token 无效"),
-        );
-      }
-    } catch (e: any) {
-      toast.error(normalizeVerifyFailureMessage(e?.message));
-      setRebindVerifyResult({ success: false, message: e?.message });
-    } finally {
-      setRebindVerifying(false);
-    }
-  };
-
-  const handleSubmitPasswordRebind = async () => {
-    if (!rebindTarget) return;
-    const username = rebindForm.username.trim();
-    const password = rebindForm.password;
-    const hasStoredPassword =
-      resolveAccountConnectionDisplay(rebindTarget).type === "password";
-    if (!username) {
-      toast.error("请输入登录账号");
-      return;
-    }
-    if (password.length === 0 && !hasStoredPassword) {
-      toast.error("请输入账号密码");
-      return;
-    }
-
-    setRebindSaving(true);
-    try {
-      await api.rebindAccountPassword(rebindTarget.id, {
-        username,
-        ...(password.length > 0 ? { password } : {}),
-      });
-      toast.success("账号密码重新授权成功，状态已恢复");
-      closeRebindPanel();
-      load(true);
-    } catch (e: any) {
-      toast.error(e.message || "账号密码重新授权失败");
-    } finally {
-      setRebindSaving(false);
-    }
-  };
-
-  const handleSubmitRebind = async () => {
-    if (!rebindTarget || !rebindForm.accessToken.trim()) return;
-    if (
-      !(
-        rebindVerifyResult?.success &&
-        rebindVerifyResult?.tokenType === "session"
-      )
-    ) {
-      toast.error("请先验证新的 Session Token 成功");
-      return;
-    }
-    const isSub2ApiRebindTarget =
-      (rebindTarget?.site?.platform || "").toLowerCase() === "sub2api";
-    setRebindSaving(true);
-    try {
-      await api.rebindAccountSession(rebindTarget.id, {
-        accessToken: rebindForm.accessToken.trim(),
-        platformUserId: rebindForm.platformUserId
-          ? Number.parseInt(rebindForm.platformUserId, 10)
-          : undefined,
-        refreshToken:
-          isSub2ApiRebindTarget && rebindForm.refreshToken.trim()
-            ? rebindForm.refreshToken.trim()
-            : undefined,
-        tokenExpiresAt:
-          isSub2ApiRebindTarget && rebindForm.tokenExpiresAt.trim()
-            ? Number.parseInt(rebindForm.tokenExpiresAt, 10)
-            : undefined,
-      });
-      toast.success("账号重新绑定成功，状态已恢复");
-      closeRebindPanel();
-      load(true);
-    } catch (e: any) {
-      toast.error(e.message || "重新绑定失败");
-    } finally {
-      setRebindSaving(false);
-    }
-  };
-
   useEffect(() => {
-    const { accountId, openRebind } = readFocusAccountIntent(location.search);
+    const { accountId, openRebind, openEdit, clearFilters } =
+      readFocusAccountIntent(location.search);
     if (!accountId || !loaded || !isConnectionListSegment) return;
+
+    // clearFilters=1：先把搜索/筛选写回干净状态，下一轮 effect 再落点，避免「跳到了但被筛掉」。
+    if (
+      clearFilters &&
+      (accountSearch.trim() !== "" ||
+        connectionsQuery.siteId !== null ||
+        connectionsQuery.hideDisabled ||
+        storedEnabledOnly ||
+        connectionsQuery.health !== null ||
+        connectionsQuery.authState !== null ||
+        connectionsQuery.balanceStatus !== null ||
+        connectionsQuery.credentialMode !== null ||
+        connectionsQuery.checkin !== null)
+    ) {
+      resetConnectionFiltersForFocus();
+      return;
+    }
 
     const target = visibleAccounts.find((account) => account.id === accountId);
     const row = rowRefs.current.get(accountId);
-    const cleanedSearch = clearFocusParams(location.search);
-    if (!target || !row) {
-      navigate(
-        { pathname: location.pathname, search: cleanedSearch },
-        { replace: true },
-      );
+    // 行 ref 只在桌面表格存在；移动端卡片布局仅做高亮与清参数，不因缺少 ref 判为未命中。
+    if (!target) {
+      // 行可能落在别的分页或被筛掉：不清参数，给一个可点的「查看」入口重新进入定位流程。
+      if (focusMissAccountRef.current !== accountId) {
+        focusMissAccountRef.current = accountId;
+        toast.info("该连接不在当前列表范围内", {
+          label: "查看",
+          onClick: () => {
+            focusMissAccountRef.current = null;
+            resetConnectionFiltersForFocus();
+            navigate(buildAccountFocusPath(accountId, { clearFilters: true }));
+          },
+        });
+      }
       return;
     }
+    focusMissAccountRef.current = null;
 
-    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    row?.scrollIntoView({ behavior: "smooth", block: "center" });
     setHighlightAccountId(accountId);
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = setTimeout(() => {
@@ -1878,19 +1259,23 @@ export default function Accounts() {
       );
     }, 2200);
 
-    if (
+    if (openEdit) {
+      setCredentialTarget(null);
+      setEditor({ mode: "edit", account: target });
+    } else if (
       openRebind &&
       (target.status === "expired" || resolveAuthRecovery(target)?.state === "action_required") &&
       !resolveAccountCapabilities(target).proxyOnly
     ) {
-      setShowAdd(false);
-      if (!rebindTarget || rebindTarget.id !== target.id) {
-        openRebindPanel(target);
+      setEditor(null);
+      if (!credentialTarget || credentialTarget.id !== target.id) {
+        setCredentialTarget(target);
       }
     }
 
+    // 定位成功即清掉一次性深链参数，避免刷新后又弹面板。
     navigate(
-      { pathname: location.pathname, search: cleanedSearch },
+      { pathname: location.pathname, search: clearFocusParams(location.search) },
       { replace: true },
     );
   }, [
@@ -1900,24 +1285,24 @@ export default function Accounts() {
     location.pathname,
     location.search,
     navigate,
-    openRebindPanel,
-    rebindTarget,
+    credentialTarget,
     visibleAccounts,
+    connectionsQuery,
+    accountSearch,
+    storedEnabledOnly,
   ]);
 
-  const canAddVerifiedConnection = Boolean(
-    verifyResult?.success &&
-    ((tokenForm.credentialMode === "apikey" &&
-      verifyResult.tokenType === "apikey") ||
-      (tokenForm.credentialMode !== "apikey" &&
-        verifyResult.tokenType === "session")),
-  );
-  const canSubmitApiKeyConnection =
-    tokenForm.credentialMode === "apikey"
-      ? isBatchApiKeyInput ||
-        canAddVerifiedConnection ||
-        !!tokenForm.skipModelFetch
-      : canAddVerifiedConnection;
+  /** 写操作成功后就地高亮目标行，避免整页刷新后没有落点反馈。 */
+  const focusConnectionRow = (accountId: number) => {
+    if (!accountId) return;
+    setHighlightAccountId(accountId);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightAccountId((current) =>
+        current === accountId ? null : current,
+      );
+    }, 2200);
+  };
 
   const connectionSummary = useMemo(() => {
     const total = accounts.length;
@@ -2208,19 +1593,17 @@ const connectionFilters: ToolbarFilter[] = [
         type="button"
         data-testid="accounts-add-connection"
         onClick={() => {
-          const nextOpen = !showAdd;
-          if (!nextOpen) {
-            closeAddPanel();
+          if (editor?.mode === "create") {
+            setEditor(null);
             return;
           }
-          setEditingAccount(null);
-          closeRebindPanel();
-          setShowAdd(true);
-          resetAddForms();
+          setCredentialTarget(null);
+          setCreateIntent(null);
+          setEditor({ mode: "create" });
         }}
         className="btn btn-primary"
       >
-        {showAdd ? tr("取消") : tr("+ 添加连接")}
+        {editor?.mode === "create" ? tr("取消") : tr("+ 添加连接")}
       </button>
     ) : activeSegment === "groups" ? (
       <button
@@ -2243,6 +1626,54 @@ const connectionFilters: ToolbarFilter[] = [
       </button>
     ) : null;
 
+  /** 行操作唯一执行入口：按钮只声明 key，具体副作用在这里分派。 */
+  const runConnectionAction = (account: any, key: ConnectionActionKey) => {
+    switch (key) {
+      case "edit":
+        setCredentialTarget(null);
+        setEditor({ mode: "edit", account });
+        return;
+      case "repair":
+        setEditor(null);
+        setCredentialTarget(account);
+        return;
+      case "models":
+        openModelModal(account);
+        return;
+      case "refreshBalance":
+        void withLoading(
+          connectionActionLoadingKey(account.id, "refreshBalance")!,
+          () => api.refreshBalance(account.id),
+          "余额已刷新",
+        );
+        return;
+      case "checkin":
+        void withLoading(
+          connectionActionLoadingKey(account.id, "checkin")!,
+          () => api.triggerCheckin(account.id),
+          "签到完成",
+        );
+        return;
+      case "pin":
+        handleTogglePin(account);
+        return;
+      case "moveUp":
+        handleMoveCustomOrder(account, "up");
+        return;
+      case "moveDown":
+        handleMoveCustomOrder(account, "down");
+        return;
+      case "delete":
+        setDeleteConfirm({
+          mode: "single",
+          accountId: account.id,
+          accountName: resolveAccountDisplayName(account),
+        });
+        return;
+      default:
+        return;
+    }
+  };
   return (
     <div className="animate-fade-in">
       <ListToolbar
@@ -2265,6 +1696,49 @@ const connectionFilters: ToolbarFilter[] = [
               : "连接查询与操作"
         }
         testIdPrefix="accounts"
+      />
+
+      <ConnectionEditorPanel
+        mode={editor?.mode ?? "create"}
+        open={Boolean(editor)}
+        account={editor?.account}
+        initialIntent={createIntent}
+        sites={sites}
+        onClose={() => setEditor(null)}
+        onRequestCredentialReplace={(account) => {
+          setEditor(null);
+          setCredentialTarget(account);
+        }}
+        onSaved={(createdAccountId) => {
+          const accountId =
+            Number(createdAccountId) || Number(editor?.account?.id) || 0;
+          setEditor(null);
+          void load(true);
+          if (Number(createdAccountId) > 0) {
+            // 新建落点交给统一的 ?focusAccountId 深链：被筛掉或不在当前页时还有「查看」兜底。
+            navigate(buildAccountFocusPath(Number(createdAccountId)));
+            return;
+          }
+          focusConnectionRow(accountId);
+        }}
+        onConflictRefresh={() => {
+          void load(true);
+        }}
+        onOpenAccount={(accountId) => {
+          navigate(buildAccountFocusPath(accountId, { openEdit: true, clearFilters: true }));
+        }}
+      />
+
+      <CredentialReplacePanel
+        open={Boolean(credentialTarget)}
+        account={credentialTarget ?? undefined}
+        onClose={() => setCredentialTarget(null)}
+        onSaved={() => {
+          const accountId = Number(credentialTarget?.id);
+          setCredentialTarget(null);
+          void load(true);
+          focusConnectionRow(accountId);
+        }}
       />
 
       <DeleteConfirmModal
@@ -2721,1650 +2195,7 @@ const connectionFilters: ToolbarFilter[] = [
         </div>
       ) : (
         <>
-          <CenteredModal
-            open={showAdd}
-            onClose={closeAddPanel}
-            title={
-              tokenForm.credentialMode === "apikey"
-                ? "添加 API Token 连接"
-                : addMode === "login"
-                  ? "账号密码登录"
-                  : "添加 Session 连接"
-            }
-            maxWidth={860}
-            bodyStyle={{ display: "flex", flexDirection: "column", gap: 12 }}
-            footer={
-              <button onClick={closeAddPanel} className="btn btn-ghost">
-                取消
-              </button>
-            }
-          >
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                flexWrap: "wrap",
-              }}
-            >
-              <span style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                连接方式
-              </span>
-              <div style={{ minWidth: 190 }}>
-                <ModernSelect
-                  size="sm"
-                  data-testid="add-connection-mode-select"
-                  value={tokenForm.credentialMode}
-                  onChange={(nextValue) =>
-                    setTokenForm((current) => ({
-                      ...current,
-                      credentialMode:
-                        nextValue === "apikey" ? "apikey" : "session",
-                    }))
-                  }
-                  options={[
-                    { value: "session", label: "账号密码" },
-                    { value: "apikey", label: "API Key" },
-                  ]}
-                />
-              </div>
-            </div>
-            {tokenForm.credentialMode !== "apikey" ? (
-              <>
-                <div
-                  style={{
-                    display: "flex",
-                    gap: 0,
-                    background: "var(--color-bg)",
-                    borderRadius: "var(--radius-sm)",
-                    padding: 3,
-                    marginBottom: 16,
-                  }}
-                >
-                  <button
-                    onClick={() => {
-                      setAddMode("token");
-                      setVerifyResult(null);
-                    }}
-                    style={{
-                      flex: 1,
-                      padding: "8px 0",
-                      borderRadius: 6,
-                      fontSize: 13,
-                      fontWeight: 500,
-                      border: "none",
-                      cursor: "pointer",
-                      transition: "all 0.2s",
-                      background:
-                        addMode === "token"
-                          ? "var(--color-bg-card)"
-                          : "transparent",
-                      color:
-                        addMode === "token"
-                          ? "var(--color-primary)"
-                          : "var(--color-text-muted)",
-                      boxShadow:
-                        addMode === "token" ? "var(--shadow-sm)" : "none",
-                    }}
-                  >
-                    Session Token / Cookie
-                  </button>
-                  <button
-                    onClick={() => {
-                      setAddMode("login");
-                      setVerifyResult(null);
-                    }}
-                    style={{
-                      flex: 1,
-                      padding: "8px 0",
-                      borderRadius: 6,
-                      fontSize: 13,
-                      fontWeight: 500,
-                      border: "none",
-                      cursor: "pointer",
-                      transition: "all 0.2s",
-                      background:
-                        addMode === "login"
-                          ? "var(--color-bg-card)"
-                          : "transparent",
-                      color:
-                        addMode === "login"
-                          ? "var(--color-primary)"
-                          : "var(--color-text-muted)",
-                      boxShadow:
-                        addMode === "login" ? "var(--shadow-sm)" : "none",
-                    }}
-                  >
-                    账号密码登录
-                  </button>
-                </div>
 
-                {addMode === "token" ? (
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 12,
-                    }}
-                  >
-                    <div className="info-tip">
-                      <div>
-                        <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                          当前分段仅创建 Session 连接
-                        </div>
-                        <div>
-                          <strong>推荐</strong> 使用系统访问令牌（Access
-                          Token）；浏览器 Cookie 仅用于兼容场景。
-                        </div>
-                        <div style={{ marginTop: 2 }}>
-                          以 NewAPI 为例：控制台 → 个人设置 → 安全设置 →
-                          生成「系统访问令牌」
-                        </div>
-                        <div
-                          style={{
-                            opacity: 0.7,
-                            borderTop: "1px solid rgba(0,0,0,0.1)",
-                            paddingTop: 6,
-                            marginTop: 6,
-                          }}
-                        >
-                          获取 Cookie:{" "}
-                          <kbd
-                            style={{
-                              padding: "1px 5px",
-                              background: "var(--color-bg-card)",
-                              border: "1px solid var(--color-border)",
-                              borderRadius: 3,
-                              fontSize: 11,
-                            }}
-                          >
-                            F12
-                          </kbd>{" "}
-                          → Application → Cookie
-                        </div>
-                        <div style={{ marginTop: 6 }}>
-                          <a
-                            href={SITE_DOCS_URL}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            style={{
-                              fontSize: 12,
-                              color: "var(--color-primary)",
-                              textDecoration: "underline",
-                            }}
-                          >
-                            查看认证方式与特殊站点说明文档
-                          </a>
-                        </div>
-                      </div>
-                    </div>
-                    <ModernSelect
-                      value={String(tokenForm.siteId)}
-                      onChange={(nextValue) => {
-                        const nextSiteId = Number.parseInt(nextValue, 10) || 0;
-                        setTokenForm((f) => ({ ...f, siteId: nextSiteId }));
-                        setVerifyResult(null);
-                      }}
-                      options={siteSelectOptions}
-                      placeholder="选择站点"
-                      searchable
-                      searchPlaceholder={SITE_SELECT_SEARCH_PLACEHOLDER}
-                    />
-                    <AccountProxyField
-                      value={tokenForm.proxyUrl}
-                      onChange={(proxyUrl) => setTokenForm((current) => ({ ...current, proxyUrl }))}
-                    />
-                    <input
-                      placeholder="连接名称（可选）"
-                      value={tokenForm.username}
-                      onChange={(e) =>
-                        setTokenForm((f) => ({
-                          ...f,
-                          username: e.target.value,
-                        }))
-                      }
-                      style={inputStyle}
-                    />
-                    <textarea
-                      placeholder="备注（可选）"
-                      value={tokenForm.remark}
-                      onChange={(e) =>
-                        setTokenForm((f) => ({
-                          ...f,
-                          remark: e.target.value,
-                        }))
-                      }
-                      style={{
-                        ...inputStyle,
-                        minHeight: 64,
-                        resize: "vertical" as const,
-                      }}
-                    />
-                    <textarea
-                      placeholder="粘贴 Session Access Token 或浏览器 Cookie"
-                      value={tokenForm.accessToken}
-                      onChange={(e) => {
-                        setTokenForm((f) => ({
-                          ...f,
-                          accessToken: e.target.value.trim(),
-                        }));
-                        setVerifyResult(null);
-                      }}
-                      style={{
-                        ...inputStyle,
-                        fontFamily: "var(--font-mono)",
-                        height: 72,
-                        resize: "none" as const,
-                      }}
-                    />
-                    <div
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 4,
-                      }}
-                    >
-                      <input
-                        placeholder="用户 ID（可选）"
-                        value={tokenForm.platformUserId}
-                        onChange={(e) => {
-                          setTokenForm((f) => ({
-                            ...f,
-                            platformUserId: e.target.value.replace(/\D/g, ""),
-                          }));
-                          setVerifyResult(null);
-                        }}
-                        style={inputStyle}
-                      />
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: "var(--color-text-muted)",
-                        }}
-                      >
-                        若站点要求 New-Api-User / User-ID，请在这里提前填写。
-                      </div>
-                    </div>
-                    {isSub2ApiSelected && (
-                      <>
-                        <div
-                          style={{
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 4,
-                          }}
-                        >
-                          <input
-                            placeholder="Sub2API refresh_token（可选，用于托管自动续期）"
-                            value={tokenForm.refreshToken}
-                            onChange={(e) =>
-                              setTokenForm((f) => ({
-                                ...f,
-                                refreshToken: e.target.value.trim(),
-                              }))
-                            }
-                            style={{
-                              ...inputStyle,
-                              fontFamily: "var(--font-mono)",
-                            }}
-                          />
-                          <div
-                            style={{
-                              fontSize: 12,
-                              color: "var(--color-text-muted)",
-                            }}
-                          >
-                            可在浏览器控制台执行{" "}
-                            <code style={{ fontFamily: "var(--font-mono)" }}>
-                              localStorage.getItem('refresh_token')
-                            </code>{" "}
-                            获取。
-                          </div>
-                        </div>
-                        <div
-                          style={{
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 4,
-                          }}
-                        >
-                          <input
-                            placeholder="token_expires_at（可选，毫秒时间戳）"
-                            value={tokenForm.tokenExpiresAt}
-                            onChange={(e) =>
-                              setTokenForm((f) => ({
-                                ...f,
-                                tokenExpiresAt: e.target.value.replace(
-                                  /\D/g,
-                                  "",
-                                ),
-                              }))
-                            }
-                            style={inputStyle}
-                          />
-                          <div
-                            style={{
-                              fontSize: 12,
-                              color: "var(--color-text-muted)",
-                            }}
-                          >
-                            配置 refresh_token 后，metapi 会在 JWT 临近过期或
-                            401 时自动续期并回写新 token。
-                          </div>
-                        </div>
-                      </>
-                    )}
-                    {verifyResult &&
-                      verifyResult.success &&
-                      verifyResult.tokenType === "session" && (
-                        <div className="alert alert-success animate-scale-in">
-                          <div
-                            className="alert-title"
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: 6,
-                            }}
-                          >
-                            <svg
-                              width="14"
-                              height="14"
-                              fill="none"
-                              viewBox="0 0 24 24"
-                              stroke="currentColor"
-                            >
-                              <path
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                strokeWidth={2}
-                                d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-                              />
-                            </svg>
-                            Session 凭证有效（Access Token / Cookie）
-                          </div>
-                          <div style={{ fontSize: 12, lineHeight: 1.8 }}>
-                            <div>
-                              用户名:{" "}
-                              <strong>
-                                {verifyResult.userInfo?.username || "未知"}
-                              </strong>
-                            </div>
-                            {verifyResult.balance && (
-                              <div>
-                                余额:{" "}
-                                <strong>
-                                  $
-                                  {(verifyResult.balance.balance || 0).toFixed(
-                                    2,
-                                  )}
-                                </strong>
-                              </div>
-                            )}
-                            <div>
-                              API Token:{" "}
-                              <span
-                                style={{
-                                  fontWeight: 500,
-                                  color: verifyResult.apiToken
-                                    ? "var(--color-success)"
-                                    : "var(--color-text-muted)",
-                                }}
-                              >
-                                {verifyResult.apiToken ? "已找到" : "未找到"}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    {verifyResult &&
-                      verifyResult.success &&
-                      verifyResult.tokenType === "apikey" && (
-                        <div className="alert alert-warning animate-scale-in">
-                          <div className="alert-title">
-                            当前分段仅接受 Session 凭证，请切到「API Token
-                            连接」分段创建。
-                          </div>
-                        </div>
-                      )}
-                    {verifyResult &&
-                      !verifyResult.success &&
-                      verifyResult.needsUserId && (
-                        <div className="alert alert-warning animate-scale-in">
-                          <div className="alert-title">
-                            此站点要求用户 ID，请补充后重新验证
-                          </div>
-                        </div>
-                      )}
-                    {verifyResult &&
-                      !verifyResult.success &&
-                      !verifyResult.needsUserId && (
-                        <div className="alert alert-error animate-scale-in">
-                          <div className="alert-title">
-                            {normalizeVerifyFailureMessage(
-                              verifyResult.message,
-                            ) || "Token 无效或已过期"}
-                          </div>
-                          <div
-                            style={{
-                              fontSize: 12,
-                              color: "var(--color-text-muted)",
-                              marginTop: 4,
-                            }}
-                          >
-                            {verifyFailureHint || "请检查 Token 是否正确"}
-                          </div>
-                        </div>
-                      )}
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <button
-                        onClick={handleVerifyToken}
-                        disabled={
-                          verifying ||
-                          !tokenForm.siteId ||
-                          !tokenForm.accessToken
-                        }
-                        className="btn btn-ghost"
-                        style={{
-                          border: "1px solid var(--color-border)",
-                          padding: "8px 14px",
-                        }}
-                      >
-                        {verifying ? (
-                          <>
-                            <span className="spinner spinner-sm" />
-                            验证中...
-                          </>
-                        ) : (
-                          "验证 Token"
-                        )}
-                      </button>
-                      <button
-                        onClick={handleTokenAdd}
-                        disabled={
-                          saving ||
-                          !tokenForm.siteId ||
-                          !tokenForm.accessToken ||
-                          !canAddVerifiedConnection
-                        }
-                        className="btn btn-success"
-                      >
-                        {saving ? (
-                          <>
-                            <span
-                              className="spinner spinner-sm"
-                              style={{
-                                borderTopColor: "white",
-                                borderColor: "rgba(255,255,255,0.3)",
-                              }}
-                            />
-                            添加中...
-                          </>
-                        ) : (
-                          "添加连接"
-                        )}
-                      </button>
-                    </div>
-                    {!verifyResult?.success && (
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: "var(--color-text-muted)",
-                        }}
-                      >
-                        {addAccountPrereqHint}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 12,
-                    }}
-                  >
-                    <div className="info-tip">
-                      {isSub2ApiLoginSelected
-                        ? "输入该 Sub2API 站点的登录邮箱和密码，将自动获取会话与 refresh_token"
-                        : "输入目标站点的账号密码，将自动登录并获取访问令牌和 API Key"}
-                    </div>
-                    <ModernSelect
-                      value={String(loginForm.siteId)}
-                      onChange={(nextValue) => {
-                        const nextSiteId = Number.parseInt(nextValue, 10) || 0;
-                        setLoginForm((f) => ({ ...f, siteId: nextSiteId }));
-                      }}
-                      options={siteSelectOptions}
-                      placeholder="选择站点"
-                      searchable
-                      searchPlaceholder={SITE_SELECT_SEARCH_PLACEHOLDER}
-                    />
-                    <AccountProxyField
-                      value={loginForm.proxyUrl}
-                      onChange={(proxyUrl) => setLoginForm((current) => ({ ...current, proxyUrl }))}
-                    />
-                    <input
-                      placeholder={isSub2ApiLoginSelected ? "邮箱" : "用户名"}
-                      value={loginForm.username}
-                      onChange={(e) =>
-                        setLoginForm((f) => ({
-                          ...f,
-                          username: e.target.value,
-                        }))
-                      }
-                      style={inputStyle}
-                    />
-                    <input
-                      type="password"
-                      autoComplete="current-password"
-                      placeholder="密码"
-                      value={loginForm.password}
-                      onChange={(e) =>
-                        setLoginForm((f) => ({
-                          ...f,
-                          password: e.target.value,
-                        }))
-                      }
-                      onKeyDown={(e) => e.key === "Enter" && handleLoginAdd()}
-                      spellCheck={false}
-                      style={{
-                        ...inputStyle,
-                        fontFamily: "var(--font-mono)",
-                      }}
-                    />
-                    <textarea
-                      placeholder="备注（可选）"
-                      value={loginForm.remark}
-                      onChange={(e) =>
-                        setLoginForm((f) => ({
-                          ...f,
-                          remark: e.target.value,
-                        }))
-                      }
-                      style={{
-                        ...inputStyle,
-                        minHeight: 64,
-                        resize: "vertical" as const,
-                      }}
-                    />
-                    {isSub2ApiLoginSelected && (
-                      <div className="info-tip">
-                        站点开启验证码或两步验证时，账号密码登录会被拦截，请改用
-                        Session Token 添加。
-                      </div>
-                    )}
-                    <button
-                      onClick={handleLoginAdd}
-                      disabled={
-                        saving ||
-                        !loginForm.siteId ||
-                        !loginForm.username ||
-                        !loginForm.password
-                      }
-                      className="btn btn-success"
-                      style={{ alignSelf: "flex-start" }}
-                    >
-                      {saving ? (
-                        <>
-                          <span
-                            className="spinner spinner-sm"
-                            style={{
-                              borderTopColor: "white",
-                              borderColor: "rgba(255,255,255,0.3)",
-                            }}
-                          />
-                          登录并添加...
-                        </>
-                      ) : (
-                        "登录并添加"
-                      )}
-                    </button>
-                  </div>
-                )}
-              </>
-            ) : (
-              <div
-                style={{ display: "flex", flexDirection: "column", gap: 12 }}
-              >
-                <div className="info-tip">
-                  API Token
-                  连接只用于代理转发，不会自动派生账号令牌。系统会按站点平台能力自动引导到
-                  Session 或 API Token 创建流程。
-                </div>
-                {createIntentPreset && (
-                  <div className="alert alert-info animate-scale-in">
-                    <div className="alert-title">
-                      {createIntentPreset.label}
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 12,
-                        color: "var(--color-text-muted)",
-                        marginTop: 4,
-                        lineHeight: 1.8,
-                      }}
-                    >
-                      <div>{createIntentPreset.description}</div>
-                      <div>
-                        推荐模型：
-                        {createIntentPreset.recommendedModels.join(" / ")}
-                      </div>
-                      {createIntentPreset.recommendedSkipModelFetch && (
-                        <div>
-                          建议直接跳过模型验证，先保存 Base URL +
-                          Key，再补入推荐模型完成初始化。
-                        </div>
-                      )}
-                    </div>
-                    {createIntentPreset.recommendedModels.length > 0 && (
-                      <label
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 8,
-                          fontSize: 12,
-                          cursor: "pointer",
-                          marginTop: 8,
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={applyCreatePresetModels}
-                          onChange={(e) =>
-                            setApplyCreatePresetModels(e.target.checked)
-                          }
-                          style={{ width: 14, height: 14 }}
-                        />
-                        <span>添加后自动补入推荐模型并重建路由</span>
-                      </label>
-                    )}
-                  </div>
-                )}
-                <ModernSelect
-                  value={String(tokenForm.siteId)}
-                  onChange={(nextValue) => {
-                    const nextSiteId = Number.parseInt(nextValue, 10) || 0;
-                    setTokenForm((f) => ({
-                      ...f,
-                      siteId: nextSiteId,
-                      credentialMode: "apikey",
-                    }));
-                    setVerifyResult(null);
-                    if (
-                      createIntentPresetId &&
-                      nextSiteId !== tokenForm.siteId
-                    ) {
-                      setCreateIntentPresetId(null);
-                      setApplyCreatePresetModels(false);
-                    }
-                  }}
-                  options={siteSelectOptions}
-                  placeholder="选择站点"
-                  searchable
-                  searchPlaceholder={SITE_SELECT_SEARCH_PLACEHOLDER}
-                />
-                <AccountProxyField
-                  value={tokenForm.proxyUrl}
-                  onChange={(proxyUrl) => setTokenForm((current) => ({ ...current, proxyUrl }))}
-                />
-                <input
-                  placeholder="连接名称（可选）"
-                  value={tokenForm.username}
-                  onChange={(e) =>
-                    setTokenForm((f) => ({
-                      ...f,
-                      username: e.target.value,
-                      credentialMode: "apikey",
-                    }))
-                  }
-                  style={inputStyle}
-                />
-                <textarea
-                  placeholder="备注（可选）"
-                  value={tokenForm.remark}
-                  onChange={(e) =>
-                    setTokenForm((f) => ({
-                      ...f,
-                      remark: e.target.value,
-                      credentialMode: "apikey",
-                    }))
-                  }
-                  style={{
-                    ...inputStyle,
-                    minHeight: 64,
-                    resize: "vertical" as const,
-                  }}
-                />
-                <textarea
-                  placeholder="粘贴 API Token"
-                  value={tokenForm.accessToken}
-                  onChange={(e) => {
-                    setTokenForm((f) => ({
-                      ...f,
-                      accessToken: e.target.value,
-                      credentialMode: "apikey",
-                    }));
-                    setVerifyResult(null);
-                  }}
-                  style={{
-                    ...inputStyle,
-                    fontFamily: "var(--font-mono)",
-                    height: 72,
-                    resize: "none" as const,
-                  }}
-                />
-                {parsedApiKeys.length > 0 && (
-                  <div
-                    style={{ fontSize: 12, color: "var(--color-text-muted)" }}
-                  >
-                    已识别 {parsedApiKeys.length} 个 API Token
-                    {isBatchApiKeyInput
-                      ? "，添加时会逐条创建同站点连接并参与轮询"
-                      : ""}
-                  </div>
-                )}
-                <div style={{ fontSize: 12, color: "var(--color-text-muted)" }}>
-                  支持换行、空格、逗号批量粘贴多个 API Token。
-                </div>
-                <div
-                  style={{ display: "flex", flexDirection: "column", gap: 4 }}
-                >
-                  <input
-                    placeholder="用户 ID（可选）"
-                    value={tokenForm.platformUserId}
-                    onChange={(e) => {
-                      setTokenForm((f) => ({
-                        ...f,
-                        platformUserId: e.target.value.replace(/\D/g, ""),
-                        credentialMode: "apikey",
-                      }));
-                      setVerifyResult(null);
-                    }}
-                    style={inputStyle}
-                  />
-                  <div
-                    style={{ fontSize: 12, color: "var(--color-text-muted)" }}
-                  >
-                    若站点要求 New-Api-User / User-ID，请在这里提前填写。
-                  </div>
-                </div>
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    fontSize: 13,
-                    cursor: "pointer",
-                    alignSelf: "flex-start",
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={!!tokenForm.skipModelFetch}
-                    onChange={(e) =>
-                      setTokenForm((f) => ({
-                        ...f,
-                        skipModelFetch: e.target.checked,
-                      }))
-                    }
-                    style={{ width: 14, height: 14 }}
-                  />
-                  <span>跳过模型验证（直接添加 API Token）</span>
-                </label>
-                {verifyResult &&
-                  verifyResult.success &&
-                  verifyResult.tokenType === "apikey" && (
-                    <div className="alert alert-info animate-scale-in">
-                      <div
-                        className="alert-title"
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 6,
-                        }}
-                      >
-                        <svg
-                          width="14"
-                          height="14"
-                          fill="none"
-                          viewBox="0 0 24 24"
-                          stroke="currentColor"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth={2}
-                            d="M15 7a2 2 0 012 2m4 0a6 6 0 01-7.743 5.743L11 17H9v2H7v2H4a1 1 0 01-1-1v-2.586a1 1 0 01.293-.707l5.964-5.964A6 6 0 1121 9z"
-                          />
-                        </svg>
-                        API Token 验证成功
-                      </div>
-                      <div style={{ fontSize: 12, lineHeight: 1.8 }}>
-                        <div>
-                          可用模型:{" "}
-                          <strong>{verifyResult.modelCount} 个</strong>
-                        </div>
-                        {verifyResult.models && (
-                          <div style={{ color: "var(--color-text-muted)" }}>
-                            包含: {verifyResult.models.join(", ")}
-                            {verifyResult.modelCount > 10 ? " ..." : ""}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                {verifyResult &&
-                  verifyResult.success &&
-                  verifyResult.tokenType === "session" && (
-                    <div className="alert alert-warning animate-scale-in">
-                      <div className="alert-title">
-                        当前分段仅接受 API Token，请切到「Session 连接」分段创建。
-                      </div>
-                    </div>
-                  )}
-                {verifyResult &&
-                  !verifyResult.success &&
-                  verifyResult.needsUserId && (
-                    <div className="alert alert-warning animate-scale-in">
-                      <div className="alert-title">
-                        此站点要求用户 ID，请补充后重新验证
-                      </div>
-                    </div>
-                  )}
-                {verifyResult &&
-                  !verifyResult.success &&
-                  !verifyResult.needsUserId && (
-                    <div className="alert alert-error animate-scale-in">
-                      <div className="alert-title">
-                        {normalizeVerifyFailureMessage(verifyResult.message) ||
-                          "Token 无效或已过期"}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: "var(--color-text-muted)",
-                          marginTop: 4,
-                        }}
-                      >
-                        {verifyFailureHint || "请检查 Token 是否正确"}
-                      </div>
-                    </div>
-                  )}
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button
-                    onClick={handleVerifyToken}
-                    disabled={
-                      verifying ||
-                      !tokenForm.siteId ||
-                      !tokenForm.accessToken ||
-                      isBatchApiKeyInput
-                    }
-                    className="btn btn-ghost"
-                    style={{
-                      border: "1px solid var(--color-border)",
-                      padding: "8px 14px",
-                    }}
-                  >
-                    {verifying ? (
-                      <>
-                        <span className="spinner spinner-sm" />
-                        验证中...
-                      </>
-                    ) : isBatchApiKeyInput ? (
-                      "批量添加时校验"
-                    ) : (
-                      "验证 API Token"
-                    )}
-                  </button>
-                  <button
-                    onClick={handleTokenAdd}
-                    disabled={
-                      saving ||
-                      !tokenForm.siteId ||
-                      !tokenForm.accessToken ||
-                      !canSubmitApiKeyConnection
-                    }
-                    className="btn btn-success"
-                  >
-                    {saving ? (
-                      <>
-                        <span
-                          className="spinner spinner-sm"
-                          style={{
-                            borderTopColor: "white",
-                            borderColor: "rgba(255,255,255,0.3)",
-                          }}
-                        />
-                        添加中...
-                      </>
-                    ) : isBatchApiKeyInput ? (
-                      "批量添加连接"
-                    ) : (
-                      "添加连接"
-                    )}
-                  </button>
-                </div>
-                {!verifyResult?.success && (
-                  <div
-                    style={{ fontSize: 12, color: "var(--color-text-muted)" }}
-                  >
-                    {isBatchApiKeyInput
-                      ? "批量模式下无需先点验证，提交后会逐条校验并创建。"
-                      : addAccountPrereqHint}
-                  </div>
-                )}
-              </div>
-            )}
-          </CenteredModal>
-
-    {isConnectionListSegment && (
-            <CenteredModal
-              open={Boolean(rebindTarget)}
-              onClose={closeRebindPanel}
-              title={
-                isRebindSub2Api && rebindMode === "password"
-                  ? "用邮箱密码重新绑定"
-                  : rebindForm.mode === "password"
-                    ? "使用账号密码重新授权"
-                    : "重新绑定 Session Token"
-              }
-              maxWidth={820}
-              bodyStyle={{ display: "flex", flexDirection: "column", gap: 12 }}
-              footer={
-                <button onClick={closeRebindPanel} className="btn btn-ghost">
-                  取消
-                </button>
-              }
-            >
-              {activeRebindTarget ? (
-                <>
-                  {(!isRebindSub2Api || rebindMode === "token") && (
-                  <div
-                    role="tablist"
-                    aria-label="重新授权方式"
-                    style={{
-                      display: "inline-flex",
-                      alignSelf: "flex-start",
-                      padding: 3,
-                      gap: 3,
-                      background: "var(--color-bg)",
-                      border: "1px solid var(--color-border-light)",
-                      borderRadius: "var(--radius-sm)",
-                    }}
-                  >
-                    {(
-                      [
-                        { value: "password", label: "账号密码" },
-                        { value: "session", label: "Session Token" },
-                      ] as Array<{ value: RebindMode; label: string }>
-                    ).map((option) => {
-                      const active = rebindForm.mode === option.value;
-                      return (
-                        <button
-                          key={option.value}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          onClick={() => {
-                            setRebindForm((prev) => ({
-                              ...prev,
-                              mode: option.value,
-                            }));
-                            setRebindVerifyResult(null);
-                          }}
-                          style={{
-                            minHeight: 32,
-                            padding: "6px 12px",
-                            border: "none",
-                            borderRadius: 6,
-                            cursor: "pointer",
-                            fontSize: 12,
-                            fontWeight: 600,
-                            background: active
-                              ? "var(--color-bg-card)"
-                              : "transparent",
-                            color: active
-                              ? "var(--color-primary)"
-                              : "var(--color-text-muted)",
-                            boxShadow: active ? "var(--shadow-sm)" : "none",
-                          }}
-                        >
-                          {option.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  )}
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: "var(--color-text-muted)",
-                    }}
-                  >
-                    连接: {resolveAccountDisplayName(activeRebindTarget)} @{" "}
-                    {activeRebindTarget.site?.name || "-"}。
-                    {isRebindSub2Api && rebindMode === "password"
-                      ? "输入该站点的登录邮箱和密码，登录成功后会自动更新会话与 refresh_token。"
-                      : "请粘贴新的 Session Token，验证成功后再绑定。"}
-                  </div>
-
-                  {isRebindSub2Api && (
-                    <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
-                      <button
-                        disabled={rebindSaving}
-                        onClick={() => setRebindMode("password")}
-                        className={
-                          rebindMode === "password"
-                            ? "btn btn-primary"
-                            : "btn btn-ghost"
-                        }
-                        style={
-                          rebindMode === "password"
-                            ? undefined
-                            : { border: "1px solid var(--color-border)" }
-                        }
-                      >
-                        邮箱密码
-                      </button>
-                      <button
-                        disabled={rebindSaving}
-                        onClick={() => setRebindMode("token")}
-                        className={
-                          rebindMode === "token"
-                            ? "btn btn-primary"
-                            : "btn btn-ghost"
-                        }
-                        style={
-                          rebindMode === "token"
-                            ? undefined
-                            : { border: "1px solid var(--color-border)" }
-                        }
-                      >
-                        Session Token
-                      </button>
-                    </div>
-                  )}
-
-                  {isRebindSub2Api && rebindMode === "password" && (
-                    <>
-                      <div
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-                          gap: 10,
-                          marginBottom: 4,
-                        }}
-                      >
-                        <input
-                          placeholder="站点登录邮箱"
-                          value={rebindLoginForm.email}
-                          onChange={(e) =>
-                            setRebindLoginForm((prev) => ({
-                              ...prev,
-                              email: e.target.value,
-                            }))
-                          }
-                          spellCheck={false}
-                          style={inputStyle}
-                        />
-                        <input
-                          type="password"
-                          autoComplete="current-password"
-                          placeholder="登录密码"
-                          value={rebindLoginForm.password}
-                          onChange={(e) =>
-                            setRebindLoginForm((prev) => ({
-                              ...prev,
-                              password: e.target.value,
-                            }))
-                          }
-                          spellCheck={false}
-                          style={{
-                            ...inputStyle,
-                            fontFamily: "var(--font-mono)",
-                          }}
-                        />
-                      </div>
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: "var(--color-text-muted)",
-                          marginBottom: 10,
-                        }}
-                      >
-                        密码会加密保存在账号配置里，用于会话过期时自动重登；站点开启验证码或两步验证时请改用
-                        Session Token。
-                      </div>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <button
-                          onClick={handlePasswordRebind}
-                          disabled={
-                            rebindSaving ||
-                            !rebindLoginForm.email.trim() ||
-                            !rebindLoginForm.password
-                          }
-                          className="btn btn-success"
-                        >
-                          {rebindSaving ? (
-                            <>
-                              <span
-                                className="spinner spinner-sm"
-                                style={{
-                                  borderTopColor: "white",
-                                  borderColor: "rgba(255,255,255,0.3)",
-                                }}
-                              />
-                              登录中...
-                            </>
-                          ) : (
-                            "登录并重新绑定"
-                          )}
-                        </button>
-                      </div>
-                    </>
-                  )}
-
-                  {(!isRebindSub2Api || rebindMode === "token") && (
-                    <>
-                      {rebindForm.mode === "password" ? (
-
-                    <>
-                      <ResponsiveFormGrid>
-                        <input
-                          placeholder="登录账号"
-                          value={rebindForm.username}
-                          onChange={(e) =>
-                            setRebindForm((prev) => ({
-                              ...prev,
-                              username: e.target.value,
-                            }))
-                          }
-                          style={inputStyle}
-                        />
-                        <input
-                          type="password"
-                          placeholder="账号密码（留空则使用已保存密码）"
-                          value={rebindForm.password}
-                          onChange={(e) =>
-                            setRebindForm((prev) => ({
-                              ...prev,
-                              password: e.target.value,
-                            }))
-                          }
-                          style={inputStyle}
-                        />
-                      </ResponsiveFormGrid>
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: "var(--color-text-muted)",
-                        }}
-                      >
-                        登录成功后会更新 Session Token、刷新令牌和 API
-                        Token，并继续保存加密密码用于自动重登录。
-                      </div>
-                      <div>
-                        <button
-                          type="button"
-                          onClick={handleSubmitPasswordRebind}
-                          disabled={
-                            rebindSaving || !rebindForm.username.trim()
-                          }
-                          className="btn btn-success"
-                        >
-                          {rebindSaving ? (
-                            <>
-                              <span
-                                className="spinner spinner-sm"
-                                style={{
-                                  borderTopColor: "white",
-                                  borderColor: "rgba(255,255,255,0.3)",
-                                }}
-                              />
-                              重新登录中...
-                            </>
-                          ) : (
-                            "使用账号密码重新授权"
-                          )}
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <ResponsiveFormGrid>
-                        <textarea
-                          placeholder="粘贴新的 Session Token"
-                          value={rebindForm.accessToken}
-                          onChange={(e) => {
-                            setRebindForm((prev) => ({
-                              ...prev,
-                              accessToken: e.target.value.trim(),
-                            }));
-                            setRebindVerifyResult(null);
-                          }}
-                          style={{
-                            ...inputStyle,
-                            fontFamily: "var(--font-mono)",
-                            height: 74,
-                            resize: "none" as const,
-                          }}
-                        />
-                        <input
-                          placeholder="用户 ID（可选）"
-                          value={rebindForm.platformUserId}
-                          onChange={(e) => {
-                            setRebindForm((prev) => ({
-                              ...prev,
-                              platformUserId: e.target.value.replace(/\D/g, ""),
-                            }));
-                            setRebindVerifyResult(null);
-                          }}
-                          style={inputStyle}
-                        />
-                      </ResponsiveFormGrid>
-                      {isRebindSub2Api && (
-                        <>
-                          <ResponsiveFormGrid>
-                            <input
-                              placeholder="Sub2API refresh_token（可选）"
-                              value={rebindForm.refreshToken}
-                              onChange={(e) =>
-                                setRebindForm((prev) => ({
-                                  ...prev,
-                                  refreshToken: e.target.value.trim(),
-                                }))
-                              }
-                              style={{
-                                ...inputStyle,
-                                fontFamily: "var(--font-mono)",
-                              }}
-                            />
-                            <input
-                              placeholder="token_expires_at（可选）"
-                              value={rebindForm.tokenExpiresAt}
-                              onChange={(e) =>
-                                setRebindForm((prev) => ({
-                                  ...prev,
-                                  tokenExpiresAt: e.target.value.replace(/\D/g, ""),
-                                }))
-                              }
-                              style={inputStyle}
-                            />
-                          </ResponsiveFormGrid>
-                          <div
-                            style={{
-                              fontSize: 12,
-                              color: "var(--color-text-muted)",
-                            }}
-                          >
-                            留空将保持原有 refresh_token
-                            不变。配置后可用于托管自动续期。
-                          </div>
-                        </>
-                      )}
-
-                      {rebindVerifyResult &&
-                        rebindVerifyResult.success &&
-                        rebindVerifyResult.tokenType === "session" && (
-                          <div className="alert alert-success animate-scale-in">
-                            <div className="alert-title">Session Token 有效</div>
-                            <div style={{ fontSize: 12, marginTop: 4 }}>
-                              用户:{" "}
-                              {rebindVerifyResult.userInfo?.username || "未知"}
-                              {rebindVerifyResult.apiToken ? "，已识别 API Token" : ""}
-                            </div>
-                          </div>
-                        )}
-                      {rebindVerifyResult &&
-                        (!rebindVerifyResult.success ||
-                          rebindVerifyResult.tokenType !== "session") && (
-                          <div className="alert alert-error animate-scale-in">
-                            <div className="alert-title">
-                              {rebindVerifyResult.message ||
-                                "Token 无效或类型不正确"}
-                            </div>
-                          </div>
-                        )}
-
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <button
-                          onClick={handleVerifyRebindToken}
-                          disabled={
-                            rebindVerifying || !rebindForm.accessToken.trim()
-                          }
-                          className="btn btn-ghost"
-                          style={{ border: "1px solid var(--color-border)" }}
-                        >
-                          {rebindVerifying ? (
-                            <>
-                              <span className="spinner spinner-sm" />
-                              验证中...
-                            </>
-                          ) : (
-                            "验证 Token"
-                          )}
-                        </button>
-                        <button
-                          onClick={handleSubmitRebind}
-                          disabled={
-                            rebindSaving ||
-                            !(
-                              rebindVerifyResult?.success &&
-                              rebindVerifyResult?.tokenType === "session"
-                            )
-                          }
-                          className="btn btn-success"
-                        >
-                          {rebindSaving ? (
-                            <>
-                              <span
-                                className="spinner spinner-sm"
-                                style={{
-                                  borderTopColor: "white",
-                                  borderColor: "rgba(255,255,255,0.3)",
-                                }}
-                              />
-                              绑定中...
-                            </>
-                          ) : (
-                            "确认重新绑定"
-                          )}
-                        </button>
-                      </div>
-                    </>
-                  )}
-                    </>
-                  )}
-                </>
-              ) : null}
-            </CenteredModal>
-          )}
-
-          <CenteredModal
-            open={Boolean(editingAccount)}
-            onClose={closeEditPanel}
-            title="编辑账号"
-            maxWidth={860}
-            bodyStyle={{ display: "flex", flexDirection: "column", gap: 12 }}
-            footer={
-              <>
-                <button onClick={closeEditPanel} className="btn btn-ghost">
-                  取消
-                </button>
-                <button
-                  onClick={saveEditPanel}
-                  disabled={savingEdit}
-                  className="btn btn-primary"
-                >
-                  {savingEdit ? (
-                    <>
-                      <span
-                        className="spinner spinner-sm"
-                        style={{
-                          borderTopColor: "white",
-                          borderColor: "rgba(255,255,255,0.3)",
-                        }}
-                      />{" "}
-                      保存中...
-                    </>
-                  ) : (
-                    "保存修改"
-                  )}
-                </button>
-              </>
-            }
-          >
-            {editingAccount ? (
-              <ResponsiveFormGrid>
-                <input
-                  placeholder={
-                    editForm.connectionType === "password"
-                      ? "登录账号"
-                      : "连接名称"
-                  }
-                  value={editForm.username}
-                  onChange={(e) =>
-                    setEditForm((prev) => ({
-                      ...prev,
-                      username: e.target.value,
-                    }))
-                  }
-                  style={inputStyle}
-                />
-                <ModernSelect
-                  data-testid="edit-connection-type-select"
-                  value={editForm.connectionType}
-                  onChange={(value) => {
-                    const nextType: EditableConnectionType =
-                      value === "apikey" || value === "password"
-                        ? value
-                        : "session";
-                    setEditForm((prev) => ({
-                      ...prev,
-                      connectionType: nextType,
-                      accessToken:
-                        nextType === "apikey"
-                          ? editingAccount?.apiToken || ""
-                          : nextType === "session"
-                            ? editingAccount?.accessToken || ""
-                            : "",
-                      checkinEnabled:
-                        nextType === "apikey" ? false : prev.checkinEnabled,
-                    }));
-                  }}
-                  options={[
-                    {
-                      value: "session",
-                      label: "Session",
-                      description: "系统访问令牌 / Cookie",
-                    },
-                    {
-                      value: "apikey",
-                      label: "API Token",
-                      description: "上游模型调用凭证，仅用于代理",
-                    },
-                    {
-                      value: "password",
-                      label: "Password",
-                      description: "账号密码登录并自动获取令牌",
-                    },
-                  ]}
-                  placeholder="连接类型"
-                />
-                <ModernSelect
-                  value={editForm.status}
-                  onChange={(value) =>
-                    setEditForm((prev) => ({ ...prev, status: value }))
-                  }
-                  options={[
-                    { value: "active", label: "active" },
-                    { value: "disabled", label: "disabled" },
-                    { value: "expired", label: "expired" },
-                  ]}
-                  placeholder="状态"
-                />
-                <input
-                  placeholder="单位成本（可选）"
-                  value={editForm.unitCost}
-                  onChange={(e) =>
-                    setEditForm((prev) => ({
-                      ...prev,
-                      unitCost: e.target.value,
-                    }))
-                  }
-                  style={inputStyle}
-                />
-                <textarea
-                  placeholder="备注（可选）"
-                  value={editForm.remark}
-                  onChange={(e) =>
-                    setEditForm((prev) => ({
-                      ...prev,
-                      remark: e.target.value,
-                    }))
-                  }
-                  style={{
-                    ...inputStyle,
-                    minHeight: 72,
-                    resize: "vertical" as const,
-                  }}
-                />
-                <label
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 8,
-                    ...inputStyle,
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={
-                      editForm.connectionType === "apikey"
-                        ? false
-                        : editForm.checkinEnabled
-                    }
-                    disabled={editForm.connectionType === "apikey"}
-                    onChange={(e) =>
-                      setEditForm((prev) => ({
-                        ...prev,
-                        checkinEnabled: e.target.checked,
-                      }))
-                    }
-                  />
-                  {editForm.connectionType === "apikey"
-                    ? "API Token 连接不支持签到"
-                    : "启用签到"}
-                </label>
-                {editForm.connectionType === "session" && (
-                  <textarea
-                    placeholder="粘贴 Session Access Token 或浏览器 Cookie"
-                    value={editForm.accessToken}
-                    onChange={(e) =>
-                      setEditForm((prev) => ({
-                        ...prev,
-                        accessToken: e.target.value,
-                      }))
-                    }
-                    style={{
-                      ...inputStyle,
-                      fontFamily: "var(--font-mono)",
-                      minHeight: 86,
-                      resize: "vertical" as const,
-                    }}
-                  />
-                )}
-                {editForm.connectionType === "apikey" && (
-                  <textarea
-                    placeholder="粘贴用于模型 / API 调用的上游 API Token"
-                    value={editForm.accessToken}
-                    onChange={(e) =>
-                      setEditForm((prev) => ({
-                        ...prev,
-                        accessToken: e.target.value,
-                      }))
-                    }
-                    style={{
-                      ...inputStyle,
-                      fontFamily: "var(--font-mono)",
-                      minHeight: 86,
-                      resize: "vertical" as const,
-                    }}
-                  />
-                )}
-                {(editForm.connectionType === "session" ||
-                  editForm.connectionType === "apikey") && (
-                  <input
-                    placeholder="管理 API 用户 ID（New-Api-User / User-ID，可选）"
-                    value={editForm.platformUserId}
-                    onChange={(e) =>
-                      setEditForm((prev) => ({
-                        ...prev,
-                        platformUserId: e.target.value.replace(/\D/g, ""),
-                      }))
-                    }
-                    style={inputStyle}
-                  />
-                )}
-                {editForm.connectionType === "session" && (
-                  <input
-                    placeholder="默认上游 API Token（可选）"
-                    value={editForm.apiToken}
-                    onChange={(e) =>
-                      setEditForm((prev) => ({
-                        ...prev,
-                        apiToken: e.target.value,
-                      }))
-                    }
-                    style={{ ...inputStyle, fontFamily: "var(--font-mono)" }}
-                  />
-                )}
-                {editForm.connectionType === "password" && (
-                  <input
-                    type="password"
-                    placeholder={editPasswordPlaceholder}
-                    value={editForm.password}
-                    onChange={(e) =>
-                      setEditForm((prev) => ({
-                        ...prev,
-                        password: e.target.value,
-                      }))
-                    }
-                    style={inputStyle}
-                  />
-                )}
-                <input
-                  placeholder="代理地址（可选，如 http://127.0.0.1:7890）"
-                  value={editForm.proxyUrl}
-                  onChange={(e) =>
-                    setEditForm((prev) => ({
-                      ...prev,
-                      proxyUrl: e.target.value,
-                    }))
-                  }
-                  style={inputStyle}
-                />
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: "var(--color-text-muted)",
-                    marginTop: -4,
-                  }}
-                >
-                  覆盖站点和系统代理，留空则使用站点设置。支持 http/https/socks5
-                  协议。
-                </div>
-                {(editingAccount?.site?.platform || "").toLowerCase() ===
-                  "sub2api" &&
-                  editForm.connectionType !== "apikey" && (
-                  <>
-                    <input
-                      placeholder="Sub2API refresh_token（可选）"
-                      value={editForm.refreshToken}
-                      onChange={(e) =>
-                        setEditForm((prev) => ({
-                          ...prev,
-                          refreshToken: e.target.value,
-                        }))
-                      }
-                      style={{ ...inputStyle, fontFamily: "var(--font-mono)" }}
-                    />
-                    <input
-                      placeholder="token_expires_at（可选）"
-                      value={editForm.tokenExpiresAt}
-                      onChange={(e) =>
-                        setEditForm((prev) => ({
-                          ...prev,
-                          tokenExpiresAt: e.target.value.replace(/\D/g, ""),
-                        }))
-                      }
-                      style={inputStyle}
-                    />
-                  </>
-                )}
-              </ResponsiveFormGrid>
-            ) : null}
-          </CenteredModal>
 
           <div className="card">
             {isMobile && visibleAccounts.length > 0 ? (
@@ -4404,9 +2235,18 @@ const connectionFilters: ToolbarFilter[] = [
                     const balanceBadge = resolveBalanceBadge(a);
                     const balanceRefresh = formatBalanceRefresh(a);
                     const isExpanded = expandedAccountIds.includes(a.id);
+                    const actionPlan = resolveConnectionActions({
+                      status: a.status,
+                      authRecoveryState: authRecovery?.state ?? null,
+                      proxyOnly: capabilities.proxyOnly,
+                      canRefreshBalance: capabilities.canRefreshBalance,
+                      canCheckin: capabilities.canCheckin,
+                      isPinned: !!a.isPinned,
+                      customSort: connectionsQuery.sort === "custom",
+                    });
                     const hintMessage =
                       a.status === "expired" && !capabilities.proxyOnly
-                        ? "账号已过期，请重新绑定"
+                        ? "账号已过期，请修复连接"
                         : health.reason || "-";
                     return (
                       <MobileCard
@@ -4456,25 +2296,12 @@ const connectionFilters: ToolbarFilter[] = [
                             >
                               {isExpanded ? "收起" : "详情"}
                             </button>
-                            {authRecovery?.state === "action_required" && (
-                              <button onClick={() => openRebindPanel(a)} className="btn btn-link btn-link-warning">
-                                重新绑定
-                              </button>
-                            )}
                             <button
-                              onClick={() => openEditPanel(a)}
-                              className="btn btn-link btn-link-info"
+                              type="button"
+                              onClick={() => runConnectionAction(a, actionPlan.primary.key)}
+                              className={`btn btn-link btn-link-${actionPlan.primary.tone}`}
                             >
-                              编辑
-                            </button>
-                            <button
-                              onClick={() => openModelModal(a)}
-                              disabled={actionLoading[`models-${a.id}`]}
-                              className="btn btn-link btn-link-info"
-                              style={{ position: "relative" }}
-                            >
-                              模型
-                              {renderModelProbeDot(a)}
+                              {actionPlan.primary.label}
                             </button>
                           </>
                         }
@@ -4697,110 +2524,39 @@ const connectionFilters: ToolbarFilter[] = [
                               value={hintMessage}
                             />
                             <div className="mobile-card-actions">
-                              <button
-                                onClick={() => handleTogglePin(a)}
-                                disabled={!!actionLoading[`pin-toggle-${a.id}`]}
-                                className={`btn btn-link ${a.isPinned ? "btn-link-warning" : "btn-link-primary"}`}
-                              >
-                                {actionLoading[`pin-toggle-${a.id}`] ? (
-                                  <span className="spinner spinner-sm" />
-                                ) : a.isPinned ? (
-                                  "取消置顶"
-                                ) : (
-                                  "置顶"
-                                )}
-                              </button>
-                              {connectionsQuery.sort === "custom" && (
-                                <>
-                                  <button
-                                    onClick={() =>
-                                      handleMoveCustomOrder(a, "up")
-                                    }
-                                    disabled={
-                                      !!actionLoading[`reorder-${a.id}`]
-                                    }
-                                    className="btn btn-link"
-                                  >
-                                    ↑ 上移
-                                  </button>
-                                  <button
-                                    onClick={() =>
-                                      handleMoveCustomOrder(a, "down")
-                                    }
-                                    disabled={
-                                      !!actionLoading[`reorder-${a.id}`]
-                                    }
-                                    className="btn btn-link"
-                                  >
-                                    ↓ 下移
-                                  </button>
-                                </>
-                              )}
-                              {capabilities.canRefreshBalance && (
+                              {actionPlan.overflow.map((action) => (
                                 <button
-                                  onClick={() =>
-                                    withLoading(
-                                      `refresh-${a.id}`,
-                                      () => api.refreshBalance(a.id),
-                                      "余额已刷新",
-                                    )
+                                  key={action.key}
+                                  type="button"
+                                  data-action={action.key}
+                                  onClick={() => runConnectionAction(a, action.key)}
+                                  disabled={
+                                    !!actionLoading[
+                                      connectionActionLoadingKey(
+                                        a.id,
+                                        action.key,
+                                      ) ?? ""
+                                    ]
                                   }
-                                  disabled={actionLoading[`refresh-${a.id}`]}
-                                  className="btn btn-link btn-link-primary"
+                                  className={`btn btn-link btn-link-${action.tone}`}
                                 >
-                                  {actionLoading[`refresh-${a.id}`] ? (
+                                  {actionLoading[
+                                    connectionActionLoadingKey(
+                                      a.id,
+                                      action.key,
+                                    ) ?? ""
+                                  ] ? (
                                     <span className="spinner spinner-sm" />
                                   ) : (
-                                    "刷新"
+                                    <>
+                                      {action.label}
+                                      {action.key === "models"
+                                        ? renderModelProbeDot(a)
+                                        : null}
+                                    </>
                                   )}
                                 </button>
-                              )}
-                              {capabilities.canCheckin && (
-                                <button
-                                  onClick={() =>
-                                    withLoading(
-                                      `checkin-${a.id}`,
-                                      () => api.triggerCheckin(a.id),
-                                      "签到完成",
-                                    )
-                                  }
-                                  disabled={actionLoading[`checkin-${a.id}`]}
-                                  className="btn btn-link btn-link-warning"
-                                >
-                                  {actionLoading[`checkin-${a.id}`] ? (
-                                    <span className="spinner spinner-sm" />
-                                  ) : (
-                                    "签到"
-                                  )}
-                                </button>
-                              )}
-                              {a.status === "expired" &&
-                                authRecovery?.state !== "action_required" &&
-                                !capabilities.proxyOnly && (
-                                  <button
-                                    onClick={() => openRebindPanel(a)}
-                                    className="btn btn-link btn-link-warning"
-                                  >
-                                    重新绑定
-                                  </button>
-                                )}
-                              <button
-                                onClick={() =>
-                                  setDeleteConfirm({
-                                    mode: "single",
-                                    accountId: a.id,
-                                    accountName: resolveAccountDisplayName(a),
-                                  })
-                                }
-                                disabled={actionLoading[`delete-${a.id}`]}
-                                className="btn btn-link btn-link-danger"
-                              >
-                                {actionLoading[`delete-${a.id}`] ? (
-                                  <span className="spinner spinner-sm" />
-                                ) : (
-                                  "删除"
-                                )}
-                              </button>
+                              ))}
                             </div>
                           </div>
                         ) : null}
@@ -4881,6 +2637,15 @@ const connectionFilters: ToolbarFilter[] = [
                       const siteOrigin = authorizationSiteOrigin(a.site?.url);
                       const balanceBadge = resolveBalanceBadge(a);
                       const balanceRefresh = formatBalanceRefresh(a);
+                      const actionPlan = resolveConnectionActions({
+                        status: a.status,
+                        authRecoveryState: authRecovery?.state ?? null,
+                        proxyOnly: capabilities.proxyOnly,
+                        canRefreshBalance: capabilities.canRefreshBalance,
+                        canCheckin: capabilities.canCheckin,
+                        isPinned: !!a.isPinned,
+                        customSort: connectionsQuery.sort === "custom",
+                      });
                       return (
                         <tr
                           key={a.id}
@@ -5132,123 +2897,35 @@ const connectionFilters: ToolbarFilter[] = [
                           >
                             <div className="accounts-row-actions">
                               <button
-                                onClick={() => handleTogglePin(a)}
-                                disabled={!!actionLoading[`pin-toggle-${a.id}`]}
-                                className={`btn btn-link ${a.isPinned ? "btn-link-warning" : "btn-link-primary"}`}
-                              >
-                                {actionLoading[`pin-toggle-${a.id}`] ? (
-                                  <span className="spinner spinner-sm" />
-                                ) : a.isPinned ? (
-                                  "取消置顶"
-                                ) : (
-                                  "置顶"
-                                )}
-                              </button>
-                              {connectionsQuery.sort === "custom" && (
-                                <>
-                                  <button
-                                    onClick={() =>
-                                      handleMoveCustomOrder(a, "up")
-                                    }
-                                    disabled={
-                                      !!actionLoading[`reorder-${a.id}`]
-                                    }
-                                    className="btn btn-link"
-                                  >
-                                    ↑
-                                  </button>
-                                  <button
-                                    onClick={() =>
-                                      handleMoveCustomOrder(a, "down")
-                                    }
-                                    disabled={
-                                      !!actionLoading[`reorder-${a.id}`]
-                                    }
-                                    className="btn btn-link"
-                                  >
-                                    ↓
-                                  </button>
-                                </>
-                              )}
-                              {capabilities.canRefreshBalance && (
-                                <button
-                                  onClick={() =>
-                                    withLoading(
-                                      `refresh-${a.id}`,
-                                      () => api.refreshBalance(a.id),
-                                      "余额已刷新",
-                                    )
-                                  }
-                                  disabled={actionLoading[`refresh-${a.id}`]}
-                                  className="btn btn-link btn-link-primary"
-                                >
-                                  {actionLoading[`refresh-${a.id}`] ? (
-                                    <span className="spinner spinner-sm" />
-                                  ) : (
-                                    "刷新"
-                                  )}
-                                </button>
-                              )}
-                              <button
-                                onClick={() => openModelModal(a)}
-                                disabled={actionLoading[`models-${a.id}`]}
-                                className="btn btn-link btn-link-info"
-                                style={{ position: "relative" }}
-                              >
-                                模型
-                                {renderModelProbeDot(a)}
-                              </button>
-                              {capabilities.canCheckin && (
-                                <button
-                                  onClick={() =>
-                                    withLoading(
-                                      `checkin-${a.id}`,
-                                      () => api.triggerCheckin(a.id),
-                                      "签到完成",
-                                    )
-                                  }
-                                  disabled={actionLoading[`checkin-${a.id}`]}
-                                  className="btn btn-link btn-link-warning"
-                                >
-                                  {actionLoading[`checkin-${a.id}`] ? (
-                                    <span className="spinner spinner-sm" />
-                                  ) : (
-                                    "签到"
-                                  )}
-                                </button>
-                              )}
-                              {(a.status === "expired" || authRecovery?.state === "action_required") &&
-                                !capabilities.proxyOnly && (
-                                  <button
-                                    onClick={() => openRebindPanel(a)}
-                                    className="btn btn-link btn-link-warning"
-                                  >
-                                    重新绑定
-                                  </button>
-                                )}
-                              <button
-                                onClick={() => openEditPanel(a)}
-                                className="btn btn-link btn-link-info"
-                              >
-                                编辑
-                              </button>
-                              <button
+                                type="button"
                                 onClick={() =>
-                                  setDeleteConfirm({
-                                    mode: "single",
-                                    accountId: a.id,
-                                    accountName: resolveAccountDisplayName(a),
-                                  })
+                                  runConnectionAction(a, actionPlan.primary.key)
                                 }
-                                disabled={actionLoading[`delete-${a.id}`]}
-                                className="btn btn-link btn-link-danger"
+                                className={`btn btn-link btn-link-${actionPlan.primary.tone}`}
                               >
-                                {actionLoading[`delete-${a.id}`] ? (
-                                  <span className="spinner spinner-sm" />
-                                ) : (
-                                  "删除"
-                                )}
+                                {actionPlan.primary.label}
                               </button>
+                              <RowActionMenu
+                                data-testid={`account-row-menu-${a.id}`}
+                                actions={actionPlan.overflow.map((action) => ({
+                                  key: action.key,
+                                  label: action.label,
+                                  tone: action.tone,
+                                  loading:
+                                    !!actionLoading[
+                                      connectionActionLoadingKey(
+                                        a.id,
+                                        action.key,
+                                      ) ?? ""
+                                    ],
+                                  trailing:
+                                    action.key === "models"
+                                      ? renderModelProbeDot(a)
+                                      : null,
+                                  onSelect: () =>
+                                    runConnectionAction(a, action.key),
+                                }))}
+                              />
                             </div>
                           </td>
                         </tr>

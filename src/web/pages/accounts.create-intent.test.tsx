@@ -61,10 +61,10 @@ describe('Accounts create intent handling', () => {
       expect(rendered).toContain('添加 Session 连接');
       expect(rendered).not.toContain('添加 API Token 连接');
 
-      const selects = root.root.findAllByType(ModernSelect);
       expect(
-        selects.find((node) => node.props['data-testid'] === 'add-connection-mode-select')?.props.value,
-      ).toBe('session');
+        root.root.findByProps({ 'data-testid': 'add-kind-card-token' }).props['aria-checked'],
+      ).toBe(true);
+      const selects = root.root.findAllByType(ModernSelect);
       expect(
         selects.find((node) => node.props.placeholder === '选择站点')?.props.value,
       ).toBe('10');
@@ -79,10 +79,10 @@ describe('Accounts create intent handling', () => {
       const rendered = JSON.stringify(root.toJSON());
       expect(rendered).toContain('添加 API Token 连接');
 
-      const selects = root.root.findAllByType(ModernSelect);
       expect(
-        selects.find((node) => node.props['data-testid'] === 'add-connection-mode-select')?.props.value,
-      ).toBe('apikey');
+        root.root.findByProps({ 'data-testid': 'add-kind-card-apikey' }).props['aria-checked'],
+      ).toBe(true);
+      const selects = root.root.findAllByType(ModernSelect);
       expect(
         selects.find((node) => node.props.placeholder === '选择站点')?.props.value,
       ).toBe('10');

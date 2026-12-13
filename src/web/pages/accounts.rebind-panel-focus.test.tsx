@@ -21,6 +21,12 @@ vi.mock('../api.js', () => ({
   api: apiMock,
 }));
 
+/** 过期行的主操作是「修复连接」（原「重新绑定」），点击后打开重绑面板。 */
+function rowRepairButton(root: WebTestRenderer, accountId: number) {
+  const row = root.root.findByProps({ 'data-testid': `account-row-${accountId}` });
+  return row.findAll((node) => node.type === 'button' && collectText(node).trim() === '修复连接')[0];
+}
+
 describe('Accounts rebind modal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -63,11 +69,7 @@ describe('Accounts rebind modal', () => {
       });
       await flushMicrotasks();
 
-      const rebindButton = root.root.find((node) => (
-        node.type === 'button'
-        && typeof node.props.onClick === 'function'
-        && collectText(node).trim() === '重新绑定'
-      ));
+      const rebindButton = rowRepairButton(root, 1);
 
       await act(async () => {
         rebindButton.props.onClick();
@@ -80,7 +82,7 @@ describe('Accounts rebind modal', () => {
         && node.props.className.includes('modal-content')
       ));
       expect(String(modal.props.className)).toContain('modal-content');
-      expect(JSON.stringify(root.toJSON())).toContain('重新绑定 Session Token');
+      expect(JSON.stringify(root.toJSON())).toContain('更换凭据');
       expect(JSON.stringify(root.toJSON())).toContain('粘贴新的 Session Token');
     } finally {
       root?.unmount();
@@ -129,11 +131,7 @@ describe('Accounts rebind modal', () => {
       });
       await flushMicrotasks();
 
-      const rebindButton = root.root.find((node) => (
-        node.type === 'button'
-        && typeof node.props.onClick === 'function'
-        && collectText(node).trim() === '重新绑定'
-      ));
+      const rebindButton = rowRepairButton(root, 2);
       await act(async () => {
         rebindButton.props.onClick();
       });
@@ -177,18 +175,17 @@ describe('Accounts rebind modal', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => { root = create(<MemoryRouter><ToastProvider><Accounts /></ToastProvider></MemoryRouter>); });
-      const rebindButtons = () => root.root.findAll((node) => node.type === 'button' && collectText(node).trim() === '重新绑定');
-      await act(async () => { rebindButtons()[0].props.onClick(); });
+      await act(async () => { rowRepairButton(root, 1).props.onClick(); });
       const password = root.root.findByProps({ placeholder: '登录密码' });
       expect(password.props.type).toBe('password');
       await act(async () => { password.props.onChange({ target: { value: 'local-test-password' } }); });
-      const submit = root.root.findAllByType('button').find((node) => collectText(node).includes('登录并重新绑定'));
+      const submit = root.root.findAllByType('button').find((node) => collectText(node).includes('登录并更换凭据'));
       expect(submit).toBeDefined();
       await act(async () => { submit!.props.onClick(); });
       expect(apiMock.loginAccount).toHaveBeenCalledWith(expect.objectContaining({ accountId: 1 }));
       expect(root.root.findAllByType('button').filter((node) => ['邮箱密码', 'Session Token'].includes(collectText(node).trim())).every((node) => node.props.disabled)).toBe(true);
       await act(async () => { root.root.findAllByType(CenteredModal).find((node) => node.props.open && node.props.onClose)!.props.onClose(); });
-      await act(async () => { rebindButtons()[1].props.onClick(); });
+      await act(async () => { rowRepairButton(root, 2).props.onClick(); });
       await act(async () => { finish({ success: true, account: { id: 1 } }); });
       expect(root.root.findByProps({ placeholder: '站点登录邮箱' }).props.value).toBe('user2@example.test');
       expect(root.root.findAllByType('button').filter((node) => ['邮箱密码', 'Session Token'].includes(collectText(node).trim())).every((node) => !node.props.disabled)).toBe(true);

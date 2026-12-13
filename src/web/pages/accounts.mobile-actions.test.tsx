@@ -127,7 +127,7 @@ describe('Accounts mobile actions', () => {
     }
   });
 
-  it('keeps manual authorization and a single rebind action visible on a collapsed card', async () => {
+  it('keeps manual authorization and a single repair action visible on a collapsed card', async () => {
     apiMock.getAccounts.mockResolvedValue([{
       id: 1, siteId: 1, username: 'alpha', status: 'expired', capabilities: { proxyOnly: false },
       site: { id: 1, name: 'Site A', platform: 'new-api', url: 'https://example.test/api' },
@@ -142,10 +142,14 @@ describe('Accounts mobile actions', () => {
       const card = root.root.findByProps({ className: 'mobile-card' });
       expect(collectText(card)).toContain('站点拒绝续期');
       expect(card.findByType('a').props.href).toBe('https://example.test');
-      const rebindButtons = () => card.findAllByType('button').filter((node) => collectText(node) === '重新绑定');
-      expect(rebindButtons()).toHaveLength(1);
+      // 修复连接是唯一主操作：收起和展开都只出现一次，其余动作收进「更多」。
+      const repairButtons = () => card.findAllByType('button').filter((node) => collectText(node).trim() === '修复连接');
+      expect(repairButtons()).toHaveLength(1);
       await act(async () => { findButtonByText(card, '详情').props.onClick(); });
-      expect(rebindButtons()).toHaveLength(1);
+      expect(repairButtons()).toHaveLength(1);
+      // 展开后其余动作在卡片展开区，不再是重复的修复按钮。
+      expect(findButtonByText(card, '模型')).toBeTruthy();
+      expect(findButtonByText(card, '删除')).toBeTruthy();
     } finally {
       act(() => root?.unmount());
     }

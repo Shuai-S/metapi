@@ -91,6 +91,18 @@ async function renderPage(entry = '/accounts') {
   return root;
 }
 
+/** 打开某一行的「更多」菜单：动作收敛后，模型/刷新/签到等都在菜单里。 */
+async function openRowMenu(root: WebTestRenderer, accountId: number) {
+  const row = root.root.findByProps({ "data-testid": `account-row-${accountId}` });
+  const trigger = row.findAllByType("button").find((node) => node.props["aria-haspopup"] === "menu");
+  await act(async () => { trigger!.props.onClick(); });
+}
+
+function rowMenuAction(root: WebTestRenderer, accountId: number, action: string) {
+  const row = root.root.findByProps({ "data-testid": `account-row-${accountId}` });
+  return row.findAllByType("button").find((node) => node.props["data-action"] === action);
+}
+
 function findSelectByOption(root: WebTestRenderer, value: string) {
   return root.root.findAllByType(ModernSelect).find((node) => (
     (node.props.options || []).some((option: any) => option.value === value)
@@ -170,9 +182,10 @@ describe('Accounts connection list badges', () => {
       expect(link?.props).toMatchObject({ href: 'https://example.test:8443', target: '_blank', rel: 'noopener noreferrer' });
       expect(JSON.stringify(root.toJSON())).not.toMatch(/private-|sensitive-path|session-1|sk-1/);
       expect(root.root.findByProps({ 'data-testid': 'account-row-2' }).findAllByType('details')).toHaveLength(0);
-      const rebind = row.findAllByType('button').find((node) => collectText(node) === '重新绑定');
-      await act(async () => { rebind!.props.onClick(); });
-      expect(collectText(root.root)).toContain('重新绑定 Session Token');
+      // 过期/需人工授权的行，主操作是「修复连接」；点击后打开重绑面板。
+      const repair = row.findAllByType('button').find((node) => collectText(node) === '修复连接');
+      await act(async () => { repair!.props.onClick(); });
+      expect(collectText(root.root)).toContain('更换凭据');
       expect(apiMock.loginAccount).not.toHaveBeenCalled();
       expect(apiMock.verifyToken).not.toHaveBeenCalled();
       apiMock.verifyToken.mockResolvedValueOnce({ success: true, tokenType: 'session', apiToken: 'private-api-value' });
@@ -242,10 +255,15 @@ describe('Accounts connection list badges', () => {
     ]);
     const root = await renderPage();
     try {
+      await openRowMenu(root, 1);
       const failedDots = root.root.findAllByProps({ 'data-testid': 'model-probe-dot-1' });
       expect(failedDots).toHaveLength(1);
       expect(failedDots[0].props.title).toBe('上游模型列表返回 502');
+      // 打开第二行的菜单会关掉第一行，并且正常行不带红点。
+      await openRowMenu(root, 2);
+      expect(root.root.findAllByProps({ 'data-testid': 'model-probe-dot-1' })).toHaveLength(0);
       expect(root.root.findAllByProps({ 'data-testid': 'model-probe-dot-2' })).toHaveLength(0);
+      expect(rowMenuAction(root, 2, 'models')).toBeTruthy();
     } finally {
       act(() => root.unmount());
     }

@@ -27,14 +27,28 @@ describe('navigationFocus helpers', () => {
     expect(readFocusAccountIntent('?focusAccountId=22&openRebind=1')).toEqual({
       accountId: 22,
       openRebind: true,
+      openEdit: false,
+      clearFilters: false,
     });
     expect(readFocusAccountIntent('?focusAccountId=22&openRebind=true')).toEqual({
       accountId: 22,
       openRebind: true,
+      openEdit: false,
+      clearFilters: false,
     });
     expect(readFocusAccountIntent('?focusAccountId=22')).toEqual({
       accountId: 22,
       openRebind: false,
+      openEdit: false,
+      clearFilters: false,
+    });
+    expect(
+      readFocusAccountIntent('?focusAccountId=22&openEdit=1&clearFilters=1'),
+    ).toEqual({
+      accountId: 22,
+      openRebind: false,
+      openEdit: true,
+      clearFilters: true,
     });
   });
 

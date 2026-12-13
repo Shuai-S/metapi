@@ -133,15 +133,12 @@ describe('Accounts refresh action', () => {
       });
       await flushMicrotasks();
 
-      const refreshButtons = root.root.findAll((node) => (
-        node.type === 'button'
-        && typeof node.props.onClick === 'function'
-        && typeof node.props.className === 'string'
-        && node.props.className.includes('btn-link-primary')
-        && collectText(node).trim() === '刷新'
-      ));
-      expect(refreshButtons.length).toBeGreaterThan(0);
-      const refreshButton = refreshButtons[0]!;
+      // 刷新收进行内「更多」菜单：先打开菜单，再点刷新。
+      const row = root.root.findByProps({ 'data-testid': 'account-row-1' });
+      await act(async () => {
+        row.find((node) => node.type === 'button' && node.props['aria-haspopup'] === 'menu').props.onClick();
+      });
+      const refreshButton = row.find((node) => node.type === 'button' && node.props['data-action'] === 'refreshBalance');
 
       await act(async () => {
         await refreshButton.props.onClick();

@@ -2,18 +2,25 @@ import React, { createContext, useContext, useState, useCallback, useMemo, useRe
 
 type ToastType = 'success' | 'error' | 'info';
 
+/** 轻量动作按钮：Toast 只承接「去某处看一眼」这类跳转，复杂操作仍应进页面。 */
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 interface Toast {
   id: number;
   type: ToastType;
   message: string;
   exiting?: boolean;
+  action?: ToastAction;
 }
 
 interface ToastContextValue {
-  toast: (type: ToastType, message: string) => void;
-  success: (message: string) => void;
-  error: (message: string) => void;
-  info: (message: string) => void;
+  toast: (type: ToastType, message: string, action?: ToastAction) => void;
+  success: (message: string, action?: ToastAction) => void;
+  error: (message: string, action?: ToastAction) => void;
+  info: (message: string, action?: ToastAction) => void;
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null);
@@ -41,15 +48,16 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     }, 250);
   }, []);
 
-  const addToast = useCallback((type: ToastType, message: string) => {
+  const addToast = useCallback((type: ToastType, message: string, action?: ToastAction) => {
     const id = ++idRef.current;
-    setToasts(prev => [...prev, { id, type, message }]);
-    setTimeout(() => removeToast(id), 3200);
+    setToasts(prev => [...prev, { id, type, message, action }]);
+    // 带动作的提示留出足够的点击时间。
+    setTimeout(() => removeToast(id), action ? 6000 : 3200);
   }, [removeToast]);
 
-  const success = useCallback((msg: string) => addToast('success', msg), [addToast]);
-  const error = useCallback((msg: string) => addToast('error', msg), [addToast]);
-  const info = useCallback((msg: string) => addToast('info', msg), [addToast]);
+  const success = useCallback((msg: string, action?: ToastAction) => addToast('success', msg, action), [addToast]);
+  const error = useCallback((msg: string, action?: ToastAction) => addToast('error', msg, action), [addToast]);
+  const info = useCallback((msg: string, action?: ToastAction) => addToast('info', msg, action), [addToast]);
 
   // Keep the context object stable so effect dependencies on `useToast()` do not refire
   // every time the toast list changes.
@@ -73,6 +81,21 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           >
             <span style={{ flexShrink: 0, marginTop: 1 }}>{icons[t.type]}</span>
             <span style={{ fontSize: 13, lineHeight: 1.5 }}>{t.message}</span>
+            {t.action ? (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                data-testid="toast-action"
+                style={{ flexShrink: 0, border: '1px solid currentColor', color: 'inherit' }}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  removeToast(t.id);
+                  t.action?.onClick();
+                }}
+              >
+                {t.action.label}
+              </button>
+            ) : null}
             <div className="toast-progress" />
           </div>
         ))}

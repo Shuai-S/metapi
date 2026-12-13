@@ -71,6 +71,8 @@ const account = (id: number): ManagementAccount => ({
   },
   hasProxy: false,
   platformUserId: id,
+  authRecovery: null,
+  credential: { hasSessionToken: true, hasApiToken: false, hasPassword: false },
 });
 const token: ManagementToken = {
   id: 9,

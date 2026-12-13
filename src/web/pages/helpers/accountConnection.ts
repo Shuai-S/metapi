@@ -84,3 +84,25 @@ export function parsePositiveInt(input: string | null): number {
 }
 
 export { isTruthyFlag } from '../../domain/navigationFocus.js';
+
+export function resolveAccountDisplayName(account: any): string {
+  const username =
+    typeof account?.username === 'string' ? account.username.trim() : '';
+  if (username) return username;
+  return resolveAccountCredentialMode(account) === 'apikey'
+    ? 'API Token 连接'
+    : '未命名';
+}
+
+export function extractPlatformUserId(account: any): string {
+  const parsed = parseAccountExtraConfig(account);
+  const raw = parsed.platformUserId;
+  const value = Number.parseInt(String(raw ?? ''), 10);
+  if (Number.isFinite(value) && value > 0) return String(value);
+  const guessed = Number.parseInt(
+    String(account?.username || '').match(/(\d{3,8})$/)?.[1] || '',
+    10,
+  );
+  return Number.isFinite(guessed) && guessed > 0 ? String(guessed) : '';
+}
+

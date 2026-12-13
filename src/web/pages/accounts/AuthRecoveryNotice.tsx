@@ -76,7 +76,7 @@ export default function AuthRecoveryNotice({ recovery, siteOrigin }: AuthRecover
           {lastFailureAt && <div>上次失败：{lastFailureAt}</div>}
           {failures > 0 && <div>连续失败：{failures} 次</div>}
           <div>下次重试：{manual ? '等待人工授权' : nextRetryAt ?? '暂无计划'}</div>
-          {manual && <div>请在原站完成验证，再回到这里重新绑定。</div>}
+          {manual && <div>请在原站完成验证，再回到这里修复连接。</div>}
         </div>
       </details>
       {manual && siteOrigin && (

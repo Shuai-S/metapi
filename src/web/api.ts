@@ -919,6 +919,19 @@ function parseAuthInfo(value: unknown): AuthInfo {
   return { masked: value.masked };
 }
 
+/** 创建前查重命中项（GET /api/accounts/lookup?view=management）。 */
+export type AccountLookupMatch = {
+  id: number;
+  username?: string | null;
+  status?: string | null;
+  credentialMode?: string | null;
+  identityRevision?: number | null;
+  siteId?: number | null;
+  balance?: number | null;
+  platformUserId?: number | string | null;
+  authRecoveryState?: string | null;
+};
+
 export const api = {
   // Sites
   addManagementSite: (data: Record<string, unknown>, options: ApiRequestOptions = {}) => request('/api/sites?view=management', { ...options, method: 'POST', body: JSON.stringify(data) }),
@@ -1110,6 +1123,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(data),
     }),
+  /**
+   * 按「站点 + 上游身份」查询已存在的连接，用于创建前查重。
+   * 与列表接口同源（view=management），只返回定位与展示需要的字段。
+   */
+  lookupAccounts: (
+    params: { siteId: number; platformUserId: number },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request<{
+      success: boolean;
+      matches: AccountLookupMatch[];
+    }>(
+      `/api/accounts/lookup?siteId=${encodeURIComponent(String(params.siteId))}&platformUserId=${encodeURIComponent(String(params.platformUserId))}&view=management`,
+      requestOptions,
+    ),
   verifyToken: (
     data: {
       siteId: number;
@@ -1132,6 +1160,7 @@ export const api = {
       platformUserId?: number;
       refreshToken?: string;
       tokenExpiresAt?: number;
+      expectedIdentityRevision?: number;
     },
     requestOptions: ApiRequestOptions = {},
   ) =>
@@ -1145,6 +1174,7 @@ export const api = {
     data: {
       username?: string;
       password?: string;
+      expectedIdentityRevision?: number;
     },
     requestOptions: ApiRequestOptions = {},
   ) =>

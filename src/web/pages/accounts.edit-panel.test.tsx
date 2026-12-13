@@ -46,6 +46,14 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+/** 换连接方式必须先勾选显式确认，否则保存按钮禁用。 */
+async function confirmKindSwitch(root: WebTestRenderer) {
+  const checkbox = root.root.findByProps({ 'data-testid': 'edit-kind-switch-confirm' });
+  await act(async () => {
+    checkbox.props.onChange({ target: { checked: true } });
+  });
+}
+
 async function selectModernOption(root: WebTestRenderer, testId: string, label: string) {
   const select = root.root.findByProps({ 'data-testid': testId });
   const trigger = select.find((node) => (
@@ -65,6 +73,20 @@ async function selectModernOption(root: WebTestRenderer, testId: string, label: 
   await act(async () => {
     option!.props.onClick();
   });
+}
+
+/** 动作收敛后，模型等次级动作收进每行的「更多」菜单。 */
+async function openAccountRowMenu(root: WebTestRenderer, accountId: number) {
+  const row = root.root.findByProps({ 'data-testid': `account-row-${accountId}` });
+  const trigger = row.find((node) => node.type === 'button' && node.props['aria-haspopup'] === 'menu');
+  await act(async () => {
+    trigger.props.onClick();
+  });
+}
+
+function rowMenuAction(root: WebTestRenderer, accountId: number, action: string) {
+  const row = root.root.findByProps({ 'data-testid': `account-row-${accountId}` });
+  return row.find((node) => node.type === 'button' && node.props['data-action'] === action);
 }
 
 describe('Accounts edit panel', () => {
@@ -164,6 +186,7 @@ describe('Accounts edit panel', () => {
       await flushMicrotasks();
 
       await selectModernOption(root, 'edit-connection-type-select', 'API Token');
+      await confirmKindSwitch(root);
 
       const apiKeyInput = root.root.find((node) => (
         node.type === 'textarea'
@@ -309,6 +332,7 @@ describe('Accounts edit panel', () => {
       await flushMicrotasks();
 
       await selectModernOption(root, 'edit-connection-type-select', 'Password');
+      await confirmKindSwitch(root);
 
       const passwordInput = root.root.find((node) => (
         node.type === 'input'
@@ -369,17 +393,12 @@ describe('Accounts edit panel', () => {
       });
       await flushMicrotasks();
 
-      const modelButtons = root.root.findAll((node) => (
-        node.type === 'button'
-        && typeof node.props.onClick === 'function'
-        && typeof node.props.className === 'string'
-        && node.props.className.includes('btn-link-info')
-        && collectText(node).trim() === '模型'
-      ));
-      expect(modelButtons.length).toBeGreaterThan(0);
+      await openAccountRowMenu(root, 1);
+      const modelAction = rowMenuAction(root, 1, 'models');
+      expect(modelAction).toBeTruthy();
 
       await act(async () => {
-        await modelButtons[0]!.props.onClick();
+        await modelAction.props.onClick();
       });
       await flushMicrotasks();
 
@@ -434,21 +453,15 @@ describe('Accounts edit panel', () => {
       });
       await flushMicrotasks();
 
-      const modelButtons = root.root.findAll((node) => (
-        node.type === 'button'
-        && typeof node.props.onClick === 'function'
-        && typeof node.props.className === 'string'
-        && node.props.className.includes('btn-link-info')
-        && collectText(node).trim() === '模型'
-      ));
-
+      await openAccountRowMenu(root, 1);
       await act(async () => {
-        void modelButtons[0]!.props.onClick();
+        void rowMenuAction(root, 1, 'models').props.onClick();
       });
       await flushMicrotasks();
 
+      await openAccountRowMenu(root, 2);
       await act(async () => {
-        void modelButtons[1]!.props.onClick();
+        void rowMenuAction(root, 2, 'models').props.onClick();
       });
       await flushMicrotasks();
 
@@ -498,16 +511,9 @@ describe('Accounts edit panel', () => {
       });
       await flushMicrotasks();
 
-      const modelButton = root.root.find((node) => (
-        node.type === 'button'
-        && typeof node.props.onClick === 'function'
-        && typeof node.props.className === 'string'
-        && node.props.className.includes('btn-link-info')
-        && collectText(node).trim() === '模型'
-      ));
-
+      await openAccountRowMenu(root, 1);
       await act(async () => {
-        await modelButton.props.onClick();
+        await rowMenuAction(root, 1, 'models').props.onClick();
       });
       await flushMicrotasks();
 

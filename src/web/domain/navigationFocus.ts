@@ -8,6 +8,8 @@ const FOCUS_ANNOUNCEMENT_ID_KEY = 'focusAnnouncementId';
 const FOCUS_ACCOUNT_ID_KEY = 'focusAccountId';
 const FOCUS_TOKEN_ID_KEY = 'focusTokenId';
 const OPEN_REBIND_KEY = 'openRebind';
+const OPEN_EDIT_KEY = 'openEdit';
+const CLEAR_FILTERS_KEY = 'clearFilters';
 
 function normalizePositiveId(input: unknown): number | null {
   const value = Number.parseInt(String(input ?? ''), 10);
@@ -27,15 +29,26 @@ export function buildAnnouncementFocusPath(announcementId: number): string {
   return `/site-announcements?${FOCUS_ANNOUNCEMENT_ID_KEY}=${normalizedId}`;
 }
 
+export type AccountFocusOptions = {
+  /** 打开「更换凭据」面板。 */
+  openRebind?: boolean;
+  /** 打开连接编辑器（编辑态）。 */
+  openEdit?: boolean;
+  /** 落点前先清空搜索与筛选，避免目标行被当前过滤条件藏起来。 */
+  clearFilters?: boolean;
+};
+
 export function buildAccountFocusPath(
   accountId: number,
-  options?: { openRebind?: boolean },
+  options?: AccountFocusOptions,
 ): string {
   const normalizedId = normalizePositiveId(accountId);
   if (!normalizedId) return '/accounts';
   const params = new URLSearchParams();
   params.set(FOCUS_ACCOUNT_ID_KEY, String(normalizedId));
   if (options?.openRebind) params.set(OPEN_REBIND_KEY, '1');
+  if (options?.openEdit) params.set(OPEN_EDIT_KEY, '1');
+  if (options?.clearFilters) params.set(CLEAR_FILTERS_KEY, '1');
   return `/accounts?${params.toString()}`;
 }
 
@@ -58,11 +71,18 @@ export function readFocusAnnouncementId(search: string): number | null {
   return normalizePositiveId(params.get(FOCUS_ANNOUNCEMENT_ID_KEY));
 }
 
-export function readFocusAccountIntent(search: string): { accountId: number | null; openRebind: boolean } {
+export function readFocusAccountIntent(search: string): {
+  accountId: number | null;
+  openRebind: boolean;
+  openEdit: boolean;
+  clearFilters: boolean;
+} {
   const params = new URLSearchParams(search);
   return {
     accountId: normalizePositiveId(params.get(FOCUS_ACCOUNT_ID_KEY)),
     openRebind: isTruthyFlag(params.get(OPEN_REBIND_KEY)),
+    openEdit: isTruthyFlag(params.get(OPEN_EDIT_KEY)),
+    clearFilters: isTruthyFlag(params.get(CLEAR_FILTERS_KEY)),
   };
 }
 
@@ -78,6 +98,8 @@ export function clearFocusParams(search: string): string {
   params.delete(FOCUS_ACCOUNT_ID_KEY);
   params.delete(FOCUS_TOKEN_ID_KEY);
   params.delete(OPEN_REBIND_KEY);
+  params.delete(OPEN_EDIT_KEY);
+  params.delete(CLEAR_FILTERS_KEY);
   const next = params.toString();
   return next ? `?${next}` : '';
 }
