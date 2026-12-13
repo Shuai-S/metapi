@@ -49,7 +49,6 @@ export type ListToolbarProps = {
   title: string;
   summary?: React.ReactNode;
   primary?: React.ReactNode;
-  tabs: React.ReactNode;
   search: ToolbarSearch;
   /**
    * 第二条独立搜索框（用「模型」这类跨字段关键词）：不和主搜索混在同一个输入框里，
@@ -80,7 +79,6 @@ export default function ListToolbar({
   title,
   summary,
   primary,
-  tabs,
   search,
   secondarySearch,
   filters = [],
@@ -366,9 +364,7 @@ export default function ListToolbar({
             )}
           </>
         ) : null}
-      >
-        <div className="list-toolbar-tabs">{tabs}</div>
-      </PageHeader>
+      />
 
       {!isMobile && (
         <div className="list-toolbar-row">

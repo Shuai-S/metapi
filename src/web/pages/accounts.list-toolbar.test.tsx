@@ -27,7 +27,6 @@ function renderToolbar(overrides: Record<string, any> = {}) {
     title: '连接管理',
     summary: '共 12 个连接',
     primary: <button type="button">+ 添加连接</button>,
-    tabs: <div data-testid="demo-tabs">tabs</div>,
     search,
     filters,
     sort,
@@ -47,14 +46,13 @@ function renderToolbar(overrides: Record<string, any> = {}) {
 }
 
 describe('ListToolbar', () => {
-  it('renders one header row with tabs and one query row on desktop', () => {
+  it('renders one header row and one query row on desktop', () => {
     const { root } = renderToolbar();
     const headers = root.root.findAll((node) =>
       typeof node.props?.className === 'string' && node.props.className.split(/\s+/).includes('page-header'));
     expect(headers).toHaveLength(1);
     expect(collectText(root.root)).toContain('共 12 个连接');
     expect(root.root.findAll((node) => node.props['data-testid'] === 'demo-search').length).toBeGreaterThan(0);
-    expect(root.root.find((node) => node.props['data-testid'] === 'demo-tabs')).toBeTruthy();
     expect(root.root.findAll((node) => node.props['data-testid'] === 'demo-filter-health').length).toBeGreaterThan(0);
     root.unmount();
   });

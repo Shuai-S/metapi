@@ -145,30 +145,16 @@ describe('Accounts segmented connections view', () => {
 
       const rendered = JSON.stringify(root.toJSON());
       expect(rendered).toContain('连接管理');
-      expect(rendered).toContain('账号令牌管理');
-      expect(rendered).toContain('分组查询');
-      expect(rendered).toContain('全部连接，含仅 API Key 的连接');
-      expect(rendered).toContain('从账号同步或手动维护，供路由实际调用');
-      expect(rendered).toContain('查看所有账号可用的令牌分组');
+      // 三个分区已移到侧栏子菜单，页面头不再出现行内页签。
+      expect(root.root.findAll((node) => node.props['data-testid'] === 'accounts-tabs')).toHaveLength(0);
+      expect(rendered).not.toContain('账号令牌管理');
+      expect(rendered).not.toContain('分组查询');
       // 连接段不再按 credentialMode 互斥：会话连接与仅 API Key 连接同屏。
       expect(rendered).toContain('session-user');
       expect(rendered).toContain('Key Site');
       expect(rendered).toContain('API Key');
       expect(rendered).toContain('不支持');
       expect(rendered).not.toContain('账号管理');
-
-      const segmentButtons = root.root.findAll((node) => {
-        if (node.type !== 'button') return false;
-        const text = collectText(node);
-        return text === '连接' || text === '账号令牌管理' || text === '分组查询';
-      });
-      expect(segmentButtons).toHaveLength(3);
-      expect(segmentButtons[0]?.props['data-tooltip-side']).toBe('bottom');
-      expect(segmentButtons[0]?.props['data-tooltip-align']).toBe('start');
-      expect(segmentButtons[1]?.props['data-tooltip-side']).toBe('bottom');
-      expect(segmentButtons[1]?.props['data-tooltip-align']).toBe('center');
-      expect(segmentButtons[2]?.props['data-tooltip-side']).toBe('bottom');
-      expect(segmentButtons[2]?.props['data-tooltip-align']).toBe('end');
 
       const siteLinks = root.root.findAll(
         (node) => node.type === 'a' && String(node.props.href || '') === 'https://key.example.com',
@@ -189,7 +175,7 @@ describe('Accounts segmented connections view', () => {
     }
   });
 
-  it('switches segments through the tab bar without reloading the page', async () => {
+  it('renders each section from its own deep link instead of a page-level tab bar', async () => {
     apiMock.getAccounts.mockResolvedValue([
       {
         id: 1,
@@ -220,11 +206,11 @@ describe('Accounts segmented connections view', () => {
       },
     });
 
-    let root!: WebTestRenderer;
-    try {
+    const renderAt = async (entry: string) => {
+      let root!: WebTestRenderer;
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts']}>
+          <MemoryRouter initialEntries={[entry]}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>
@@ -232,32 +218,34 @@ describe('Accounts segmented connections view', () => {
         );
       });
       await flushMicrotasks();
+      await flushMicrotasks();
+      return root;
+    };
 
-      const findSegmentButton = (label: string) => root.root.find(
-        (node) => node.type === 'button' && collectText(node) === label,
-      );
-      const connectionsView = JSON.stringify(root.toJSON());
-      expect(connectionsView).toContain('连接管理');
+    let connectionView: WebTestRenderer | undefined;
+    let groups: WebTestRenderer | undefined;
+    let tokens: WebTestRenderer | undefined;
+    try {
+      connectionView = await renderAt('/accounts');
+      expect(JSON.stringify(connectionView.toJSON())).toContain('连接管理');
       expect(apiMock.getAccountTokenGroupPage).not.toHaveBeenCalled();
+      connectionView.unmount();
+      connectionView = undefined;
 
-      await act(async () => {
-        findSegmentButton('分组查询').props.onClick?.();
-      });
-      await flushMicrotasks();
-      await flushMicrotasks();
+      groups = await renderAt('/accounts?tab=groups');
       expect(apiMock.getAccountTokenGroupPage).toHaveBeenCalledTimes(1);
-      expect(JSON.stringify(root.toJSON())).toContain('服务端定时刷新');
+      expect(JSON.stringify(groups.toJSON())).toContain('服务端定时刷新');
+      groups.unmount();
+      groups = undefined;
 
-      await act(async () => {
-        findSegmentButton('连接').props.onClick?.();
-      });
-      await flushMicrotasks();
-      await flushMicrotasks();
-      const backToConnections = JSON.stringify(root.toJSON());
-      expect(backToConnections).toContain('连接管理');
-      expect(backToConnections).not.toContain('服务端定时刷新');
+      // 令牌分区由 ?tab=tokens 直接进入，不再依赖页面内点击切换。
+      tokens = await renderAt('/accounts?tab=tokens');
+      expect(apiMock.getAccountTokens).toHaveBeenCalled();
+      expect(JSON.stringify(tokens.toJSON())).not.toContain('服务端定时刷新');
     } finally {
-      root?.unmount();
+      connectionView?.unmount();
+      groups?.unmount();
+      tokens?.unmount();
     }
   });
 
@@ -446,7 +434,6 @@ describe('Accounts segmented connections view', () => {
       expect(apiMock.getAccountTokens).not.toHaveBeenCalled();
 
       const rendered = JSON.stringify(root.toJSON());
-      expect(rendered).toContain('分组查询');
       expect(rendered).toContain('session-user');
       expect(rendered).toContain('Session Site');
       expect(rendered).toContain('Default');

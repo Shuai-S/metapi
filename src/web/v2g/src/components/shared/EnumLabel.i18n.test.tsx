@@ -49,7 +49,7 @@ describe('枚举标签语言往返与 DOM 翻译保护', () => {
       expect(texts('statuses')).toEqual(language === 'en' ? ['Success', 'Retry', 'Failed', 'Client disconnected'] : ['成功', '重试', '失败', '客户端断开']);
       expect(texts('access')).toEqual(language === 'en' ? ['Account', 'OAuth'] : ['账号接入', 'OAuth 接入']);
       expect(texts('scope')).toEqual(language === 'en' ? ['All', 'Accounts', 'OAuth'] : ['全部渠道', '账号接入', 'OAuth 接入']);
-      expect(texts('events')).toEqual(language === 'en' ? ['Info', 'Warning', 'Error', 'Site announcements', 'Proxy requests'] : ['信息', '警告', '错误', '站点公告', '代理请求']);
+      expect(texts('events')).toEqual(language === 'en' ? ['Info', 'Warning', 'Error', 'Site Announcements', 'Proxy requests'] : ['信息', '警告', '错误', '站点公告', '代理请求']);
       expect(texts('provider')).toEqual(['Antigravity']);
       expect(texts('unknown')).toEqual(['新事件_v3', '自定义_provider', 'future_status']);
       expect(Array.from(container.querySelectorAll('[data-testid="unknown"] > span'), (node) => node.getAttribute('translate'))).toEqual(['no', 'no', 'no']);

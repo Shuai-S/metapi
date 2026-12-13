@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useState, useEffect, useRef, useSyncExternalStore } from 'react';
-import { Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom';
+import { Routes, Route, NavLink, Link, Navigate, useLocation } from 'react-router-dom';
 import { ToastProvider, useToast } from './components/Toast.js';
 import SearchModal from './components/SearchModal.js';
 import NotificationPanel from './components/NotificationPanel.js';
@@ -13,6 +13,7 @@ import {
   USER_PROFILE_STORAGE_KEY,
 } from './appLocalState.js';
 import { I18nProvider, useI18n } from './i18n.js';
+import { DEFAULT_CONNECTION_TAB, readConnectionTab, type ConnectionTab } from './pages/helpers/connectionListQuery.js';
 import { resolveLoginErrorMessage } from './loginError.js';
 import { SITE_DOCS_URL, SITE_GITHUB_URL } from './docsLink.js';
 import { useAnimatedVisibility } from './components/useAnimatedVisibility.js';
@@ -398,6 +399,60 @@ function UserProfileModal({
   );
 }
 
+export type SidebarChild = {
+  to: string;
+  label: string;
+  /** 与连接管理 ?tab= 深链对应的分区，用于在没有独立路径时计算高亮。 */
+  tab: ConnectionTab;
+};
+
+/** 连接管理把三块内容合进一个页面，侧栏用子菜单直达，页面头不再挂一排行内页签。 */
+export const ACCOUNT_SIDEBAR_CHILDREN: SidebarChild[] = [
+  { to: '/accounts', label: '连接', tab: DEFAULT_CONNECTION_TAB },
+  { to: '/accounts?tab=tokens', label: '账号令牌管理', tab: 'tokens' },
+  { to: '/accounts?tab=groups', label: '分组查询', tab: 'groups' },
+];
+
+/** 当前页面有子菜单时返回其子项，没有则返回 undefined。 */
+export function resolveSidebarChildren(to: string): SidebarChild[] | undefined {
+  return to === '/accounts' ? ACCOUNT_SIDEBAR_CHILDREN : undefined;
+}
+
+/** 桌面侧栏和移动抽屉共用一套子菜单渲染，只是容器与字号不同。 */
+function SidebarSubNav({
+  items,
+  tab,
+  variant,
+  onNavigate,
+}: {
+  items: SidebarChild[];
+  tab: ConnectionTab;
+  variant: 'sidebar' | 'mobile';
+  onNavigate?: () => void;
+}) {
+  const { t } = useI18n();
+  const containerClass = variant === 'mobile' ? 'mobile-nav-sub' : 'sidebar-sub';
+  const itemClass = variant === 'mobile' ? 'mobile-nav-sub-item' : 'sidebar-sub-item';
+  return (
+    <div className={containerClass}>
+      {items.map((child) => {
+        const active = child.tab === tab;
+        return (
+          <Link
+            key={child.to}
+            to={child.to}
+            onClick={onNavigate}
+            aria-current={active ? 'page' : undefined}
+            className={`${itemClass}${active ? ' active' : ''}`}
+          >
+            {t(child.label)}
+          </Link>
+        );
+      })}
+    </div>
+  );
+}
+
 export const sidebarGroups = [
   {
     label: '功能',
@@ -455,6 +510,8 @@ function RouteLoadingFallback() {
 
 function AppShell({ session }: { session: AuthSession }) {
   const { language, toggleLanguage, t } = useI18n();
+  const location = useLocation();
+  const activeConnectionTab = readConnectionTab(location.search);
   const authed = !!session.token;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -787,18 +844,27 @@ function AppShell({ session }: { session: AuthSession }) {
               {sidebarGroups.map((group) => (
                 <div key={group.label} className="mobile-nav-group">
                   <div className="mobile-nav-label">{t(group.label)}</div>
-                  {group.items.map((item) => (
-                    <NavLink
-                      key={item.to}
-                      to={item.to}
-                      end={item.to === '/' || item.to === '/settings'}
-                      className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}`}
-                      onClick={() => setDrawerOpen(false)}
-                    >
-                      {item.icon}
-                      <span>{t(item.label)}</span>
-                    </NavLink>
-                  ))}
+                  {group.items.map((item) => {
+                    const children = resolveSidebarChildren(item.to);
+                    const hasActiveChild = Boolean(children?.some((child) => child.tab === activeConnectionTab))
+                      && item.to === location.pathname;
+                    return (
+                      <div key={item.to} className="mobile-nav-entry">
+                        <NavLink
+                          to={item.to}
+                          end={item.to === '/' || item.to === '/settings'}
+                          className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}${isActive && hasActiveChild ? ' has-active-child' : ''}`}
+                          onClick={() => setDrawerOpen(false)}
+                        >
+                          {item.icon}
+                          <span>{t(item.label)}</span>
+                        </NavLink>
+                        {children && (
+                          <SidebarSubNav items={children} tab={activeConnectionTab} variant="mobile" onNavigate={() => setDrawerOpen(false)} />
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               ))}
               <div className="mobile-nav-group">
@@ -821,19 +887,28 @@ function AppShell({ session }: { session: AuthSession }) {
             {sidebarGroups.map((group) => (
               <div key={group.label} className="sidebar-group">
                 {!sidebarCollapsed && <div className="sidebar-group-label">{t(group.label)}</div>}
-                {group.items.map((item) => (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    end={item.to === '/' || item.to === '/settings'}
-                    className={({ isActive }) => `sidebar-item ${isActive ? 'active' : ''}`}
-                    data-tooltip={sidebarCollapsed ? t(item.label) : undefined}
-                    aria-label={sidebarCollapsed ? t(item.label) : undefined}
-                  >
-                    {item.icon}
-                    {!sidebarCollapsed && <span>{t(item.label)}</span>}
-                  </NavLink>
-                ))}
+                {group.items.map((item) => {
+                  const children = resolveSidebarChildren(item.to);
+                  const hasActiveChild = Boolean(children?.some((child) => child.tab === activeConnectionTab))
+                    && item.to === location.pathname;
+                  return (
+                    <div key={item.to} className="sidebar-entry">
+                      <NavLink
+                        to={item.to}
+                        end={item.to === '/' || item.to === '/settings'}
+                        className={({ isActive }) => `sidebar-item ${isActive ? 'active' : ''}${isActive && hasActiveChild ? ' has-active-child' : ''}`}
+                        data-tooltip={sidebarCollapsed ? t(item.label) : undefined}
+                        aria-label={sidebarCollapsed ? t(item.label) : undefined}
+                      >
+                        {item.icon}
+                        {!sidebarCollapsed && <span>{t(item.label)}</span>}
+                      </NavLink>
+                      {!sidebarCollapsed && children && item.to === location.pathname && (
+                        <SidebarSubNav items={children} tab={activeConnectionTab} variant="sidebar" />
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             ))}
             <button className="sidebar-collapse-btn" onClick={() => setSidebarCollapsed(!sidebarCollapsed)}>

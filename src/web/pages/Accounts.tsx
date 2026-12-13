@@ -77,52 +77,13 @@ import {
 import { getSiteInitializationPreset } from "../../shared/siteInitializationPresets.js";
 import { formatMonthDayTimeLocal } from "./helpers/checkinLogTime.js";
 
-type ConnectionsSegment = ConnectionTab;
-
-const ACCOUNT_SEGMENTS: Array<{
-  value: ConnectionsSegment;
-  label: string;
-  tooltip: string;
-  tooltipSide: "top" | "bottom";
-  tooltipAlign: "start" | "center" | "end";
-}> = [
-  {
-    value: "connections",
-    label: "连接",
-    tooltip: "全部连接，含仅 API Key 的连接",
-    tooltipSide: "bottom",
-    tooltipAlign: "start",
-  },
-  {
-    value: "tokens",
-    label: "账号令牌管理",
-    tooltip: "从账号同步或手动维护，供路由实际调用",
-    tooltipSide: "bottom",
-    tooltipAlign: "center",
-  },
-  {
-    value: "groups",
-    label: "分组查询",
-    tooltip: "查看所有账号可用的令牌分组",
-    tooltipSide: "bottom",
-    tooltipAlign: "end",
-  },
-];
-
 const ACCOUNT_SEARCH_PLACEHOLDER = "搜索账号 / 站点 / 状态 / ID";
-
-function resolveConnectionsSegment(search: string): ConnectionsSegment {
-  return readConnectionTab(search);
-}
 
 export default function Accounts() {
   const location = useLocation();
   const navigate = useNavigate();
   const lowBalanceThreshold = useLowBalanceThreshold();
-  const activeSegment = useMemo(
-    () => resolveConnectionsSegment(location.search),
-    [location.search],
-  );
+  const activeSegment = useMemo<ConnectionTab>(() => readConnectionTab(location.search), [location.search]);
   const [accounts, setAccounts] = useState<any[]>([]);
   const [sites, setSites] = useState<any[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -462,21 +423,6 @@ export default function Accounts() {
   const allVisibleAccountsSelected =
     visibleAccounts.length > 0 &&
     visibleAccounts.every((account) => selectedAccountIds.includes(account.id));
-  const setSegment = (nextSegment: ConnectionsSegment) => {
-    const params = new URLSearchParams(location.search);
-    if (nextSegment === "connections") params.delete("tab");
-    else params.set("tab", nextSegment);
-    params.delete("page");
-    const nextSearch = params.toString();
-    navigate(
-      {
-        pathname: location.pathname,
-        search: nextSearch ? `?${nextSearch}` : "",
-      },
-      { replace: false },
-    );
-  };
-
   useEffect(() => {
     if (isConnectionListSegment) return;
     setEditor(null);
@@ -1207,26 +1153,6 @@ export default function Accounts() {
     ...sites.map((site) => ({ value: String(site.id), label: site.name || `#${site.id}` })),
   ], [sites]);
 
-  const segmentTabs = (
-    <div className="accounts-segments" role="tablist" data-testid="accounts-tabs">
-      {ACCOUNT_SEGMENTS.map((segment) => (
-        <button
-          key={segment.value}
-          type="button"
-          role="tab"
-          aria-selected={activeSegment === segment.value}
-          onClick={() => setSegment(segment.value)}
-          data-tooltip={segment.tooltip}
-          data-tooltip-side={segment.tooltipSide}
-          data-tooltip-align={segment.tooltipAlign}
-          className={`list-toolbar-tab${activeSegment === segment.value ? " is-active" : ""}`}
-        >
-          {segment.label}
-        </button>
-      ))}
-    </div>
-  );
-
   const connectionFilters: ToolbarFilter[] = [
     {
       key: "health",
@@ -1551,7 +1477,6 @@ export default function Accounts() {
         title={tr("连接管理")}
         summary={toolbarSummary}
         primary={toolbarPrimary}
-        tabs={segmentTabs}
         search={toolbarSearch}
         secondarySearch={toolbarSecondarySearch}
         filters={toolbarFilters}
