@@ -1,7 +1,7 @@
 import { errorMessage } from '../shared/errors.js';
 import {
-  ACCOUNT_TOKEN_GROUP_SNAPSHOT_TTL_MS,
   getAccountTokenGroupSnapshotView,
+  resolveAccountTokenGroupSnapshotTtlMs,
   isAccountTokenGroupRefreshRunning,
   startAccountTokenGroupRefresh,
 } from './accountTokenGroupService.js';
@@ -85,7 +85,7 @@ export function startAccountTokenGroupRefreshScheduler(
   return {
     enabled: true,
     tickMs: safeTickMs,
-    refreshIntervalMs: ACCOUNT_TOKEN_GROUP_SNAPSHOT_TTL_MS,
+    refreshIntervalMs: resolveAccountTokenGroupSnapshotTtlMs(),
   };
 }
 

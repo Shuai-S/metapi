@@ -65,6 +65,10 @@ type RuntimeSettings = {
   checkinScheduleMode: 'cron' | 'interval';
   checkinIntervalHours: number;
   balanceRefreshCron: string;
+  /** 令牌分组快照的后台刷新周期（分钟）。 */
+  accountTokenGroupRefreshIntervalMinutes: number;
+  /** 令牌模型目录（account_group_models）的后台刷新周期（分钟）。 */
+  accountTokenModelRefreshIntervalMinutes: number;
   logCleanupCron: string;
   logCleanupUsageLogsEnabled: boolean;
   logCleanupProgramLogsEnabled: boolean;
@@ -334,6 +338,23 @@ function resolveRouteCooldownInput(seconds: number | null | undefined): {
   };
 }
 
+/** 后台刷新周期：5–1440 分钟，非法/缺省回落 60。 */
+const REFRESH_INTERVAL_MIN = 5;
+const REFRESH_INTERVAL_MAX = 24 * 60;
+const REFRESH_INTERVAL_DEFAULT = 60;
+
+function resolveRefreshIntervalMinutes(raw: unknown): number {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < REFRESH_INTERVAL_MIN) return REFRESH_INTERVAL_DEFAULT;
+  return Math.min(REFRESH_INTERVAL_MAX, Math.trunc(value));
+}
+
+function clampRefreshIntervalMinutes(raw: string, fallback: number): number {
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return fallback;
+  return Math.min(REFRESH_INTERVAL_MAX, Math.max(REFRESH_INTERVAL_MIN, Math.trunc(value)));
+}
+
 function toRouteCooldownSeconds(value: number, unit: RouteCooldownUnit): number {
   const normalizedValue = Number.isFinite(value) && value > 0 ? Math.max(1, Math.trunc(value)) : 1;
   const unitConfig = ROUTE_COOLDOWN_UNIT_OPTIONS.find((option) => option.value === unit) || ROUTE_COOLDOWN_UNIT_OPTIONS[0];
@@ -347,6 +368,8 @@ export default function Settings() {
     checkinScheduleMode: 'cron',
     checkinIntervalHours: 6,
     balanceRefreshCron: '0 * * * *',
+    accountTokenGroupRefreshIntervalMinutes: 60,
+    accountTokenModelRefreshIntervalMinutes: 60,
     logCleanupCron: '0 6 * * *',
     logCleanupUsageLogsEnabled: false,
     logCleanupProgramLogsEnabled: false,
@@ -589,6 +612,8 @@ export default function Settings() {
           ? Math.min(24, Math.trunc(Number(runtimeInfo.checkinIntervalHours)))
           : 6,
         balanceRefreshCron: runtimeInfo.balanceRefreshCron || '0 * * * *',
+        accountTokenGroupRefreshIntervalMinutes: resolveRefreshIntervalMinutes(runtimeInfo.accountTokenGroupRefreshIntervalMinutes),
+        accountTokenModelRefreshIntervalMinutes: resolveRefreshIntervalMinutes(runtimeInfo.accountTokenModelRefreshIntervalMinutes),
         logCleanupCron: runtimeInfo.logCleanupCron || '0 6 * * *',
         logCleanupUsageLogsEnabled: !!runtimeInfo.logCleanupUsageLogsEnabled,
         logCleanupProgramLogsEnabled: !!runtimeInfo.logCleanupProgramLogsEnabled,
@@ -708,6 +733,8 @@ export default function Settings() {
         checkinScheduleMode: runtime.checkinScheduleMode,
         checkinIntervalHours: runtime.checkinIntervalHours,
         balanceRefreshCron: runtime.balanceRefreshCron,
+        accountTokenGroupRefreshIntervalMinutes: runtime.accountTokenGroupRefreshIntervalMinutes,
+        accountTokenModelRefreshIntervalMinutes: runtime.accountTokenModelRefreshIntervalMinutes,
         logCleanupCron: runtime.logCleanupCron,
         logCleanupUsageLogsEnabled: runtime.logCleanupUsageLogsEnabled,
         logCleanupProgramLogsEnabled: runtime.logCleanupProgramLogsEnabled,
@@ -1280,6 +1307,38 @@ export default function Settings() {
                 value={runtime.balanceRefreshCron}
                 onChange={(e) => setRuntime((prev) => ({ ...prev, balanceRefreshCron: e.target.value }))}
                 style={{ ...inputStyle, fontFamily: 'var(--font-mono)' }}
+              />
+            </div>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: 12, marginTop: 12 }}>
+            <div>
+              <div className="field-label">令牌分组刷新周期（分钟）</div>
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                data-testid="settings-token-group-refresh-interval"
+                value={runtime.accountTokenGroupRefreshIntervalMinutes}
+                onChange={(e) => setRuntime((prev) => ({
+                  ...prev,
+                  accountTokenGroupRefreshIntervalMinutes: clampRefreshIntervalMinutes(e.target.value, prev.accountTokenGroupRefreshIntervalMinutes),
+                }))}
+                style={inputStyle}
+              />
+            </div>
+            <div>
+              <div className="field-label">模型目录刷新周期（分钟）</div>
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                data-testid="settings-token-model-refresh-interval"
+                value={runtime.accountTokenModelRefreshIntervalMinutes}
+                onChange={(e) => setRuntime((prev) => ({
+                  ...prev,
+                  accountTokenModelRefreshIntervalMinutes: clampRefreshIntervalMinutes(e.target.value, prev.accountTokenModelRefreshIntervalMinutes),
+                }))}
+                style={inputStyle}
               />
             </div>
           </div>

@@ -2,20 +2,17 @@ import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
 import type { FastifyInstance } from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { catalogByAccount, fetchCatalogByAccount, fetchCatalogCalls } = vi.hoisted(() => ({
-  catalogByAccount: new Map<number, unknown>(),
-  fetchCatalogByAccount: new Map<number, unknown>(),
-  fetchCatalogCalls: [] as number[],
+const { requestRefreshAccounts } = vi.hoisted(() => ({
+  requestRefreshAccounts: [] as number[][],
 }));
 
-vi.mock('../../services/modelPricingService.js', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../../services/modelPricingService.js')>();
+// 详情页同样只读库；后台刷新在这里只记录调用，避免测试真的去请求上游。
+vi.mock('../../services/accountGroupModelService.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../services/accountGroupModelService.js')>();
   return {
     ...original,
-    getCachedModelPricingCatalog: vi.fn((input: { account: { id: number } }) => catalogByAccount.get(input.account.id) ?? null),
-    fetchModelPricingCatalog: vi.fn(async (input: { account: { id: number } }) => {
-      fetchCatalogCalls.push(input.account.id);
-      return fetchCatalogByAccount.get(input.account.id) ?? null;
+    requestAccountGroupModelRefresh: vi.fn((accountIds: readonly number[]) => {
+      requestRefreshAccounts.push([...accountIds]);
     }),
   };
 });
@@ -29,28 +26,13 @@ type ModelPageBody = {
   groupRatio: number | null;
   stale: boolean;
   allowlistInvalid: boolean;
+  modelStatus: 'ready' | 'pending' | 'unavailable';
   items: string[];
   total: number;
   page: number;
   pageSize: number;
   hasMore: boolean;
 };
-
-function buildCatalog(models: Array<{ modelName: string; enableGroups: string[] }>) {
-  return {
-    models: models.map((model) => ({
-      modelName: model.modelName,
-      quotaType: 0,
-      modelDescription: null,
-      tags: [] as string[],
-      supportedEndpointTypes: [] as string[],
-      ownerBy: null,
-      enableGroups: model.enableGroups,
-      groupPricing: {},
-    })),
-    groupRatio: {},
-  };
-}
 
 function buildStoredGroups() {
   return JSON.stringify({
@@ -79,6 +61,7 @@ describe('account token model detail route', () => {
 
   beforeEach(async () => {
     await db.delete(schema.accountTokens).run();
+    await db.delete(schema.accountGroupModels).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
 
@@ -95,14 +78,11 @@ describe('account token model detail route', () => {
       { id: 3, accountId: 1, name: 'broken-allowlist', token: 'sk-broken', tokenGroup: 'default', modelAllowlist: 'not-json', enabled: true },
     ]).run();
 
-    catalogByAccount.clear();
-    fetchCatalogByAccount.clear();
-    fetchCatalogCalls.length = 0;
-    catalogByAccount.set(1, buildCatalog([
-      { modelName: 'gpt-4o', enableGroups: ['default', 'vip'] },
-      { modelName: 'claude-3', enableGroups: ['default'] },
-      { modelName: 'gemini-pro', enableGroups: ['vip'] },
-    ]));
+    await db.insert(schema.accountGroupModels).values([
+      { accountId: 1, siteId: 1, groupValue: 'default', models: JSON.stringify(['claude-3', 'gpt-4o']), modelCount: 2, source: 'pricing', status: 'ready', fetchedAt: '2026-01-02T00:00:00.000Z' },
+      { accountId: 1, siteId: 1, groupValue: 'vip', models: JSON.stringify(['gemini-pro', 'gpt-4o']), modelCount: 2, source: 'pricing', status: 'ready', fetchedAt: '2026-01-02T00:00:00.000Z' },
+    ]).run();
+    requestRefreshAccounts.length = 0;
   });
 
   async function getModels(tokenId: number, query = ''): Promise<ModelPageBody> {
@@ -163,15 +143,25 @@ describe('account token model detail route', () => {
     expect(invalid.statusCode).toBe(404);
   });
 
-  it('pulls the pricing catalog when the cache is cold', async () => {
-    catalogByAccount.clear();
-    fetchCatalogByAccount.set(1, buildCatalog([
-      { modelName: 'gpt-4o', enableGroups: ['default', 'vip'] },
-      { modelName: 'claude-3', enableGroups: ['default'] },
-    ]));
+  it('reports pending and schedules a refresh when the group has no persisted snapshot', async () => {
+    await db.delete(schema.accountGroupModels).run();
 
     const body = await getModels(1);
-    expect(body.items).toEqual(['claude-3', 'gpt-4o']);
-    expect(fetchCatalogCalls).toContain(1);
+    expect(body.items).toEqual([]);
+    expect(body.modelStatus).toBe('pending');
+    expect(requestRefreshAccounts.some((accountIds) => accountIds.includes(1))).toBe(true);
+  });
+
+  it('reports unavailable when the persisted refresh failed', async () => {
+    await db.delete(schema.accountGroupModels).run();
+    await db.insert(schema.accountGroupModels).values({
+      accountId: 1, siteId: 1, groupValue: 'default', models: '[]', modelCount: 0,
+      source: 'pricing', status: 'failed', errorMessage: 'HTTP 401', fetchedAt: '2026-01-02T00:00:00.000Z',
+    }).run();
+
+    const body = await getModels(1);
+    expect(body.items).toEqual([]);
+    expect(body.modelStatus).toBe('unavailable');
+    expect(requestRefreshAccounts.some((accountIds) => accountIds.includes(1))).toBe(false);
   });
 });

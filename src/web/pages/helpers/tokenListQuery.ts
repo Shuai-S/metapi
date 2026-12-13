@@ -11,15 +11,15 @@ export const TOKEN_ORDER_PARAM = 'order';
 
 /**
  * 排序字段白名单与 src/server/services/accountTokenService.ts 的
- * ACCOUNT_TOKEN_PAGE_SORT_FIELDS 保持一致；服务端没有 updatedAt，所以「创建时间」映射 createdAt。
+ * ACCOUNT_TOKEN_PAGE_SORT_FIELDS 保持一致。表头「更新时间」用 updatedAt。
  */
-export const TOKEN_PAGE_SORT_FIELDS = ['name', 'tokenGroup', 'createdAt', 'enabled'] as const;
+export const TOKEN_PAGE_SORT_FIELDS = ['name', 'tokenGroup', 'createdAt', 'updatedAt', 'enabled'] as const;
 export type TokenPageSort = (typeof TOKEN_PAGE_SORT_FIELDS)[number];
 
 export const TOKEN_PAGE_ORDERS = ['asc', 'desc'] as const;
 export type TokenPageOrder = (typeof TOKEN_PAGE_ORDERS)[number];
 
-export const DEFAULT_TOKEN_PAGE_SORT: TokenPageSort = 'createdAt';
+export const DEFAULT_TOKEN_PAGE_SORT: TokenPageSort = 'updatedAt';
 export const DEFAULT_TOKEN_PAGE_ORDER: TokenPageOrder = 'desc';
 
 /** 启用状态筛选：enabled / disabled，缺省（含非法值）不筛。 */

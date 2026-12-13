@@ -48,6 +48,30 @@ export type AccountTokenPricingModel = {
 };
 
 /**
+ * Models a group can reach: pricing-catalog models whose enableGroups contain any
+ * of the group identifiers. Used both for a token's available models (with an
+ * allowlist) and for the persisted per-group model snapshot (without one).
+ */
+export function listAccountTokenGroupModels(input: {
+  groupValue?: string | null;
+  groupAliases?: readonly (string | null | undefined)[];
+  models: readonly AccountTokenPricingModel[];
+}): string[] {
+  const groupValue = (input.groupValue ?? '').trim() || DEFAULT_ACCOUNT_TOKEN_GROUP;
+  const groupCandidates = new Set<string>([groupValue]);
+  for (const alias of input.groupAliases ?? []) {
+    const value = (alias ?? '').trim();
+    if (value) groupCandidates.add(value);
+  }
+  const matched: string[] = [];
+  for (const model of input.models) {
+    const groups = model.enableGroups && model.enableGroups.length > 0 ? model.enableGroups : [DEFAULT_ACCOUNT_TOKEN_GROUP];
+    if (groups.some((group) => groupCandidates.has(group))) matched.push(model.modelName);
+  }
+  return matched;
+}
+
+/**
  * Resolves the models a token can actually reach: pricing-catalog models whose
  * enableGroups contain the token group, narrowed by the persisted allowlist.
  * The allowlist comparison mirrors isAccountTokenModelAllowed exactly.
@@ -60,21 +84,12 @@ export function resolveAccountTokenAvailableModels(input: {
   models: readonly AccountTokenPricingModel[] | null | undefined;
 }): string[] {
   if (!input.models || input.models.length === 0) return [];
-  const groupValue = (input.groupValue ?? '').trim() || DEFAULT_ACCOUNT_TOKEN_GROUP;
-  const groupCandidates = new Set<string>([groupValue]);
-  for (const alias of input.groupAliases ?? []) {
-    const value = (alias ?? '').trim();
-    if (value) groupCandidates.add(value);
-  }
   const allowlist = readAccountTokenModelAllowlist(input.allowlist);
-  const available: string[] = [];
-  for (const model of input.models) {
-    const groups = model.enableGroups && model.enableGroups.length > 0 ? model.enableGroups : [DEFAULT_ACCOUNT_TOKEN_GROUP];
-    if (!groups.some((group) => groupCandidates.has(group))) continue;
-    if (allowlist !== null && !allowlist.includes(model.modelName.trim())) continue;
-    available.push(model.modelName);
-  }
-  return available;
+  return listAccountTokenGroupModels({
+    groupValue: input.groupValue,
+    groupAliases: input.groupAliases,
+    models: input.models,
+  }).filter((modelName) => allowlist === null || allowlist.includes(modelName.trim()));
 }
 
 export function isAccountTokenCurrentIdentity(

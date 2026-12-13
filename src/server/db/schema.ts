@@ -118,6 +118,28 @@ export const accountTokens = sqliteTable('account_tokens', {
   enabledIdx: index('account_tokens_enabled_idx').on(table.enabled),
 }));
 
+/**
+ * 每个「账号 × 分组」的模型清单快照，由后台刷新任务写入（定价目录或逐令牌探测），
+ * 令牌列表、分组页与模型详情只读这张表，请求链路不再等上游目录。
+ */
+export const accountGroupModels = sqliteTable('account_group_models', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  accountId: integer('account_id').notNull().references(() => accounts.id, { onDelete: 'cascade' }),
+  siteId: integer('site_id').notNull(),
+  groupValue: text('group_value').notNull(),
+  models: text('models').notNull().default('[]'), // JSON string[]，按名称排序
+  modelCount: integer('model_count').notNull().default(0),
+  source: text('source').notNull().default('pricing'), // 'pricing' | 'probe'
+  status: text('status').notNull().default('ready'), // 'ready' | 'failed' | 'unsupported'
+  errorMessage: text('error_message'),
+  fetchedAt: text('fetched_at'),
+  updatedAt: text('updated_at').default(sql`(datetime('now'))`),
+}, (table) => ({
+  accountGroupUnique: uniqueIndex('account_group_models_account_group_unique').on(table.accountId, table.groupValue),
+  accountIdx: index('account_group_models_account_id_idx').on(table.accountId),
+  fetchedAtIdx: index('account_group_models_fetched_at_idx').on(table.fetchedAt),
+}));
+
 export const resourceIdentityOperations = sqliteTable('resource_identity_operations', {
   operationKey: text('operation_key').primaryKey(),
   resourceType: text('resource_type').notNull(),

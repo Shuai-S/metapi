@@ -3,7 +3,6 @@ import { act, create } from 'react-test-renderer';
 import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import Accounts from './Accounts.js';
-import ModernSelect from '../components/ModernSelect.js';
 import { installAccountsSnapshotCompat } from '../test-utils/testApiCompat.js';
 
 const { apiMock, toastMock } = vi.hoisted(() => ({
@@ -168,35 +167,33 @@ describe('Accounts connection list pagination', () => {
     }
   });
 
-  it('maps the sort field and direction to server sort/order while resetting the page', async () => {
+  it('maps header clicks to server sort/order while resetting the page', async () => {
     const calls = installPageServer(Array.from({ length: 30 }, (_, index) => sessionAccount(index + 1)));
     const root = await renderPage('/accounts?page=2&pageSize=10');
-    const findSortField = () => root.root.findAllByType(ModernSelect).find((node) => (
-      (node.props.options || []).some((option: any) => option.value === 'balance')
-    ));
+    const balanceHeader = () => root.root.findAll((node) => node.props['data-testid'] === 'accounts-sort-balance')[0];
     try {
-      const sortSelect = findSortField();
-      expect(sortSelect).toBeTruthy();
+      expect(balanceHeader()).toBeTruthy();
 
-      await act(async () => { sortSelect!.props.onChange('balance'); });
+      await act(async () => { balanceHeader().props.onClick(); });
       await flushMicrotasks();
       await flushMicrotasks();
-      // 选字段时保留当前方向（URL 默认 desc）。
+      // 余额列首次点击是降序（金额大的在前）。
       expect(calls[calls.length - 1]).toMatchObject({ page: 1, pageSize: 10, sort: 'balance', order: 'desc' });
 
-      const descButton = root.root.find((node) => node.props['data-testid'] === 'accounts-sort-desc');
-      await act(async () => { descButton.props.onClick(); });
+      await act(async () => { balanceHeader().props.onClick(); });
       await flushMicrotasks();
       await flushMicrotasks();
-      expect(calls[calls.length - 1]).toMatchObject({ page: 1, sort: 'balance', order: 'desc' });
-
-      const ascButton = root.root.find((node) => node.props['data-testid'] === 'accounts-sort-asc');
-      await act(async () => { ascButton.props.onClick(); });
-      await flushMicrotasks();
-      await flushMicrotasks();
+      // 再点一次翻成升序。
       expect(calls[calls.length - 1]).toMatchObject({ page: 1, sort: 'balance', order: 'asc' });
 
-      await act(async () => { findSortField()!.props.onChange('custom'); });
+      // 自定义排序只能从「⋯」菜单恢复。
+      await act(async () => {
+        root.root.findAll((node) => node.props['data-testid'] === 'accounts-more')[0].props.onClick();
+      });
+      await flushMicrotasks();
+      await act(async () => {
+        root.root.findAll((node) => node.props['data-testid'] === 'accounts-more-restore-custom-sort')[0].props.onClick();
+      });
       await flushMicrotasks();
       await flushMicrotasks();
       expect(calls[calls.length - 1]).toMatchObject({ page: 1, sort: 'custom' });

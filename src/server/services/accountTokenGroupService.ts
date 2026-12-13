@@ -11,9 +11,16 @@ import {
 import { getAdapter } from './platforms/index.js';
 import { type ApiTokenGroupInfo } from './platforms/base.js';
 import { withAccountProxyOverride } from './siteProxy.js';
+import { config } from '../config.js';
+import { listAccountGroupModelRecords, requestAccountGroupModelRefresh } from './accountGroupModelService.js';
 
-/** 分组快照的刷新周期：后台定时任务按该间隔把过期快照重新拉取一遍。 */
-export const ACCOUNT_TOKEN_GROUP_SNAPSHOT_TTL_MS = 15 * 60 * 1000;
+/** 分组快照的默认刷新周期：可在设置页调整，默认 1 小时。 */
+export const ACCOUNT_TOKEN_GROUP_SNAPSHOT_TTL_MS = 60 * 60 * 1000;
+
+/** 当前生效的分组刷新周期，来自设置项（分钟）。 */
+export function resolveAccountTokenGroupSnapshotTtlMs(): number {
+  return Math.max(5, Math.trunc(config.accountTokenGroupRefreshIntervalMinutes || 60)) * 60 * 1000;
+}
 
 /** 批量刷新分组时同时请求上游的账号数。 */
 export const ACCOUNT_TOKEN_GROUP_REFRESH_CONCURRENCY = 4;
@@ -271,7 +278,7 @@ export async function getAccountTokenGroupSnapshotView(options: {
   ttlMs?: number;
   now?: number;
 } = {}): Promise<AccountTokenGroupSnapshotView> {
-  const ttlMs = options.ttlMs ?? ACCOUNT_TOKEN_GROUP_SNAPSHOT_TTL_MS;
+  const ttlMs = options.ttlMs ?? resolveAccountTokenGroupSnapshotTtlMs();
   const now = options.now ?? Date.now();
   const rows = await listAccountSiteRows();
   const eligibleAccountIds: number[] = [];
@@ -319,6 +326,7 @@ export const ACCOUNT_TOKEN_GROUP_PAGE_SORT_FIELDS = [
   'group',
   'rateMultiplier',
   'status',
+  'modelCount',
 ] as const;
 
 export type AccountTokenGroupPageSortField = typeof ACCOUNT_TOKEN_GROUP_PAGE_SORT_FIELDS[number];
@@ -344,6 +352,10 @@ export type AccountTokenGroupPageRow = {
   status: AccountTokenGroupRowStatus;
   statusMessage: string | null;
   updatedAt: string | null;
+  /** 该分组已落库的可用模型数（后台任务写 account_group_models）。 */
+  modelCount: number;
+  modelStatus: 'ready' | 'pending' | 'unavailable';
+  modelFetchedAt: string | null;
 };
 
 export type AccountTokenGroupPageOptions = {
@@ -413,6 +425,9 @@ function compareGroupRows(
     case 'status':
       result = left.status.localeCompare(right.status);
       break;
+    case 'modelCount':
+      result = left.modelCount - right.modelCount;
+      break;
     case 'account':
     default:
       result = left.accountName.localeCompare(right.accountName, 'zh-CN');
@@ -428,6 +443,7 @@ export async function getAccountTokenGroupPage(
 ): Promise<AccountTokenGroupPagePayload> {
   const view = await getAccountTokenGroupSnapshotView();
   const rows = await listAccountSiteRows();
+  const recordsByAccount = await listAccountGroupModelRecords(rows.map((row) => row.accounts.id));
   const siteIdFilter = typeof options.siteId === 'number' && Number.isFinite(options.siteId)
     ? options.siteId
     : null;
@@ -439,6 +455,8 @@ export async function getAccountTokenGroupPage(
   };
 
   const items: AccountTokenGroupPageRow[] = [];
+  /** 关键词要能搜到分组下的模型名，但模型清单不放进响应体（一行可能几百个名字）。 */
+  const modelsByRowKey = new Map<string, string[]>();
   for (const row of rows) {
     const account = row.accounts;
     const site = row.sites;
@@ -461,11 +479,17 @@ export async function getAccountTokenGroupPage(
         status: failure ? 'failed' : 'missing',
         statusMessage: failure?.message ?? null,
         updatedAt: null,
+        modelCount: 0,
+        modelStatus: 'pending',
+        modelFetchedAt: null,
       });
       continue;
     }
     const stale = staleSet.has(account.id);
+    const records = recordsByAccount.get(account.id);
     for (const group of snapshot.groups) {
+      const record = records?.get(group.value) ?? records?.get(group.name || '') ?? null;
+      modelsByRowKey.set(`${account.id}:${group.value}`, record?.models ?? []);
       items.push({
         accountId: account.id,
         accountName,
@@ -479,11 +503,18 @@ export async function getAccountTokenGroupPage(
         status: failure && stale ? 'failed' : stale ? 'stale' : 'ready',
         statusMessage: failure && stale ? failure.message : null,
         updatedAt: formattedAt(snapshot.updatedAt),
+        modelCount: record?.status === 'ready' ? record.models.length : 0,
+        modelStatus: record ? (record.status === 'ready' ? 'ready' : 'unavailable') : 'pending',
+        modelFetchedAt: record?.fetchedAt ?? null,
       });
     }
   }
 
   const query = (options.q ?? '').trim().toLowerCase();
+  // 还没有落库模型的行立刻补一轮后台刷新（内部节流），本次响应先按 pending 返回。
+  if (items.some((item) => item.modelStatus === 'pending' && item.group !== '')) {
+    requestAccountGroupModelRefresh([...new Set(items.filter((item) => item.modelStatus === 'pending').map((item) => item.accountId))]);
+  }
   const stats: AccountTokenGroupPageStats = {
     eligibleAccountCount: new Set(items.map((item) => item.accountId)).size,
     groupRowCount: items.filter((item) => item.group !== '').length,
@@ -507,7 +538,8 @@ export async function getAccountTokenGroupPage(
         item.description ?? '',
         item.platform,
         String(item.accountId),
-      ].some((value) => value.toLowerCase().includes(query)))
+      ].some((value) => value.toLowerCase().includes(query))
+      || (modelsByRowKey.get(`${item.accountId}:${item.group}`) ?? []).some((model) => model.toLowerCase().includes(query)))
     : items;
   const filtered = statusFilter
     ? matched.filter((item) => item.status === statusFilter)

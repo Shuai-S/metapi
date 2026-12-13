@@ -5,6 +5,8 @@ import { updateBalanceRefreshCron, updateCheckinSchedule, updateLogCleanupSettin
 import { invalidateSiteProxyCache } from './siteProxy.js';
 import { stopProxyLogRetentionService } from './proxyLogRetentionService.js';
 import { startModelAvailabilityProbeScheduler, stopModelAvailabilityProbeScheduler } from './modelAvailabilityProbeService.js';
+import { startAccountGroupModelRefreshScheduler } from './accountGroupModelRefreshScheduler.js';
+import { startAccountTokenGroupRefreshScheduler } from './accountTokenGroupRefreshScheduler.js';
 import { startBackgroundTask, waitForBackgroundTaskCompletion } from './backgroundTaskService.js';
 import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
 import { getRuntimeSettingsView, getPersistedRuntimeSettingsView, prepareRuntimeSettings, prepareImportedRuntimeSettings, type RuntimeEffect, type RuntimeSettingChange } from './runtimeSettingRegistry.js';
@@ -19,6 +21,11 @@ const effects: Record<RuntimeEffect, () => void | Promise<void>> = {
     stopProxyLogRetentionService();
   },
   proxy: () => invalidateSiteProxyCache(),
+  // 周期变了不需要重建任务：两个调度器每轮都按当前设置判断是否过期，这里只是立刻用新周期跑一轮。
+  catalog: () => {
+    startAccountTokenGroupRefreshScheduler();
+    startAccountGroupModelRefreshScheduler();
+  },
   probe: () => {
     if (config.modelAvailabilityProbeEnabled) { startModelAvailabilityProbeScheduler(); return; }
     stopModelAvailabilityProbeScheduler();

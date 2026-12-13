@@ -95,22 +95,6 @@ function ToolbarHost() {
               ))}
             </select>
           ))}
-          <select
-            data-testid={toolbar.sort.testId}
-            value={toolbar.sort.value}
-            onChange={(event) => toolbar.sort.onChange(event.target.value)}
-          >
-            {toolbar.sort.options.map((option) => (
-              <option key={option.value} value={option.value}>{option.label}</option>
-            ))}
-          </select>
-          <button
-            type="button"
-            data-testid="toolbar-sort-direction"
-            onClick={() => toolbar.sort.onDirectionChange(toolbar.sort.direction === 'asc' ? 'desc' : 'asc')}
-          >
-            {toolbar.sort.direction}
-          </button>
           {(toolbar.more?.items || []).map((item) => (
             <button
               key={item.key}
@@ -189,7 +173,7 @@ describe('Tokens embedded toolbar', () => {
     vi.clearAllMocks();
   });
 
-  it('exposes the search, filters, sort, actions and summary instead of its own page header', async () => {
+  it('exposes the search, filters, actions and summary instead of its own page header', async () => {
     apiMock.getAccountTokensPage.mockResolvedValue(buildPageResult([11, 12], 25, 1, 20));
     let root!: WebTestRenderer;
     try {
@@ -203,8 +187,10 @@ describe('Tokens embedded toolbar', () => {
       expect(findByTestId(root, 'tokens-account-filter')).toHaveLength(1);
       expect(findByTestId(root, 'tokens-group-filter')).toHaveLength(1);
       expect(findByTestId(root, 'tokens-enabled-filter')).toHaveLength(1);
-      expect(findByTestId(root, 'tokens-sort')[0].props.value).toBe('createdAt');
-      expect(findByTestId(root, 'toolbar-sort-direction')[0].children).toContain('desc');
+      // 排序已经改成点表头：工具栏不再有排序控件。
+      expect(findByTestId(root, 'tokens-sort')).toHaveLength(0);
+      expect(findByTestId(root, 'tokens-sort-name').length).toBeGreaterThan(0);
+      expect(findByTestId(root, 'tokens-sort-updatedAt').length).toBeGreaterThan(0);
       expect(collectText(root.toJSON())).toContain('共 25 个令牌');
       expect(collectText(root.toJSON())).not.toContain('令牌同步与筛选');
     } finally {
@@ -260,7 +246,7 @@ describe('Tokens embedded toolbar', () => {
     }
   });
 
-  it('maps the account, group, status and sort controls to the server query', async () => {
+  it('maps the account, group and status filters plus header sorting to the server query', async () => {
     apiMock.getAccountTokensPage.mockResolvedValue(buildPageResult([31], 1, 1, 20));
     let root!: WebTestRenderer;
     try {
@@ -294,18 +280,21 @@ describe('Tokens embedded toolbar', () => {
       });
 
       await act(async () => {
-        findByTestId(root, 'tokens-sort')[0].props.onChange({ target: { value: 'name' } });
+        findByTestId(root, 'tokens-sort-name')[0].props.onClick();
       });
       await flushMicrotasks();
-      expect(apiMock.getAccountTokensPage).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'name', order: 'desc' }));
-
-      await act(async () => {
-        findByTestId(root, 'toolbar-sort-direction')[0].props.onClick();
-      });
-      await flushMicrotasks();
+      // 名称列首次点击是升序。
       expect(apiMock.getAccountTokensPage).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'name', order: 'asc' }));
       expect(locationState.search).toContain('sort=name');
       expect(locationState.search).toContain('order=asc');
+
+      await act(async () => {
+        findByTestId(root, 'tokens-sort-name')[0].props.onClick();
+      });
+      await flushMicrotasks();
+      // 再点一次同一列翻成降序。
+      expect(apiMock.getAccountTokensPage).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'name', order: 'desc' }));
+      expect(locationState.search).toContain('order=desc');
     } finally {
       root?.unmount();
     }

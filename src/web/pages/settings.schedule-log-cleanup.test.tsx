@@ -99,6 +99,9 @@ describe('Settings log cleanup schedule', () => {
         logCleanupUsageLogsEnabled: true,
         logCleanupProgramLogsEnabled: true,
         logCleanupRetentionDays: 14,
+        // 后台刷新周期没配置时按默认 60 分钟提交。
+        accountTokenGroupRefreshIntervalMinutes: 60,
+        accountTokenModelRefreshIntervalMinutes: 60,
       });
     } finally {
       root?.unmount();

@@ -3293,6 +3293,44 @@ textarea {
   color: var(--color-primary);
 }
 
+/* 可点击表头排序：三个列表页共用，箭头三态（未排序 ↕ / 升序 ↑ / 降序 ↓）。 */
+.sortable-header-cell {
+  padding: 0;
+}
+
+.sortable-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+.sortable-header:hover,
+.sortable-header.is-active {
+  color: var(--color-text-primary);
+}
+
+.sortable-header-arrow {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.sortable-header.is-active .sortable-header-arrow {
+  color: var(--color-primary);
+}
+
+.sortable-header-cell.is-right .sortable-header {
+  justify-content: flex-end;
+}
+
 @media (max-width: 980px) {
   .customer-balance-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));

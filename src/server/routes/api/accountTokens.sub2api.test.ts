@@ -4,15 +4,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 type DbModule = typeof import('../../db/index.js');
 
-const fetchMock = vi.fn();
-
-type PageItem = { id: number; modelCount: number; modelsPreview: string[] };
+type PageItem = { id: number; modelCount: number; modelsPreview: string[]; modelStatus: 'ready' | 'pending' | 'unavailable' };
 type PageBody = { items: PageItem[]; total: number };
 
 describe('account token page on platforms without a pricing endpoint', () => {
   let app: FastifyInstance;
   let db: DbModule['db'];
   let schema: DbModule['schema'];
+  const fetchMock = vi.fn();
 
   beforeAll(async () => {
     const dbModule = await migrateTestDb();
@@ -23,12 +22,11 @@ describe('account token page on platforms without a pricing endpoint', () => {
   });
 
   beforeEach(async () => {
-    const { clearTokenModelProbeCache } = await import('../../services/accountTokenModelProbeService.js');
-    clearTokenModelProbeCache();
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);
 
     await db.delete(schema.accountTokens).run();
+    await db.delete(schema.accountGroupModels).run();
     await db.delete(schema.accounts).run();
     await db.delete(schema.sites).run();
     await db.insert(schema.sites).values([
@@ -52,30 +50,31 @@ describe('account token page on platforms without a pricing endpoint', () => {
     return response.json() as PageBody;
   }
 
-  it('falls back to probing the token key when pricing is unavailable', async () => {
-    fetchMock.mockImplementation(async (url: string) => {
-      if (String(url).endsWith('/api/pricing')) return { ok: false, status: 404, json: async () => ({}) } as Response;
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({ data: [{ id: 'codex-auto-review' }, { id: 'gpt-5' }] }),
-      } as Response;
-    });
+  it('serves probed models persisted by the background refresh for sub2api groups', async () => {
+    await db.insert(schema.accountGroupModels).values({
+      accountId: 1, siteId: 1, groupValue: '51',
+      models: JSON.stringify(['codex-auto-review', 'gpt-5']), modelCount: 2,
+      source: 'probe', status: 'ready', fetchedAt: '2026-01-02T00:00:00.000Z',
+    }).run();
 
     const body = await getPage();
     expect(body.items[0]?.modelCount).toBe(2);
     expect(body.items[0]?.modelsPreview).toEqual(['codex-auto-review', 'gpt-5']);
-    expect(fetchMock.mock.calls.some(([url]) => String(url) === 'https://sub.example.com/v1/models')).toBe(true);
+    expect(body.items[0]?.modelStatus).toBe('ready');
+    // 请求链路只读库，绝不在页面请求里探测上游。
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('keeps the count at zero when the probe is refused', async () => {
-    fetchMock.mockImplementation(async (url: string) => {
-      if (String(url).endsWith('/api/pricing')) return { ok: false, status: 404, json: async () => ({}) } as Response;
-      return { ok: false, status: 403, json: async () => ({ code: 'GROUP_NOT_ALLOWED' }) } as Response;
-    });
+  it('keeps the count at zero when the persisted probe was refused', async () => {
+    await db.insert(schema.accountGroupModels).values({
+      accountId: 1, siteId: 1, groupValue: '51', models: '[]', modelCount: 0,
+      source: 'probe', status: 'failed', errorMessage: 'GROUP_NOT_ALLOWED', fetchedAt: '2026-01-02T00:00:00.000Z',
+    }).run();
 
     const body = await getPage();
     expect(body.items[0]?.modelCount).toBe(0);
     expect(body.items[0]?.modelsPreview).toEqual([]);
+    expect(body.items[0]?.modelStatus).toBe('unavailable');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

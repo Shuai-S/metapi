@@ -286,6 +286,10 @@ export type RuntimeSettingsPayload = {
   checkinScheduleMode?: "cron" | "interval";
   checkinIntervalHours?: number;
   balanceRefreshCron?: string;
+  /** 令牌分组快照后台刷新周期（分钟，5–1440）。 */
+  accountTokenGroupRefreshIntervalMinutes?: number;
+  /** 令牌模型目录后台刷新周期（分钟，5–1440）。 */
+  accountTokenModelRefreshIntervalMinutes?: number;
   logCleanupCron?: string;
   logCleanupUsageLogsEnabled?: boolean;
   logCleanupProgramLogsEnabled?: boolean;
@@ -791,11 +795,18 @@ export type AccountTokenPageRow = ManagementToken & {
   groupRatio: number | null;
   stale: boolean;
   modelCount: number;
-  /** pending 表示目录/探测还没回来，modelCount 只是暂时为 0，前端会静默重试。 */
-  modelStatus?: 'ready' | 'pending';
+  /**
+   * ready=已落库可直接用；pending=后台还没抓到（modelCount 只是暂时为 0，前端显示 …）；
+   * unavailable=抓过但失败/上游不给目录。
+   */
+  modelStatus?: AccountTokenModelStatus;
+  modelFetchedAt?: string | null;
   modelsPreview: string[];
   allowlistInvalid: boolean;
 };
+
+/** 模型清单的落库状态：ready 有清单，pending 还没抓，unavailable 抓不到。 */
+export type AccountTokenModelStatus = 'ready' | 'pending' | 'unavailable';
 
 export type AccountTokenPageResult = {
   items: AccountTokenPageRow[];
@@ -835,11 +846,53 @@ export type AccountTokenModelPageResult = {
   groupRatio: number | null;
   stale: boolean;
   allowlistInvalid: boolean;
+  modelStatus: AccountTokenModelStatus;
+  modelFetchedAt: string | null;
+  modelErrorMessage: string | null;
   items: string[];
   total: number;
   page: number;
   pageSize: number;
   hasMore: boolean;
+};
+
+/** 分组模型清单落库状态（与 account_group_models.status 一一对应）。 */
+export type AccountGroupModelRecordStatus = 'ready' | 'failed' | 'unsupported' | 'pending';
+
+export type AccountGroupModelsPageResult = {
+  accountId: number;
+  groupValue: string;
+  status: AccountGroupModelRecordStatus;
+  source: 'pricing' | 'probe' | null;
+  fetchedAt: string | null;
+  errorMessage: string | null;
+  models: string[];
+  /** 当前关键词命中的条数。 */
+  total: number;
+  /** 该分组落库的模型总数（不受关键词影响）。 */
+  modelTotal: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+};
+
+/** 分组查询行（一行 = 账号 × 分组），带模型落库状态。 */
+export type AccountTokenGroupPageRowPayload = {
+  accountId: number;
+  accountName: string;
+  siteId: number;
+  siteName: string;
+  platform: string;
+  group: string;
+  groupName: string;
+  description: string | null;
+  rateMultiplier: number | null;
+  status: 'ready' | 'stale' | 'failed' | 'missing';
+  statusMessage: string | null;
+  updatedAt: string | null;
+  modelCount: number;
+  modelStatus: AccountTokenModelStatus;
+  modelFetchedAt: string | null;
 };
 
 function buildAccountTokenModelPageSearch(query: AccountTokenModelPageQuery): string {
@@ -1269,6 +1322,51 @@ export const api = {
               lastRefreshAt?: string | null;
             })
           : null,
+    };
+  },
+  /**
+   * 某个「账号 × 分组」下已落库的模型清单（分页 + 关键词），不发上游请求。
+   */
+  getAccountGroupModelsPage: async (
+    accountId: number,
+    groupValue: string,
+    params: { page?: number; pageSize?: number; q?: string } = {},
+    requestOptions: ApiRequestOptions = {},
+  ): Promise<AccountGroupModelsPageResult> => {
+    const result = await request<{
+      status?: unknown;
+      source?: unknown;
+      fetchedAt?: unknown;
+      errorMessage?: unknown;
+      models?: unknown;
+      total?: unknown;
+      modelTotal?: unknown;
+      page?: unknown;
+      pageSize?: unknown;
+      hasMore?: unknown;
+    }>(
+      `/api/account-token-groups/${accountId}/${encodeURIComponent(groupValue)}/models${buildQueryString(params)}`,
+      requestOptions,
+    );
+    const numeric = (value: unknown, fallback: number): number => {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+    };
+    return {
+      accountId,
+      groupValue,
+      status: result?.status === 'ready' || result?.status === 'failed' || result?.status === 'unsupported'
+        ? result.status
+        : 'pending',
+      source: result?.source === 'pricing' || result?.source === 'probe' ? result.source : null,
+      fetchedAt: typeof result?.fetchedAt === 'string' ? result.fetchedAt : null,
+      errorMessage: typeof result?.errorMessage === 'string' ? result.errorMessage : null,
+      models: Array.isArray(result?.models) ? result.models as string[] : [],
+      total: numeric(result?.total, 0),
+      modelTotal: numeric(result?.modelTotal, 0),
+      page: Math.max(1, numeric(result?.page, 1)),
+      pageSize: Math.max(1, numeric(result?.pageSize, 50)),
+      hasMore: result?.hasMore === true,
     };
   },
   refreshAccountTokenGroupSnapshots: (

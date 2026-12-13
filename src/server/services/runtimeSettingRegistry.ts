@@ -9,7 +9,7 @@ import { maskSecret } from '../shared/values.js';
 import { getResolvedTimeZone } from './localTimeService.js';
 
 type Config = typeof config;
-export type RuntimeEffect = 'checkin' | 'balance' | 'cleanup' | 'proxy' | 'probe' | 'routes';
+export type RuntimeEffect = 'checkin' | 'balance' | 'cleanup' | 'proxy' | 'probe' | 'routes' | 'catalog';
 export type RuntimeSettingChange = { label: string; field: string; key: string; value: unknown; effect?: RuntimeEffect; apply(): void };
 type SettingDefinition = { field: keyof Config; key: string; secret: boolean; read(): unknown; parse(input: unknown, persisted?: boolean): RuntimeSettingChange };
 
@@ -29,6 +29,7 @@ const stringList = z.union([z.array(z.string()), z.string()]).transform((value) 
 const labels: Partial<Record<keyof Config, string>> = {
   proxyToken: '代理访问 Token', checkinCron: '签到 Cron', payloadRules: 'Payload 规则', webhookEnabled: 'Webhook 开关',
   telegramUseSystemProxy: 'Telegram 使用系统代理', logCleanupCron: '日志清理 Cron', logCleanupRetentionDays: '日志清理保留天数',
+  accountTokenGroupRefreshIntervalMinutes: '分组刷新周期', accountTokenModelRefreshIntervalMinutes: '模型目录刷新周期',
 };
 
 function define<K extends keyof Config>(
@@ -72,6 +73,8 @@ const definitions: SettingDefinition[] = [
     ctx.addIssue({ code: 'custom', message: parsed.message });
     return z.NEVER;
   })),
+  define('accountTokenGroupRefreshIntervalMinutes', integer(5, 24 * 60), { effect: 'catalog' }),
+  define('accountTokenModelRefreshIntervalMinutes', integer(5, 24 * 60), { effect: 'catalog' }),
   define('modelAvailabilityProbeEnabled', flag, { effect: 'probe' }),
   define('codexUpstreamWebsocketEnabled', flag), define('responsesCompactFallbackToResponsesEnabled', flag),
   define('disableCrossProtocolFallback', flag),

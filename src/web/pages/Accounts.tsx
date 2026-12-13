@@ -6,8 +6,9 @@ import CenteredModal from "../components/CenteredModal.js";
 import ListToolbar, {
   type ToolbarFilter,
   type ToolbarMoreItem,
-  type ToolbarSort,
 } from "./accounts/ListToolbar.js";
+import SortableHeader, { resolveSortClick } from "../components/SortableHeader.js";
+import GroupModelsModal, { type GroupModelsTarget } from "./accounts/GroupModelsModal.js";
 import { useStoredBoolean } from "../components/useStoredBoolean.js";
 import { ACCOUNTS_ENABLED_ONLY_STORAGE_KEY } from "../appLocalState.js";
 import ResponsiveFormGrid from "../components/ResponsiveFormGrid.js";
@@ -71,6 +72,15 @@ type ConnectionsSegment = ConnectionTab;
 type EditableConnectionType = "session" | "apikey" | "password";
 type RebindMode = "session" | "password";
 
+/** 分组表可排序字段：全部由服务端/快照排序。 */
+type GroupSortField =
+  | "account"
+  | "site"
+  | "group"
+  | "rateMultiplier"
+  | "status"
+  | "modelCount";
+
 type AccountGroupRow = {
   key: string;
   accountId: number;
@@ -87,6 +97,11 @@ type AccountGroupRow = {
   rateMultiplier: number | null;
   loadStatus: "loaded" | "failed" | "pending";
   errorMessage?: string;
+  /** 后台落库的模型数（account_group_models）。 */
+  modelCount: number;
+  /** 模型目录状态：ready 已就绪 / pending 待拉取 / unavailable 上游没有目录。 */
+  modelStatus: "ready" | "pending" | "unavailable";
+  modelFetchedAt?: string | null;
 };
 
 type AccountTokenGroupPageRow = {
@@ -102,6 +117,9 @@ type AccountTokenGroupPageRow = {
   status: "ready" | "stale" | "failed" | "missing";
   statusMessage: string | null;
   updatedAt: string | null;
+  modelCount: number;
+  modelStatus: "ready" | "pending" | "unavailable";
+  modelFetchedAt: string | null;
 };
 
 type AccountTokenGroupPageStats = {
@@ -229,9 +247,10 @@ export default function Accounts() {
   const [groupStatusFilter, setGroupStatusFilter] = useState("all");
   const [groupSiteFilter, setGroupSiteFilter] = useState("all");
   const [groupSort, setGroupSort] = useState<{
-    field: "account" | "site" | "group" | "rateMultiplier" | "status";
+    field: GroupSortField;
     order: "asc" | "desc";
   }>({ field: "account", order: "asc" });
+  const [groupModelsTarget, setGroupModelsTarget] = useState<GroupModelsTarget | null>(null);
   const [groupPageItems, setGroupPageItems] = useState<AccountTokenGroupPageRow[]>([]);
   const [groupPageTotal, setGroupPageTotal] = useState(0);
   const [groupStats, setGroupStats] = useState<AccountTokenGroupPageStats | null>(null);
@@ -377,11 +396,24 @@ export default function Accounts() {
   const handleAccountSearchChange = (next: string) => {
     updateConnectionQuery({ q: next });
   };
-  const handleConnectionSortChange = (nextValue: string) => {
-    updateConnectionQuery({ sort: nextValue as ConnectionPageSort });
+  // 表头点击排序：换列用该列首点方向（文本列升序、数值列降序），同列翻转。
+  const handleConnectionHeaderSort = (field: string, firstOrder: "asc" | "desc") => {
+    const current = connectionsQuery.sort as string;
+    if (current === field) {
+      updateConnectionQuery({ order: connectionsQuery.order === "asc" ? "desc" : "asc" });
+      return;
+    }
+    updateConnectionQuery({ sort: field as ConnectionPageSort, order: firstOrder });
   };
-  const handleConnectionOrderChange = (nextOrder: "asc" | "desc") => {
-    updateConnectionQuery({ order: nextOrder });
+  const handleGroupHeaderSort = (field: string, firstOrder: "asc" | "desc") => {
+    setGroupSort((prev) => {
+      const next = resolveSortClick(
+        { field: prev.field, direction: prev.order },
+        field,
+        firstOrder,
+      );
+      return { field: next.field as GroupSortField, order: next.direction };
+    });
   };
   const handleCredentialModeFilterChange = (nextValue: string) => {
     updateConnectionQuery({
@@ -637,6 +669,9 @@ export default function Accounts() {
               ? "failed"
               : "pending",
         errorMessage: row.statusMessage ?? undefined,
+        modelCount: Number(row.modelCount) || 0,
+        modelStatus: row.modelStatus ?? "pending",
+        modelFetchedAt: row.modelFetchedAt ?? null,
       })),
     [groupPageItems],
   );
@@ -1995,24 +2030,16 @@ export default function Accounts() {
     },
   ];
 
-  const connectionSort: ToolbarSort = {
-    value: connectionsQuery.sort,
-    options: [
-      { value: "custom", label: "自定义排序" },
-      { value: "name", label: "名称" },
-      { value: "balance", label: "余额" },
-      { value: "balanceUsed", label: "已用额度" },
-      { value: "lastBalanceRefresh", label: "最后刷新" },
-      { value: "status", label: "状态" },
-      { value: "connectivity", label: "连通性" },
-      { value: "balanceStatus", label: "余额状态" },
-    ],
-    onChange: handleConnectionSortChange,
-    direction: connectionsQuery.order,
-    onDirectionChange: handleConnectionOrderChange,
-  };
-
   const connectionMoreItems: ToolbarMoreItem[] = [
+    ...(connectionsQuery.sort === "custom"
+      ? []
+      : [
+          {
+            key: "restore-custom-sort",
+            label: "恢复自定义排序",
+            onClick: () => updateConnectionQuery({ sort: "custom", order: "asc" }),
+          } satisfies ToolbarMoreItem,
+        ]),
     {
       key: "checkin-all",
       label: actionLoading["checkin-all"] ? "签到中..." : "全部签到",
@@ -2046,7 +2073,7 @@ export default function Accounts() {
         ? {
             value: groupSearch,
             onChange: setGroupSearch,
-            placeholder: "搜索账号 / 站点 / 分组 / 倍率 / 描述",
+            placeholder: "搜索账号 / 站点 / 分组 / 模型",
             testId: "account-groups-search-input",
           }
         : {
@@ -2084,30 +2111,6 @@ export default function Accounts() {
             },
           ]
         : connectionFilters;
-
-  const toolbarSort: ToolbarSort | undefined =
-    activeSegment === "tokens"
-      ? embeddedTokenToolbar?.sort
-      : activeSegment === "groups"
-        ? {
-            value: groupSort.field,
-            options: [
-              { value: "account", label: "账号" },
-              { value: "site", label: "站点" },
-              { value: "group", label: "分组" },
-              { value: "rateMultiplier", label: "倍率" },
-              { value: "status", label: "状态" },
-            ],
-            onChange: (next: string) =>
-              setGroupSort((prev) => ({
-                ...prev,
-                field: next as typeof prev.field,
-              })),
-            direction: groupSort.order,
-            onDirectionChange: (next: "asc" | "desc") =>
-              setGroupSort((prev) => ({ ...prev, order: next })),
-          }
-        : connectionSort;
 
   const toolbarMore =
     activeSegment === "tokens"
@@ -2197,7 +2200,6 @@ export default function Accounts() {
         tabs={segmentTabs}
         search={toolbarSearch}
         filters={toolbarFilters}
-        sort={toolbarSort}
         more={toolbarMore}
         onReset={handleToolbarReset}
         isDirty={toolbarDirty}
@@ -2374,6 +2376,29 @@ export default function Accounts() {
                       />
                     ) : null}
                     <MobileField label="倍率" value={formatGroupRateMultiplier(row.rateMultiplier)} />
+                    <MobileField
+                      label="模型数"
+                      value={(
+                        <button
+                          type="button"
+                          className="btn btn-link btn-link-info"
+                          data-testid={`account-group-models-mobile-${row.accountId}-${row.groupValue}`}
+                          disabled={row.modelStatus === "pending"}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setGroupModelsTarget({
+                              accountId: row.accountId,
+                              accountName: row.accountName,
+                              groupValue: row.groupValue,
+                              groupName: row.groupName,
+                              rateMultiplier: row.rateMultiplier,
+                            });
+                          }}
+                        >
+                          {row.modelStatus === "pending" ? "…" : `${row.modelCount} 个`}
+                        </button>
+                      )}
+                    />
                     <MobileField label="账号" value={`${row.accountName} (#${row.accountId})`} />
                     <MobileField
                       label="站点"
@@ -2396,13 +2421,56 @@ export default function Accounts() {
               <table className="data-table accounts-table">
                 <thead>
                   <tr>
-                    <th>账号</th>
-                    <th>站点</th>
+                    <SortableHeader
+                      label="账号"
+                      field="account"
+                      activeField={groupSort.field}
+                      direction={groupSort.order}
+                      onSort={(field) => handleGroupHeaderSort(field, "asc")}
+                      testId="account-groups-sort-account"
+                    />
+                    <SortableHeader
+                      label="站点"
+                      field="site"
+                      activeField={groupSort.field}
+                      direction={groupSort.order}
+                      onSort={(field) => handleGroupHeaderSort(field, "asc")}
+                      testId="account-groups-sort-site"
+                    />
                     <th>分组名称</th>
-                    <th>分组值</th>
+                    <SortableHeader
+                      label="分组值"
+                      field="group"
+                      activeField={groupSort.field}
+                      direction={groupSort.order}
+                      onSort={(field) => handleGroupHeaderSort(field, "asc")}
+                      testId="account-groups-sort-group"
+                    />
                     <th>分组描述</th>
-                    <th>倍率</th>
-                    <th>状态</th>
+                    <SortableHeader
+                      label="倍率"
+                      field="rateMultiplier"
+                      activeField={groupSort.field}
+                      direction={groupSort.order}
+                      onSort={(field) => handleGroupHeaderSort(field, "desc")}
+                      testId="account-groups-sort-rateMultiplier"
+                    />
+                    <SortableHeader
+                      label="模型数"
+                      field="modelCount"
+                      activeField={groupSort.field}
+                      direction={groupSort.order}
+                      onSort={(field) => handleGroupHeaderSort(field, "desc")}
+                      testId="account-groups-sort-modelCount"
+                    />
+                    <SortableHeader
+                      label="状态"
+                      field="status"
+                      activeField={groupSort.field}
+                      direction={groupSort.order}
+                      onSort={(field) => handleGroupHeaderSort(field, "asc")}
+                      testId="account-groups-sort-status"
+                    />
                   </tr>
                 </thead>
                 <tbody>
@@ -2476,6 +2544,35 @@ export default function Accounts() {
                       </td>
                       <td style={{ fontVariantNumeric: "tabular-nums" }}>
                         {formatGroupRateMultiplier(row.rateMultiplier)}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn btn-link btn-link-info"
+                          data-testid={`account-group-models-${row.accountId}-${row.groupValue}`}
+                          disabled={row.modelStatus === "pending"}
+                          title={
+                            row.modelStatus === "pending"
+                              ? "后台正在拉取该分组的模型"
+                              : row.modelStatus === "unavailable"
+                                ? "上游没有提供该分组的模型目录"
+                                : "查看该分组的模型清单"
+                          }
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setGroupModelsTarget({
+                              accountId: row.accountId,
+                              accountName: row.accountName,
+                              groupValue: row.groupValue,
+                              groupName: row.groupName,
+                              rateMultiplier: row.rateMultiplier,
+                            });
+                          }}
+                        >
+                          {row.modelStatus === "pending"
+                            ? "…"
+                            : `${row.modelCount} 个`}
+                        </button>
                       </td>
                       <td>
                         <span
@@ -4662,11 +4759,47 @@ export default function Accounts() {
                           }
                         />
                       </th>
-                      <th>连接名称</th>
+                      <SortableHeader
+                        label="连接名称"
+                        field="name"
+                        activeField={connectionsQuery.sort}
+                        direction={connectionsQuery.order}
+                        onSort={(field) =>
+                          handleConnectionHeaderSort(field, "asc")
+                        }
+                        testId="accounts-sort-name"
+                      />
                       <th>站点</th>
-                      <th>连通性</th>
-                      <th>余额</th>
-                      <th>已用</th>
+                      <SortableHeader
+                        label="连通性"
+                        field="connectivity"
+                        activeField={connectionsQuery.sort}
+                        direction={connectionsQuery.order}
+                        onSort={(field) =>
+                          handleConnectionHeaderSort(field, "asc")
+                        }
+                        testId="accounts-sort-connectivity"
+                      />
+                      <SortableHeader
+                        label="余额"
+                        field="balance"
+                        activeField={connectionsQuery.sort}
+                        direction={connectionsQuery.order}
+                        onSort={(field) =>
+                          handleConnectionHeaderSort(field, "desc")
+                        }
+                        testId="accounts-sort-balance"
+                      />
+                      <SortableHeader
+                        label="已用"
+                        field="balanceUsed"
+                        activeField={connectionsQuery.sort}
+                        direction={connectionsQuery.order}
+                        onSort={(field) =>
+                          handleConnectionHeaderSort(field, "desc")
+                        }
+                        testId="accounts-sort-balanceUsed"
+                      />
                       <th>签到</th>
                       <th
                         className="accounts-actions-col"
@@ -5149,6 +5282,11 @@ export default function Accounts() {
             toast.error(err?.message || "删除失败");
           }
         }}
+      />
+
+      <GroupModelsModal
+        target={groupModelsTarget}
+        onClose={() => setGroupModelsTarget(null)}
       />
     </div>
   );

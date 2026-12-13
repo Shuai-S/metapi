@@ -156,6 +156,9 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     proxyDebugRetentionHours: Math.max(1, Math.trunc(parseNumber(env.PROXY_DEBUG_RETENTION_HOURS, 24))),
     proxyDebugMaxBodyBytes: Math.max(1024, Math.trunc(parseNumber(env.PROXY_DEBUG_MAX_BODY_BYTES, 262_144))),
     openAiServiceTierRules: parseJsonValue(env.OPENAI_SERVICE_TIER_RULES_JSON || env.OPENAI_SERVICE_TIER_RULES),
+    // 令牌模型目录与分组快照的后台刷新周期（分钟）：列表只读落库结果，靠这两个周期保鲜。
+    accountTokenGroupRefreshIntervalMinutes: Math.max(5, Math.trunc(parseNumber(env.ACCOUNT_TOKEN_GROUP_REFRESH_INTERVAL_MINUTES, 60))),
+    accountTokenModelRefreshIntervalMinutes: Math.max(5, Math.trunc(parseNumber(env.ACCOUNT_TOKEN_MODEL_REFRESH_INTERVAL_MINUTES, 60))),
     modelAvailabilityProbeEnabled: parseBoolean(env.MODEL_AVAILABILITY_PROBE_ENABLED, false),
     modelAvailabilityProbeIntervalMs: Math.max(60_000, Math.trunc(parseNumber(env.MODEL_AVAILABILITY_PROBE_INTERVAL_MS, 30 * 60 * 1000))),
     modelAvailabilityProbeTimeoutMs: Math.max(3_000, Math.trunc(parseNumber(env.MODEL_AVAILABILITY_PROBE_TIMEOUT_MS, 15_000))),

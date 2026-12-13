@@ -16,13 +16,11 @@ import {
   isApiKeyConnection,
 } from './accountExtraConfig.js';
 import { getAccountTokenGroupSnapshotView } from './accountTokenGroupService.js';
-import { fetchModelPricingCatalog, getCachedModelPricingCatalog } from './modelPricingService.js';
 import {
-  TOKEN_MODEL_PROBE_GROUP,
-  probeTokenModelsByTokenId,
-  supportsTokenModelProbe,
-} from './accountTokenModelProbeService.js';
-import { mapWithConcurrency } from '../shared/async.js';
+  listAccountGroupModelRecords,
+  requestAccountGroupModelRefresh,
+  type AccountGroupModelRecord,
+} from './accountGroupModelService.js';
 import type { ApiTokenGroupInfo } from './platforms/base.js';
 
 type UpstreamApiToken = {
@@ -587,7 +585,7 @@ export async function listTokensWithRelations(accountId?: number) {
 
 export const ACCOUNT_TOKEN_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
 export const ACCOUNT_TOKEN_PAGE_DEFAULT_PAGE_SIZE = 20;
-export const ACCOUNT_TOKEN_PAGE_SORT_FIELDS = ['name', 'tokenGroup', 'createdAt', 'enabled'] as const;
+export const ACCOUNT_TOKEN_PAGE_SORT_FIELDS = ['name', 'tokenGroup', 'createdAt', 'updatedAt', 'enabled'] as const;
 /** 模型预览只回传前 5 个模型名，完整清单留给详情弹窗按需拉取。 */
 const ACCOUNT_TOKEN_PAGE_MODELS_PREVIEW_LIMIT = 5;
 /** LIKE 转义符统一用 '!'：MySQL 字符串字面量里反斜杠本身也是转义符，跨方言不安全。 */
@@ -646,7 +644,7 @@ function normalizeAccountTokenPageEnabled(value: unknown): boolean | undefined {
 /** 排序字段只承认真实列；模型数、倍率、健康度都是每页附带计算，进不了 SQL 白名单。 */
 function normalizeAccountTokenPageSort(value: unknown): AccountTokenPageSortField {
   const normalized = typeof value === 'string' ? value.trim() : '';
-  return ACCOUNT_TOKEN_PAGE_SORT_FIELDS.find((field) => field === normalized) ?? 'createdAt';
+  return ACCOUNT_TOKEN_PAGE_SORT_FIELDS.find((field) => field === normalized) ?? 'updatedAt';
 }
 
 function normalizeAccountTokenPageOrder(value: unknown): AccountTokenPageOrder {
@@ -692,11 +690,17 @@ function buildAccountTokenPageWhere(query: NormalizedAccountTokenPageQuery): SQL
   }
   if (query.q) {
     const pattern = `%${escapeAccountTokenLikePattern(query.q.toLowerCase())}%`;
+    // 关键词同时搜「分组下的模型」：命中模型名时列出该分组的全部令牌。
+    const modelMatch = sql`exists (select 1 from ${schema.accountGroupModels}
+      where ${schema.accountGroupModels.accountId} = ${schema.accountTokens.accountId}
+        and lower(${schema.accountGroupModels.groupValue}) = lower(coalesce(nullif(trim(${schema.accountTokens.tokenGroup}), ''), 'default'))
+        and lower(${schema.accountGroupModels.models}) like ${pattern} escape '!')`;
     const search = or(
       sql`lower(${schema.accountTokens.name}) like ${pattern} escape '!'`,
       sql`lower(coalesce(${schema.accountTokens.tokenGroup}, '')) like ${pattern} escape '!'`,
       sql`lower(${schema.accounts.username}) like ${pattern} escape '!'`,
       sql`lower(${schema.sites.name}) like ${pattern} escape '!'`,
+      modelMatch,
     );
     if (search) conditions.push(search);
   }
@@ -711,145 +715,51 @@ function resolveAccountTokenPageOrderBy(query: NormalizedAccountTokenPageQuery) 
       return [direction(schema.accountTokens.name), direction(schema.accountTokens.id)];
     case 'tokenGroup':
       return [direction(schema.accountTokens.tokenGroup), direction(schema.accountTokens.id)];
+    case 'updatedAt':
+      return [direction(schema.accountTokens.updatedAt), direction(schema.accountTokens.id)];
     case 'enabled':
       return [direction(schema.accountTokens.enabled), direction(schema.accountTokens.id)];
     default:
-      return [direction(schema.accountTokens.createdAt), direction(schema.accountTokens.id)];
+      return [direction(schema.accountTokens.updatedAt), direction(schema.accountTokens.id)];
   }
 }
 
-const ACCOUNT_TOKEN_CATALOG_FETCH_CONCURRENCY = 12;
 /**
- * 目录拉取不能拖住列表：站点走代理或上游抖动时单个请求能挂满 8 秒超时，
- * 20 行一页会等到 25 秒。这里只等一小段时间，超时就先返回 0 个模型，
- * 让后台继续把目录写进缓存，下次打开列表即可命中。
+ * 从落库的「账号 × 分组」快照里找出该令牌所属分组的那一行。
+ * 令牌里存的分组可能写成展示名，逐个候选试一次即可。
  */
-const ACCOUNT_TOKEN_CATALOG_WAIT_MS = 1200;
-/** 列表不等待目录，但后台请求本身要留足时间：慢代理下 8 秒常常不够 20 行目录。 */
-const ACCOUNT_TOKEN_CATALOG_FETCH_TIMEOUT_MS = 20000;
-/** 逐个令牌探测同样不阻塞首屏：超时就先按「暂无模型信息」渲染，后台结果进缓存。 */
-const ACCOUNT_TOKEN_PROBE_WAIT_MS = 1200;
-/** 打开模型详情时用户已在等这一屏，可以多给一点时间，避免弹窗里先空一次。 */
-const ACCOUNT_TOKEN_DETAIL_WAIT_MS = 4000;
-
-function waitWithin<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      () => {
-        clearTimeout(timer);
-        resolve(null);
-      },
-    );
-  });
-}
-
-function buildCatalogInput(row: AccountTokenPageRowSource) {
-  return {
-    site: { id: row.sites.id, url: row.sites.url, platform: row.sites.platform },
-    // apikey 连接没有 accessToken，凭证在 apiToken 上；两个都传，缺少任意一个都可能拉不到目录。
-    account: {
-      id: row.accounts.id,
-      accessToken: row.accounts.accessToken,
-      apiToken: row.accounts.apiToken,
-    },
-    modelName: '',
-  };
-}
-
-/**
- * 令牌的模型数完全由定价目录推导，而该缓存过去只在代理计费时被动填充：
- * 服务重启后目录为空，列表会整页显示 0 个模型。这里按账号去重先读缓存，
- * 未命中且账号与站点都可用时才向上游拉一次（并发受限），失败按无目录处理。
- */
-async function resolveTokenModelCatalogs(
-  rows: AccountTokenPageRowSource[],
-  waitMs: number = ACCOUNT_TOKEN_CATALOG_WAIT_MS,
-) {
-  const uniqueByAccount = new Map<number, AccountTokenPageRowSource>();
-  for (const row of rows) {
-    if (!uniqueByAccount.has(row.accounts.id)) uniqueByAccount.set(row.accounts.id, row);
+function findGroupModelRecord(
+  records: Map<string, AccountGroupModelRecord> | undefined,
+  tokenGroup: string,
+  groupInfo: ApiTokenGroupInfo | null,
+): AccountGroupModelRecord | null {
+  if (!records) return null;
+  for (const candidate of [tokenGroup, groupInfo?.value, groupInfo?.name]) {
+    const value = (candidate ?? '').trim();
+    if (!value) continue;
+    const record = records.get(value);
+    if (record) return record;
   }
-  const catalogs = new Map<number, ReturnType<typeof getCachedModelPricingCatalog>>();
-  await mapWithConcurrency(
-    [...uniqueByAccount.values()],
-    ACCOUNT_TOKEN_CATALOG_FETCH_CONCURRENCY,
-    async (row) => {
-      const input = buildCatalogInput(row);
-      const cached = getCachedModelPricingCatalog(input);
-      if (cached || row.accounts.status !== 'active' || row.sites.status !== 'active') {
-        catalogs.set(row.accounts.id, cached);
-        return null;
-      }
-      const fetched = await waitWithin(
-        fetchModelPricingCatalog(input, { timeoutMs: ACCOUNT_TOKEN_CATALOG_FETCH_TIMEOUT_MS }).catch(() => null),
-        waitMs,
-      );
-      catalogs.set(row.accounts.id, fetched);
-      return null;
-    },
-  );
-  return catalogs;
+  return null;
 }
 
-/**
- * 没有定价目录的平台（例如 sub2api）改用逐个令牌探测：拿令牌自己的 key 问上游
- * 「这个 key 能用哪些模型」。只对目录缺失的行探测，且并发受限、结果带 TTL 缓存。
- */
-async function resolveProbedTokenModels(
-  rows: AccountTokenPageRowSource[],
-  catalogByAccount: Map<number, ReturnType<typeof getCachedModelPricingCatalog>>,
-  waitMs: number = ACCOUNT_TOKEN_PROBE_WAIT_MS,
-) {
-  const candidates: Array<Parameters<typeof probeTokenModelsByTokenId>[0][number]> = [];
-  for (const row of rows) {
-    if (catalogByAccount.get(row.accounts.id)) continue;
-    if (!supportsTokenModelProbe(row.sites.platform)) continue;
-    // 站点停用时探测只会白等；账号过期不代表它的 key 失效，仍然探测。
-    if (row.sites.status !== 'active') continue;
-    candidates.push({
-      tokenId: row.account_tokens.id,
-      platform: row.sites.platform,
-      siteUrl: row.sites.url,
-      token: row.account_tokens.token,
-      group: (row.account_tokens.tokenGroup || '').trim() || 'default',
-    });
-  }
-  if (candidates.length === 0) return new Map<number, string[] | null>();
-  return (await waitWithin(probeTokenModelsByTokenId(candidates), waitMs))
-    ?? new Map<number, string[] | null>();
-}
-
-function resolveAvailableModelsForRow(
-  row: AccountTokenPageRowSource,
-  input: {
-    catalog: ReturnType<typeof getCachedModelPricingCatalog>;
-    groupInfo: ApiTokenGroupInfo | null;
-    tokenGroup: string;
-    probedModels: string[] | null | undefined;
-  },
+/** 令牌可用模型 = 该分组已落库的模型清单 ∩ 令牌允许清单。 */
+function resolveRecordAvailableModels(
+  record: AccountGroupModelRecord | null,
+  allowlist: string | null | undefined,
 ): string[] {
-  // 探测结果本身已按该令牌所属分组裁剪过，直接套允许清单即可。
-  if (input.probedModels && input.probedModels.length > 0) {
-    return resolveAccountTokenAvailableModels({
-      allowlist: row.account_tokens.modelAllowlist,
-      groupValue: TOKEN_MODEL_PROBE_GROUP,
-      models: input.probedModels.map((modelName) => ({ modelName, enableGroups: [TOKEN_MODEL_PROBE_GROUP] })),
-    });
-  }
+  if (!record || record.status !== 'ready' || record.models.length === 0) return [];
   return resolveAccountTokenAvailableModels({
-    allowlist: row.account_tokens.modelAllowlist,
-    groupValue: input.tokenGroup,
-    groupAliases: [input.groupInfo?.value, input.groupInfo?.name],
-    models: input.catalog ? input.catalog.models : null,
+    allowlist,
+    groupValue: record.groupValue,
+    models: record.models.map((modelName) => ({ modelName, enableGroups: [record.groupValue] })),
   });
 }
 
-/** 每页只做批量读取：分组快照 + 定价目录（缓存命中或按需拉取）；仅无定价接口的平台逐个令牌探测。 */
+/**
+ * 每页只读本地数据：分组快照（展示名/倍率）与「账号 × 分组」模型清单落库。
+ * 定价目录与令牌探测全部由后台任务执行，请求链路不再等上游。
+ */
 async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
   if (rows.length === 0) return [];
 
@@ -859,18 +769,10 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
     groupsByAccount.set(snapshot.accountId, snapshot.groups);
   }
   const staleAccountIds = new Set(snapshotView.staleAccountIds);
-
-  // 目录拉取与令牌探测互不依赖：探测候选只看「缓存里有没有目录」，
-  // 所以并行发出，慢站点下首屏等待时间从两段叠加变成取较长的一段。
-  const cachedCatalogByAccount = new Map<number, ReturnType<typeof getCachedModelPricingCatalog>>();
-  for (const row of rows) {
-    if (cachedCatalogByAccount.has(row.accounts.id)) continue;
-    cachedCatalogByAccount.set(row.accounts.id, getCachedModelPricingCatalog(buildCatalogInput(row)));
-  }
-  const [catalogByAccount, probedByTokenId] = await Promise.all([
-    resolveTokenModelCatalogs(rows),
-    resolveProbedTokenModels(rows, cachedCatalogByAccount),
-  ]);
+  const accountIds = [...new Set(rows.map((row) => row.accounts.id))];
+  const recordsByAccount = await listAccountGroupModelRecords(accountIds);
+  // 首次部署或新账号还没有落库结果：立刻补一轮后台刷新（内部节流），这屏先显示 pending。
+  requestAccountGroupModelRefresh(accountIds.filter((accountId) => !recordsByAccount.has(accountId)));
 
   return rows.map((row) => {
     const { token, ...tokenMeta } = row.account_tokens;
@@ -880,18 +782,11 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
     const groupInfo = groups.find((group) => (group.value || '').trim() === tokenGroup
       || (group.name || '').trim() === tokenGroup) ?? null;
     const allowlistPolicy = parseAccountTokenModelAllowlist(tokenMeta.modelAllowlist);
-    const catalog = catalogByAccount.get(accountId) ?? null;
-    const availableModels = resolveAvailableModelsForRow(row, {
-      catalog,
-      groupInfo,
-      tokenGroup,
-      probedModels: probedByTokenId.get(tokenMeta.id),
-    });
-    // 目录与探测都可能还没回来（上游慢），这时 0 只是「暂时没有」，前端据此静默重试。
-    const modelStatus = catalog
-      || (probedByTokenId.get(tokenMeta.id)?.length ?? 0) > 0
-      || allowlistPolicy.invalid
-      ? 'ready'
+    const record = findGroupModelRecord(recordsByAccount.get(accountId), tokenGroup, groupInfo);
+    const availableModels = resolveRecordAvailableModels(record, tokenMeta.modelAllowlist);
+    // pending = 该分组还没刷新过；unavailable = 上游没给出模型（无目录 / 探测被拒 / 无可用令牌）。
+    const modelStatus: 'ready' | 'pending' | 'unavailable' = record
+      ? (record.status === 'ready' ? 'ready' : 'unavailable')
       : 'pending';
 
     return {
@@ -907,6 +802,7 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
       modelCount: availableModels.length,
       modelsPreview: availableModels.slice(0, ACCOUNT_TOKEN_PAGE_MODELS_PREVIEW_LIMIT),
       modelStatus,
+      modelFetchedAt: record?.fetchedAt ?? null,
       valueStatus: resolveAccountTokenValueStatus(row.account_tokens),
       tokenMasked: maskToken(token, row.sites.platform),
       account: {
@@ -991,15 +887,12 @@ export async function listAccountTokenModelsPage(tokenId: number, input: Account
   const groups = snapshotView.snapshots.find((snapshot) => snapshot.accountId === row.accounts.id)?.groups ?? [];
   const groupInfo = groups.find((group) => (group.value || '').trim() === tokenGroup
     || (group.name || '').trim() === tokenGroup) ?? null;
-  const catalogs = await resolveTokenModelCatalogs([row], ACCOUNT_TOKEN_DETAIL_WAIT_MS);
-  const catalog = catalogs.get(row.accounts.id) ?? null;
-  const probedByTokenId = await resolveProbedTokenModels([row], catalogs, ACCOUNT_TOKEN_DETAIL_WAIT_MS);
-  const availableModels = resolveAvailableModelsForRow(row, {
-    catalog,
-    groupInfo,
-    tokenGroup,
-    probedModels: probedByTokenId.get(row.account_tokens.id),
-  }).slice().sort((left, right) => left.localeCompare(right));
+  const records = await listAccountGroupModelRecords([row.accounts.id]);
+  const record = findGroupModelRecord(records.get(row.accounts.id), tokenGroup, groupInfo);
+  if (!record) requestAccountGroupModelRefresh([row.accounts.id]);
+  const availableModels = resolveRecordAvailableModels(record, row.account_tokens.modelAllowlist)
+    .slice()
+    .sort((left, right) => left.localeCompare(right));
 
   const q = typeof input.q === 'string' ? input.q.trim().toLowerCase() : '';
   const matched = q ? availableModels.filter((name) => name.toLowerCase().includes(q)) : availableModels;
@@ -1018,6 +911,9 @@ export async function listAccountTokenModelsPage(tokenId: number, input: Account
     groupRatio: groupInfo?.rateMultiplier ?? null,
     stale: snapshotView.staleAccountIds.includes(row.accounts.id) || groups.length === 0,
     allowlistInvalid: allowlistPolicy.invalid,
+    modelStatus: record ? (record.status === 'ready' ? 'ready' : 'unavailable') : 'pending',
+    modelFetchedAt: record?.fetchedAt ?? null,
+    modelErrorMessage: record?.errorMessage ?? null,
     items,
     total: matched.length,
     page,

@@ -28,8 +28,8 @@ import type {
   ToolbarFilter,
   ToolbarMoreItem,
   ToolbarSearch,
-  ToolbarSort,
 } from './accounts/ListToolbar.js';
+import SortableHeader, { resolveSortClick } from '../components/SortableHeader.js';
 import {
   buildTokenPageQuery,
   readTokenListQuery,
@@ -46,7 +46,7 @@ type SyncStatus = 'success' | 'skipped' | 'failed';
 export type TokensEmbeddedToolbar = {
   search: ToolbarSearch;
   filters: ToolbarFilter[];
-  sort: ToolbarSort;
+  /** 排序已改为表头点击，工具栏不再有排序下拉。 */
   more?: { items: ToolbarMoreItem[] };
   summary?: React.ReactNode;
   primary?: { label: string; onClick: () => void; testId?: string };
@@ -310,6 +310,16 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
     const nextSearch = writeTokenListQuery(location.search, patch, { resetPage: false });
     navigate({ search: nextSearch }, { replace: true });
   }, [location.search, navigate]);
+
+  // 表头点击排序：换列用该列首点方向，同列翻转方向。
+  const handleTokenSort = useCallback((field: string, firstDirection: 'asc' | 'desc') => {
+    const next = resolveSortClick(
+      { field: tokenQuery.sort, direction: tokenQuery.order },
+      field,
+      firstDirection,
+    );
+    updateTokenQuery({ sort: next.field as TokenPageSort, order: next.direction });
+  }, [tokenQuery.order, tokenQuery.sort, updateTokenQuery]);
 
   const load = useCallback(async (options: { silent?: boolean } = {}) => {
     const silent = options.silent === true;
@@ -1036,7 +1046,7 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
     search: {
       value: tokenQuery.q,
       onChange: (next) => updateTokenQuery({ q: next }),
-      placeholder: '搜索令牌名称 / 分组 / 账号 / 站点',
+      placeholder: '搜索令牌名称 / 分组 / 账号 / 站点 / 模型',
       testId: 'tokens-search-input',
       mobileTestId: 'tokens-mobile-search-input',
     },
@@ -1070,19 +1080,6 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
         testId: 'tokens-enabled-filter',
       },
     ],
-    sort: {
-      value: tokenQuery.sort,
-      options: [
-        { value: 'name', label: '名称' },
-        { value: 'tokenGroup', label: '分组' },
-        { value: 'createdAt', label: '创建时间' },
-        { value: 'enabled', label: '状态' },
-      ],
-      onChange: (next) => updateTokenQuery({ sort: next as TokenPageSort }),
-      direction: tokenQuery.order,
-      onDirectionChange: (next) => updateTokenQuery({ order: next }),
-      testId: 'tokens-sort',
-    },
     more: {
       items: [
         {
@@ -1625,16 +1622,44 @@ export function TokensPanel({ embedded = false, onEmbeddedToolbarChange }: Token
                     onChange={(e) => selectVisibleTokens(e.target.checked)}
                   />
                 </th>
-                <th>令牌名称</th>
+                <SortableHeader
+                  label="令牌名称"
+                  field="name"
+                  activeField={tokenQuery.sort}
+                  direction={tokenQuery.order}
+                  onSort={(field) => handleTokenSort(field, 'asc')}
+                  testId="tokens-sort-name"
+                />
                 <th>令牌值</th>
                 <th className="token-site-cell">来源站点</th>
                 <th>账号</th>
-                <th>分组</th>
+                <SortableHeader
+                  label="分组"
+                  field="tokenGroup"
+                  activeField={tokenQuery.sort}
+                  direction={tokenQuery.order}
+                  onSort={(field) => handleTokenSort(field, 'asc')}
+                  testId="tokens-sort-tokenGroup"
+                />
                 <th>倍率</th>
                 <th>模型数</th>
-                <th>状态</th>
+                <SortableHeader
+                  label="状态"
+                  field="enabled"
+                  activeField={tokenQuery.sort}
+                  direction={tokenQuery.order}
+                  onSort={(field) => handleTokenSort(field, 'asc')}
+                  testId="tokens-sort-enabled"
+                />
                 <th>默认</th>
-                <th>更新时间</th>
+                <SortableHeader
+                  label="更新时间"
+                  field="updatedAt"
+                  activeField={tokenQuery.sort}
+                  direction={tokenQuery.order}
+                  onSort={(field) => handleTokenSort(field, 'desc')}
+                  testId="tokens-sort-updatedAt"
+                />
                 <th className="token-table-actions-col" style={{ textAlign: 'right' }}>操作</th>
               </tr>
             </thead>
