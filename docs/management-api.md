@@ -313,6 +313,11 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/sites" \
 - `accounts`：当前全部账号，以及关联站点、凭证模式、能力信息、今日花费、运行健康状态等聚合字段
 - `sites`：前端常用的站点列表快照
 
+带 `?view=management` 时返回管理视图投影：`accounts` 的每一项额外包含
+`authRecovery`（运行期恢复状态，可为 `null`）和 `credential`
+（`hasSessionToken` / `hasApiToken` / `hasPassword` 三个布尔位），并且**不返回任何凭据原文**。
+该视图会强制刷新快照，响应带 `Cache-Control: no-store`。
+
 示例：
 
 ```bash
@@ -495,7 +500,7 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
 
 常见失败：
 
-- `400` + `requiresVerification: true`：凭证还没有通过验证，建议先调用 `/api/accounts/verify-token`
+- `400` + `requiresVerification: true`：凭证还没有通过验证。脚本**必须处理**这个返回：先调用 `/api/accounts/verify-token`（或补齐 `platformUserId`）再重试，不要把它当作可忽略的软错误继续入库
 - `400`：`siteId` 不存在、Token 为空、凭证类型与 `credentialMode` 不匹配
 
 > [!TIP]
@@ -511,10 +516,16 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts" \
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
+| `expectedIdentityRevision` | `number` | 否 | 乐观并发校验；与账号当前身份代次不一致时返回 `409` |
 | `accessToken` | `string` | 是 | 新的 Session Token |
 | `platformUserId` | `number` | 否 | 覆盖或补充平台用户 ID |
 | `refreshToken` | `string` | 否 | `sub2api` 会话可附带 |
 | `tokenExpiresAt` | `number \| string` | 否 | `sub2api` 会话过期时间戳 |
+
+行为约定：
+
+- 成功后 `identityRevision` 递增 1，旧代次的后台任务与旧令牌随即失效。
+- 状态为 `disabled` 的连接换 Token 后**仍保持 `disabled`**；`expired` 及其它状态恢复为 `active`。换 Token 不会越权启用已停用的连接。
 
 示例：
 
@@ -533,11 +544,281 @@ curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts/1/rebind-session" \
 ```json
 {
   "success": true,
+  "account": { "id": 1, "identityRevision": 4 },
   "tokenType": "session",
   "credentialMode": "session",
-  "apiTokenFound": true
+  "capabilities": { "canCheckin": true, "canRefreshBalance": true, "proxyOnly": false },
+  "apiTokenFound": true,
+  "identityChanged": true,
+  "identityRevision": 4
 }
 ```
+
+常见失败：
+
+- `400` + `{"success": false, "message": "请提供新的 Session Token"}`：`accessToken` 为空
+- `404` + `{"success": false, "message": "账号不存在"}`
+- `409` + `{"success": false, "message": "连接身份已变更，请重新读取并验证"}`：`expectedIdentityRevision` 与当前代次不一致，需要重新读取账号后再提交
+- `400` + `{"success": false, "message": ...}`：Token 验证失败，`message` 里带可操作的提示
+
+### 5. 更新账号
+
+`PUT /api/accounts/:id`
+
+只提交要改的字段，其余字段保持不变。请求体字段：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `expectedIdentityRevision` | `number` | 否 | 乐观并发校验；不一致时返回 `409` |
+| `username` | `string` | 否 | 显示用用户名 |
+| `password` | `string` | 否 | 提交后触发一次真实登录；需要可确定登录账号，否则 `400` |
+| `remark` | `string \| null` | 否 | 备注；传 `null` 表示清空 |
+| `displayName` | `string` | 否 | 展示名（最长 120） |
+| `note` | `string` | 否 | 备注文本（最长 2000） |
+| `accessToken` | `string` | 否 | 新的 Session Token |
+| `apiToken` | `string` | 否 | 新的 API Key |
+| `status` | `string` | 否 | **仅支持 `active` / `disabled`** |
+| `checkinEnabled` | `boolean` | 否 | 是否开启签到 |
+| `unitCost` | `number \| null` | 否 | 单位成本 |
+| `credentialMode` | `string` | 否 | `session` / `apikey` |
+| `extraConfig` | `object \| string` | 否 | 额外配置（`platformUserId`、`proxyUrl` 等） |
+| `refreshToken` | `string` | 否 | `sub2api` 会话可附带 |
+| `tokenExpiresAt` | `number \| string` | 否 | `sub2api` 会话过期时间戳 |
+| `isPinned` / `sortOrder` | `boolean` / `number` | 否 | 列表展示顺序 |
+| `proxyUrl` | `string \| null` | 否 | 账号级代理地址 |
+
+`status` 契约：
+
+- 只接受 `active` 与 `disabled`。传 `expired` 或任何其它值返回 `400`，`message` 为 `Invalid status. Expected active or disabled.`
+- `expired` 只是读路径上的历史状态（历史数据可能仍是 `expired`，接口照常返回），**不能通过本接口写回**。
+
+启用前置条件：
+
+- `disabled` → `active` 时，账号必须已经持有可用的 Session Token 或 API Key；两者都没有、且本次也没有携带密码触发真登录，返回 `400` + `{"message": "缺少有效凭证，请先更换凭据"}`。
+- 对状态为 `expired` 的连接显式提交 `status: "active"`，返回 `409` + `{"message": "该连接已过期，请重新授权后再启用"}`。请改走 `rebind-session`、密码重绑或 `identity-change` 重新授权。
+- 只改名、改备注、改签到开关等不涉及启用的更新仍然成功；服务端不会把这些更新里的 status 静默改回 `expired`。
+
+路由重建只在凭据、状态或代理可见面发生变化且最终状态为 `active` 时执行，其余更新不触发重建。
+
+示例：
+
+```bash
+curl -sS -X PUT "${METAPI_ADMIN_BASE_URL}/api/accounts/1" \
+  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "status": "disabled",
+    "remark": "临时下线维护",
+    "expectedIdentityRevision": 3
+  }'
+```
+
+成功响应：默认返回更新后的账号行；带 `?view=management` 时返回
+
+```json
+{ "success": true, "id": 1, "identityRevision": 3 }
+```
+
+常见失败：
+
+- `400` + `{"message": "Invalid status. Expected active or disabled."}`
+- `400` + `{"message": "缺少有效凭证，请先更换凭据"}`
+- `400` + `{"message": "Password login requires username."}`：携带了 `password` 但无法确定登录账号
+- `404` + `{"message": "account not found"}`
+- `409` + `{"success": false, "message": "连接身份已变更，请重新读取并验证"}`
+- `409` + `{"message": "该连接已过期，请重新授权后再启用"}`
+
+### 6. 密码重绑
+
+`POST /api/accounts/:id/rebind-password`
+
+用于密码变更或需要重新走一次账号密码登录时。请求体字段：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `expectedIdentityRevision` | `number` | 否 | 乐观并发校验；不一致时返回 `409` |
+| `username` | `string` | 否 | 登录账号；省略时用账号已保存的登录账号 |
+| `password` | `string` | 否 | 新密码；省略时用已保存的加密密码 |
+
+行为约定：
+
+- 成功后 `identityRevision` 递增 1，语义与 `PUT /api/accounts/:id`、`rebind-session`、`identity-change` 一致；旧代次的令牌会被迁移到新代次，旧的后台操作随即失效。
+- 状态为 `disabled` 的连接保持 `disabled`，其余状态（含 `expired`）恢复为 `active`：密码登录本身就是一次重新授权。
+- 凭据模式变为 `session`，并刷新余额与模型；`disabled` 账号不触发路由重建。
+
+示例：
+
+```bash
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts/1/rebind-password" \
+  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{ "password": "new-password", "expectedIdentityRevision": 3 }'
+```
+
+成功响应示例：
+
+```json
+{
+  "success": true,
+  "account": { "id": 1, "identityRevision": 4 },
+  "tokenType": "session",
+  "credentialMode": "session",
+  "apiTokenFound": true,
+  "refreshedBalance": true,
+  "refreshedModels": true
+}
+```
+
+常见失败：
+
+- `404` + `{"success": false, "message": "账号不存在"}`
+- `409` + `{"success": false, "message": "连接身份已变更，请重新读取并验证"}`：`expectedIdentityRevision` 与当前代次不一致
+- `400` + `{"success": false, "message": "没有可用的已保存密码，请输入账号密码"}`：既没有传密码也没有可用的已保存密码
+- `400` + `{"success": false, "message": "登录账号已变更，请重新输入密码"}`：改了登录账号但没带密码
+- `400` + `{"success": false, "message": ..., "shieldBlocked": true}`：登录被防护盾拦截，需要人工介入
+
+### 7. 登录并创建账号
+
+`POST /api/accounts/login`
+
+用站点账号密码登录，登录成功后落库为连接；同一站点同一身份已存在连接时复用该连接。请求体字段：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `siteId` | `number` | 是 | 目标站点 ID |
+| `username` | `string` | 是 | 登录账号 |
+| `password` | `string` | 是 | 登录密码 |
+| `accountId` | `number` | 否 | 指定要复用的已存在连接 |
+| `remark` | `string \| null` | 否 | 备注 |
+| `status` | `string` | 否 | **仅支持 `active` / `disabled`**，默认 `active` |
+| `checkinEnabled` | `boolean` | 否 | 默认 `true` |
+| `displayName` | `string` | 否 | 展示名（最长 120） |
+| `note` | `string` | 否 | 备注文本（最长 2000） |
+| `isPinned` / `sortOrder` | `boolean` / `number` | 否 | 列表展示顺序 |
+| `unitCost` | `number \| null` | 否 | 单位成本 |
+| `proxyUrl` | `string \| null` | 否 | 账号级代理地址 |
+
+示例：
+
+```bash
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts/login" \
+  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{ "siteId": 1, "username": "alice", "password": "secret", "status": "active" }'
+```
+
+成功响应示例：
+
+```json
+{
+  "success": true,
+  "account": { "id": 1, "identityRevision": 1 },
+  "apiTokenFound": true,
+  "tokenCount": 2,
+  "reusedAccount": false
+}
+```
+
+`?view=management` 时只返回 `{"success": true, "account": {"id": 1, "identityRevision": 1}, "tokenCount": 2, "reusedAccount": false}`。
+
+常见失败：
+
+- `400` + `{"success": false, "message": ...}`：请求体校验失败（`siteId` / `username` / `password` 缺失或类型不对）
+- 登录失败时返回 `{ "success": false, "message": ..., "shieldBlocked": boolean }`，`shieldBlocked` 为 `true` 表示被防护盾拦截
+- `409` + `{"success": false, "message": "登录已提交，但连接身份随后再次变更，请重新读取"}`：登录期间有并发身份变更
+
+### 8. 迁移连接身份
+
+`POST /api/accounts/:id/identity-change`
+
+把一个连接迁移到另一个站点或另一份凭据，服务端会先验证目标凭据，验证通过才提交。请求体字段：
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `siteId` | `number` | 是 | 目标站点 ID（必须存在且未停用） |
+| `credentialMode` | `string` | 是 | `session` / `apikey` |
+| `accessToken` | `string` | 是 | 目标凭据（Session Token 或 API Key） |
+| `platformUserId` | `number` | 否 | 目标平台用户 ID |
+| `proxyUrl` | `string \| null` | 否 | 验证时使用的代理地址 |
+| `expectedRevision` | `number` | 是 | 当前身份代次 |
+| `operationKey` | `string` | 是 | UUID；相同 key 的重复提交直接返回首次结果，用于重试幂等 |
+
+示例：
+
+```bash
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts/1/identity-change" \
+  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "siteId": 2,
+    "credentialMode": "session",
+    "accessToken": "session=target",
+    "platformUserId": 1001,
+    "expectedRevision": 3,
+    "operationKey": "8f0f6f0e-5f2b-4a63-9a2e-2a1f0f0f0f0f"
+  }'
+```
+
+成功响应示例：
+
+```json
+{
+  "committed": true,
+  "resourceId": 1,
+  "revision": 4,
+  "quarantinedTokens": 2,
+  "disabledChannels": 1,
+  "detachedOAuthUnits": 0,
+  "coverage": "pending"
+}
+```
+
+常见失败：
+
+- `400` + `{"message": "身份变更参数无效"}`：请求体校验失败
+- `400` + `{"message": "目标平台不支持此连接方式"}` / `{"message": "代理地址无效"}`
+- `404` + `{"message": "连接不存在"}`
+- `409` + `{"message": "连接身份已变更，请重新读取并验证"}`
+- `409` + `{"message": "目标站点不存在或已停用"}`
+- `422` + `{"message": "目标 API Key 未返回可用模型，身份未变更"}` / `{"message": "目标凭据未通过 Session 验证，身份未变更"}`
+
+### 9. 创建前置查重
+
+`GET /api/accounts/lookup?siteId=:siteId&platformUserId=:platformUserId`
+
+在创建连接前查重：同一站点 + 同一平台身份是否已经有连接。两个查询参数都是必填的正整数。
+
+```bash
+curl -sS "${METAPI_ADMIN_BASE_URL}/api/accounts/lookup?siteId=1&platformUserId=1001" \
+  -H "Authorization: Bearer ${METAPI_AUTH_TOKEN}"
+```
+
+响应里 `matches` 是命中的连接，未命中时为空数组：
+
+```json
+{
+  "success": true,
+  "matches": [
+    {
+      "id": 1,
+      "username": "alice",
+      "status": "active",
+      "credentialMode": "session",
+      "identityRevision": 3,
+      "siteId": 1,
+      "balance": 12.34,
+      "platformUserId": 1001,
+      "authRecoveryState": "healthy"
+    }
+  ]
+}
+```
+
+约定：
+
+- 已停用的连接也会被查出来（`status: "disabled"`），脚本据此决定是复用还是先启用。
+- 响应只给连接元信息，**不返回任何凭据原文**；`authRecoveryState` 在没有恢复记录时为 `null`。
+- 参数缺失或不是正整数时返回 `400` + `{"success": false, "message": "siteId 无效"}` 或 `{"success": false, "message": "platformUserId 无效"}`。
 
 ## OAuth 接口
 
