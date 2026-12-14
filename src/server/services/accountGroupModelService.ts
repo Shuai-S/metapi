@@ -1,11 +1,19 @@
-import { and, eq, inArray, notInArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { config } from '../config.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { mapWithConcurrency } from '../shared/async.js';
 import { errorMessage } from '../shared/errors.js';
 import { loadAccountTokenGroupSnapshotIndex, type AccountSiteRow } from './accountTokenGroupSnapshot.js';
 import { listAccountTokenGroupModels } from './accountTokenModelPolicy.js';
-import { probeTokenModelsByTokenId, supportsTokenModelProbe } from './accountTokenModelProbeService.js';
+import {
+  probeTokenModelsByTokenId,
+  supportsTokenModelProbe,
+  type TokenModelProbeOutcome,
+} from './accountTokenModelProbeService.js';
+import {
+  listAccountTokenGroupCatalogs,
+  type AccountTokenGroupCatalogRow,
+} from './accountTokenGroupCatalogService.js';
 import { fetchModelPricingCatalog } from './modelPricingService.js';
 import type { ApiTokenGroupInfo } from './platforms/base.js';
 
@@ -187,18 +195,27 @@ async function listTokenRowsByAccount(accountIds: readonly number[]): Promise<Ma
   return map;
 }
 
+/**
+ * 刷新目标只取分组目录里 active 的行（I1/I3）：目录是唯一真值来源，
+ * 令牌上的 token_group 只是绑定引用，绝不能反过来生产刷新目标。
+ * 目录里没有的组只能等目录恢复或人工重绑，绝不在这里凭空探测。
+ */
 function resolveGroupTargets(
-  groups: readonly ApiTokenGroupInfo[],
-  tokens: readonly TokenGroupRow[],
+  catalogRows: readonly AccountTokenGroupCatalogRow[],
 ): { values: string[]; infoByValue: Map<string, ApiTokenGroupInfo> } {
   const infoByValue = new Map<string, ApiTokenGroupInfo>();
-  for (const group of groups) {
-    const value = (group.value || '').trim();
-    if (value) infoByValue.set(value, group);
+  for (const row of catalogRows) {
+    if (row.status !== 'active') continue;
+    const value = (row.groupValue || '').trim();
+    if (!value) continue;
+    infoByValue.set(value, {
+      value,
+      name: (row.name || '').trim() || value,
+      description: row.description ?? undefined,
+      rateMultiplier: row.rateMultiplier ?? undefined,
+    });
   }
-  const values = new Set<string>(infoByValue.keys());
-  for (const token of tokens) values.add(normalizeGroupValue(token.tokenGroup));
-  return { values: [...values], infoByValue };
+  return { values: [...infoByValue.keys()], infoByValue };
 }
 
 function isRecordFresh(record: AccountGroupModelRecord, now: number, ttlMs: number): boolean {
@@ -228,7 +245,7 @@ function buildCatalogInput(row: AccountSiteRow) {
 async function persistRecords(
   row: AccountSiteRow,
   records: AccountGroupModelRecord[],
-  targetGroups: readonly string[],
+  retiredGroups: readonly string[],
 ): Promise<void> {
   const nowIso = new Date().toISOString();
   for (const record of records) {
@@ -278,12 +295,15 @@ async function persistRecords(
     }).run();
   }
 
-  // 分组已从上游消失时清掉旧行，否则令牌页会一直显示已不存在分组的历史模型数。
-  const scope = eq(schema.accountGroupModels.accountId, row.accounts.id);
-  const where = targetGroups.length > 0
-    ? and(scope, notInArray(schema.accountGroupModels.groupValue, [...targetGroups]))
-    : scope;
-  await db.delete(schema.accountGroupModels).where(where).run();
+  // 只清「目录已判定 retired」的旧行（I5：目录只增不删，模型行也只随 retired 退场）；
+  // missing 仍有复活可能，历史模型数必须留着，删了页面就会把「暂时缺席」显示成 0。
+  if (retiredGroups.length === 0) return;
+  await db.delete(schema.accountGroupModels)
+    .where(and(
+      eq(schema.accountGroupModels.accountId, row.accounts.id),
+      inArray(schema.accountGroupModels.groupValue, [...retiredGroups]),
+    ))
+    .run();
 }
 type GroupModelResolution = Omit<AccountGroupModelRecord, 'accountId' | 'groupValue'>;
 type GroupModelOutcome = Omit<GroupModelResolution, 'fetchedAt'> & { status: Exclude<AccountGroupModelStatus, 'stale'> };
@@ -314,7 +334,7 @@ async function resolveByTokenProbe(
       token: candidate.token.token,
       group: candidate.groupValue,
     })))
-    : new Map<number, string[] | null>();
+    : new Map<number, TokenModelProbeOutcome>();
   for (const groupValue of pending) {
     const candidate = candidates.find((item) => item.groupValue === groupValue);
     if (!candidate) {
@@ -326,13 +346,17 @@ async function resolveByTokenProbe(
       });
       continue;
     }
-    const models = probed.get(candidate.token.id);
+    const probedOutcome = probed.get(candidate.token.id) ?? null;
+    const models = probedOutcome?.models ?? null;
     if (!models || models.length === 0) {
       outcomes.set(groupValue, {
         models: [],
         status: 'failed',
         source: 'probe',
-        errorMessage: '上游未返回该分组的模型',
+        // 探测失败原因（HTTP 状态码 + 响应片段，如「HTTP 403：INSUFFICIENT_BALANCE」）直接落库，
+        // 否则线上 148 个令牌会统一显示「上游未返回该分组的模型」，无法区分额度不足与被封禁。
+        errorMessage: probedOutcome?.errorMessage
+          ?? (probedOutcome ? `上游模型目录为空（分组 ${groupValue}）` : '上游未返回该分组的模型'),
       });
       continue;
     }
@@ -376,7 +400,21 @@ async function resolveByPricingCatalog(
       groupAliases: [info?.name],
       models: catalog.models,
     });
-    outcomes.set(groupValue, { models: sortModels(models), status: 'ready', source: 'pricing', errorMessage: null });
+    const sorted = sortModels(models);
+    if (sorted.length > 0) {
+      outcomes.set(groupValue, { models: sorted, status: 'ready', source: 'pricing', errorMessage: null });
+      continue;
+    }
+    // 空模型集合一律不得 ready：否则页面会显示「启用/正常但 0 个模型」，
+    // 把「目录里没有这个分组」谎报成「这个分组正常可用」。
+    outcomes.set(groupValue, {
+      models: [],
+      status: 'failed',
+      source: 'pricing',
+      errorMessage: catalog.models.length === 0
+        ? `上游模型目录为空（分组 ${groupValue}）`
+        : `上游模型目录中没有分组 ${groupValue} 的模型`,
+    });
   }
   return outcomes;
 }
@@ -406,14 +444,14 @@ async function refreshOneAccount(
   row: AccountSiteRow,
   input: {
     tokens: TokenGroupRow[];
-    groups: readonly ApiTokenGroupInfo[];
+    catalog: readonly AccountTokenGroupCatalogRow[];
     existing: Map<string, AccountGroupModelRecord>;
     force: boolean;
     now: number;
     ttlMs: number;
   },
 ): Promise<AccountGroupModelRecord[]> {
-  const { values: targetGroups, infoByValue } = resolveGroupTargets(input.groups, input.tokens);
+  const { values: targetGroups, infoByValue } = resolveGroupTargets(input.catalog);
   if (targetGroups.length === 0) return [];
 
   const pending = input.force
@@ -460,13 +498,14 @@ async function runRefresh(options: {
   const startedAt = Date.now();
   const now = options.now ?? startedAt;
   const ttlMs = resolveAccountGroupModelTtlMs();
-  const { rows: eligibleRows, snapshotByAccountId } = await loadAccountTokenGroupSnapshotIndex({ accountIds: options.accountIds });
+  const { rows: eligibleRows } = await loadAccountTokenGroupSnapshotIndex({ accountIds: options.accountIds });
   // 站点停用时不发上游请求：旧结果继续展示，等站点恢复后再刷新。
   const rows = eligibleRows.filter((row) => row.sites.status === 'active');
   const accountIds = rows.map((row) => row.accounts.id);
-  const [tokensByAccount, existingByAccount] = await Promise.all([
+  const [tokensByAccount, existingByAccount, catalogByAccount] = await Promise.all([
     listTokenRowsByAccount(accountIds),
     listAccountGroupModelRecords(accountIds),
+    listAccountTokenGroupCatalogs(accountIds),
   ]);
 
   let refreshedAccounts = 0;
@@ -479,19 +518,19 @@ async function runRefresh(options: {
   await mapWithConcurrency(rows, ACCOUNT_GROUP_MODEL_REFRESH_CONCURRENCY, async (row) => {
     const accountId = row.accounts.id;
     try {
-      const groups = snapshotByAccountId.get(accountId)?.groups ?? [];
+      const catalog = catalogByAccount.get(accountId) ?? [];
       const tokens = tokensByAccount.get(accountId) ?? [];
-      const { values: targetGroups } = resolveGroupTargets(groups, tokens);
+      const retiredGroups = catalog.filter((item) => item.status === 'retired').map((item) => item.groupValue);
       const records = await refreshOneAccount(row, {
         tokens,
-        groups,
+        catalog,
         existing: existingByAccount.get(accountId) ?? new Map(),
         force: options.force === true,
         now,
         ttlMs,
       });
       if (records.length === 0) return null;
-      await persistRecords(row, records, targetGroups);
+      await persistRecords(row, records, retiredGroups);
       refreshedAccounts += 1;
       writtenGroups += records.length;
       for (const record of records) {

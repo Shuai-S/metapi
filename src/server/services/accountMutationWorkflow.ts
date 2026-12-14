@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { errorMessage } from '../shared/errors.js';
 import { refreshBalance } from './balanceService.js';
+import { rebindAccountTokensForAccount } from './accountTokenGroupCatalogService.js';
 import {
   ensureDefaultTokenForAccount,
   syncTokensFromUpstream,
@@ -200,6 +201,9 @@ export async function convergeAccountMutation(input: {
       result.rebuiltRoutes = true;
     }
   }
+
+  // 令牌行/分组原文一变，绑定派生列就重算一次；失败不影响主流程（下次同步或目录刷新会再修）。
+  await runStep('rebindAccountTokensForAccount', () => rebindAccountTokensForAccount(input.accountId));
 
   return result;
 }

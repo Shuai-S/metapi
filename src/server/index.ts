@@ -80,6 +80,10 @@ import {
   startAccountTokenSyncScheduler,
   stopAccountTokenSyncScheduler,
 } from './services/accountTokenSyncScheduler.js';
+import {
+  backfillAccountTokenGroupCatalog,
+  rebindAllAccountTokens,
+} from './services/accountTokenGroupCatalogService.js';
 import { startUpdateCenterPolling, stopUpdateCenterPolling } from './services/updateCenterPollingService.js';
 import {
   startAdminSnapshotWarmScheduler,
@@ -303,6 +307,12 @@ startSub2ApiManagedRefreshScheduler();
 startAccountRecoveryScheduler();
 startManagedSessionRefreshScheduler();
 startAccountTokenGroupRefreshScheduler();
+// 升级后补齐目录行：只补不存在的行，幂等；失败不阻塞启动。
+backfillAccountTokenGroupCatalog()
+  .then(() => rebindAllAccountTokens())
+  .catch((error: unknown) => {
+  console.warn(`Failed to backfill token group catalog: ${errorMessage(error, 'unknown error')}`);
+});
 startAccountGroupModelRefreshScheduler();
 startAccountTokenSyncScheduler();
 startUpdateCenterPolling();

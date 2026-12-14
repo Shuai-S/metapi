@@ -1,4 +1,4 @@
-import { ApiTokenInfo, selectApiTokenKey, BasePlatformAdapter, CheckinResult, BalanceInfo, CreateApiTokenOptions, type PlatformDetectionContext } from './base.js';
+import { ApiTokenInfo, selectApiTokenKey, BasePlatformAdapter, CheckinResult, BalanceInfo, CreateApiTokenOptions, type ApiTokenCreateResult, type PlatformDetectionContext } from './base.js';
 import {
   buildOneApiTokenPayload,
   checkinOneApi,
@@ -7,6 +7,7 @@ import {
   normalizeOneApiTokens,
   parseOneApiBalance,
   readOneApiGroupMapKeys,
+  readOneApiCreatedTokenId,
   readOneApiTokenItems,
   resolveGroupFetchErrorMessage,
 } from './oneApiProtocol.js';
@@ -95,14 +96,15 @@ export class OneApiAdapter extends BasePlatformAdapter {
     accessToken: string,
     _platformUserId?: number,
     options?: CreateApiTokenOptions,
-  ): Promise<boolean> {
+  ): Promise<boolean | ApiTokenCreateResult> {
     try {
       const res = await this.fetchJson<any>(`${baseUrl}/api/token/`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${accessToken}` },
         body: JSON.stringify(buildOneApiTokenPayload(options)),
       });
-      return !!res?.success;
+      if (!res?.success) return false;
+      return { ok: true, upstreamId: readOneApiCreatedTokenId(res) };
     } catch {
       return false;
     }

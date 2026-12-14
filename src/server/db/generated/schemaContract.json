@@ -70,6 +70,142 @@
         }
       }
     },
+    "account_token_groups": {
+      "columns": {
+        "id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": true
+        },
+        "account_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "site_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "group_value": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "upstream_group_id": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "name": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "description": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "rate_multiplier": {
+          "logicalType": "real",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "status": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'active'",
+          "primaryKey": false
+        },
+        "origin": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'upstream'",
+          "primaryKey": false
+        },
+        "missing_rounds": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "first_seen_at": {
+          "logicalType": "datetime",
+          "notNull": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        },
+        "last_seen_at": {
+          "logicalType": "datetime",
+          "notNull": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        },
+        "last_refresh_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "provision_state": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'none'",
+          "primaryKey": false
+        },
+        "provision_token_id": {
+          "logicalType": "integer",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "provisioned_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "provision_attempts": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "provision_next_retry_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "provision_error": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "created_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        },
+        "updated_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        }
+      }
+    },
     "account_tokens": {
       "columns": {
         "id": {
@@ -160,6 +296,18 @@
           "logicalType": "text",
           "notNull": true,
           "defaultValue": "'active'",
+          "primaryKey": false
+        },
+        "group_ref_id": {
+          "logicalType": "integer",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "binding_status": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'unbound'",
           "primaryKey": false
         }
       }
@@ -2878,6 +3026,33 @@
       "unique": false
     },
     {
+      "name": "account_token_groups_account_group_unique",
+      "table": "account_token_groups",
+      "columns": [
+        "account_id",
+        "group_value"
+      ],
+      "unique": true
+    },
+    {
+      "name": "account_token_groups_account_status_idx",
+      "table": "account_token_groups",
+      "columns": [
+        "account_id",
+        "status"
+      ],
+      "unique": false
+    },
+    {
+      "name": "account_token_groups_provision_state_idx",
+      "table": "account_token_groups",
+      "columns": [
+        "account_id",
+        "provision_state"
+      ],
+      "unique": false
+    },
+    {
       "name": "account_tokens_account_enabled_idx",
       "table": "account_tokens",
       "columns": [
@@ -2887,10 +3062,27 @@
       "unique": false
     },
     {
+      "name": "account_tokens_account_group_ref_idx",
+      "table": "account_tokens",
+      "columns": [
+        "account_id",
+        "group_ref_id"
+      ],
+      "unique": false
+    },
+    {
       "name": "account_tokens_account_id_idx",
       "table": "account_tokens",
       "columns": [
         "account_id"
+      ],
+      "unique": false
+    },
+    {
+      "name": "account_tokens_binding_status_idx",
+      "table": "account_tokens",
+      "columns": [
+        "binding_status"
       ],
       "unique": false
     },
@@ -3720,6 +3912,14 @@
       ]
     },
     {
+      "name": "account_token_groups_account_group_unique",
+      "table": "account_token_groups",
+      "columns": [
+        "account_id",
+        "group_value"
+      ]
+    },
+    {
       "name": "admin_snapshots_namespace_key_unique",
       "table": "admin_snapshots",
       "columns": [
@@ -3892,6 +4092,17 @@
       "onDelete": "CASCADE"
     },
     {
+      "table": "account_token_groups",
+      "columns": [
+        "account_id"
+      ],
+      "referencedTable": "accounts",
+      "referencedColumns": [
+        "id"
+      ],
+      "onDelete": "CASCADE"
+    },
+    {
       "table": "account_tokens",
       "columns": [
         "account_id"
@@ -3901,6 +4112,17 @@
         "id"
       ],
       "onDelete": "CASCADE"
+    },
+    {
+      "table": "account_tokens",
+      "columns": [
+        "group_ref_id"
+      ],
+      "referencedTable": "account_token_groups",
+      "referencedColumns": [
+        "id"
+      ],
+      "onDelete": "NO ACTION"
     },
     {
       "table": "accounts",

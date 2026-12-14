@@ -206,4 +206,64 @@ describe('schema artifact generator', () => {
 
     expect(() => generateDialectArtifacts(current, previous)).toThrow(/non-additive schema diff/i);
   });
+
+  it('inlines single-column foreign keys when a column is added to an existing sqlite table', () => {
+    const previousContract: SchemaContract = {
+      tables: {
+        account_tokens: {
+          columns: {
+            id: makeColumn({ logicalType: 'integer', notNull: true, primaryKey: true }),
+            account_id: makeColumn({ logicalType: 'integer', notNull: true }),
+          },
+        },
+        account_token_groups: {
+          columns: {
+            id: makeColumn({ logicalType: 'integer', notNull: true, primaryKey: true }),
+          },
+        },
+      },
+      indexes: [],
+      uniques: [],
+      foreignKeys: [
+        {
+          table: 'account_tokens',
+          columns: ['account_id'],
+          referencedTable: 'accounts',
+          referencedColumns: ['id'],
+          onDelete: 'cascade',
+        },
+      ],
+    };
+    const currentContract: SchemaContract = {
+      ...previousContract,
+      tables: {
+        ...previousContract.tables,
+        account_tokens: {
+          columns: {
+            ...previousContract.tables.account_tokens.columns,
+            group_ref_id: makeColumn({ logicalType: 'integer' }),
+          },
+        },
+      },
+      foreignKeys: [
+        ...previousContract.foreignKeys,
+        {
+          table: 'account_tokens',
+          columns: ['group_ref_id'],
+          referencedTable: 'account_token_groups',
+          referencedColumns: ['id'],
+          onDelete: null,
+        },
+      ],
+    };
+
+    const sqliteUpgrade = generateUpgradeSql('sqlite', currentContract, previousContract);
+    expect(sqliteUpgrade).toContain(
+      'ALTER TABLE "account_tokens" ADD COLUMN "group_ref_id" INTEGER REFERENCES "account_token_groups"("id")',
+    );
+
+    const mysqlUpgrade = generateUpgradeSql('mysql', currentContract, previousContract);
+    expect(mysqlUpgrade).toContain('ALTER TABLE `account_tokens` ADD COLUMN `group_ref_id` INT;');
+    expect(mysqlUpgrade).not.toContain('REFERENCES');
+  });
 });

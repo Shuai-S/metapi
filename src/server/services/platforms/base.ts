@@ -160,6 +160,47 @@ export interface ApiTokenInfo {
   tokenGroupRateMultiplier?: number | null;
 }
 
+/**
+ * 平台取明文的显式声明。同步层据此解释「拿不到明文」的原因，不靠散落的
+ * `if (platform === ...)` 分支；适配器也必须如实声明，未声明即视为无能力。
+ */
+export type ApiTokenPlaintextStrategy =
+  /** 管理列表接口本身返回 key 原文，无需额外补全。 */
+  | 'listed'
+  /** 列表接口只返回打码值，需要显式端点补全。 */
+  | 'revealed'
+  /** 平台没有取明文能力（或列表打码时无补全端点）。 */
+  | 'none';
+
+export interface TokenPlaintextCapability {
+  strategy: ApiTokenPlaintextStrategy;
+  /** 上游取明文的接口依据或限制，用于同步失败原因与排障。 */
+  detail: string;
+}
+
+/** 打码令牌无法补全明文的原因分类。 */
+export type ApiTokenPlaintextFailureReason =
+  /** 上游会话失效或无权限（HTTP 401/403 等）。 */
+  | 'session_invalid'
+  /** 上游接口存在但不返回明文（打码/空值/端点缺失）。 */
+  | 'plaintext_unavailable'
+  /** 超时、网络错误或上游 5xx/429，属于可重试失败。 */
+  | 'transient_error';
+
+export interface ApiTokenFetchDiagnostics {
+  /** 上游列表里出现打码 key 的条数。 */
+  masked: number;
+  /** 已成功补全明文的条数。 */
+  revealed: number;
+  /** 未补全的原因计数；同一令牌只记一次，按 session_invalid > transient_error > plaintext_unavailable 归并。 */
+  failures: Partial<Record<ApiTokenPlaintextFailureReason, number>>;
+}
+
+export interface ApiTokenFetchOptions {
+  /** 同步层传入时，适配器记录取明文结果，用于区分「会话失效」与「上游不返回明文」。 */
+  diagnostics?: ApiTokenFetchDiagnostics;
+}
+
 export interface ApiTokenGroupInfo {
   value: string;
   name: string;
@@ -168,8 +209,76 @@ export interface ApiTokenGroupInfo {
   rateMultiplier?: number | null;
 }
 
+const MASKED_API_TOKEN_KEY_PATTERN = /[*…]/;
+
+/** 上游打码 key 的唯一判定入口（New API 用 \`*\`，部分兼容实现用 \`…\`）。 */
+export function isMaskedApiTokenKey(key: string | null | undefined): boolean {
+  return typeof key === 'string' && MASKED_API_TOKEN_KEY_PATTERN.test(key);
+}
+
+export function createApiTokenFetchDiagnostics(): ApiTokenFetchDiagnostics {
+  return { masked: 0, revealed: 0, failures: {} };
+}
+
+const PLAINTEXT_FAILURE_PRIORITY: ApiTokenPlaintextFailureReason[] = [
+  'session_invalid',
+  'transient_error',
+  'plaintext_unavailable',
+];
+
+export function mergeApiTokenPlaintextFailure(
+  current: ApiTokenPlaintextFailureReason | undefined,
+  next: ApiTokenPlaintextFailureReason,
+): ApiTokenPlaintextFailureReason {
+  if (!current) return next;
+  return PLAINTEXT_FAILURE_PRIORITY.indexOf(current) <= PLAINTEXT_FAILURE_PRIORITY.indexOf(next)
+    ? current
+    : next;
+}
+
+export function recordApiTokenPlaintextFailure(
+  diagnostics: ApiTokenFetchDiagnostics | undefined,
+  reason: ApiTokenPlaintextFailureReason,
+): void {
+  if (!diagnostics) return;
+  diagnostics.failures[reason] = (diagnostics.failures[reason] || 0) + 1;
+}
+
+/** 同步层读取诊断时使用；多数失败原因优先，保证提示最可操作的那一个。 */
+export function resolveApiTokenPlaintextFailure(
+  diagnostics: ApiTokenFetchDiagnostics | undefined,
+): ApiTokenPlaintextFailureReason | null {
+  if (!diagnostics) return null;
+  return PLAINTEXT_FAILURE_PRIORITY.find((reason) => (diagnostics.failures[reason] || 0) > 0) || null;
+}
+
+/**
+ * 把上游异常归入稳定的失败分类。fetchJson 在非 2xx 时抛出带 status 的 Error；
+ * 其余按错误文本识别超时/网络错误，均不允许把打码值当成明文。
+ */
+export function classifyApiTokenPlaintextError(error: unknown): ApiTokenPlaintextFailureReason {
+  const status = Number((error as { status?: unknown } | null)?.status);
+  if (Number.isFinite(status) && status > 0) {
+    if (status === 401 || status === 403) return 'session_invalid';
+    if (status === 408 || status === 429 || status >= 500) return 'transient_error';
+    return 'plaintext_unavailable';
+  }
+  const message = String((error as { message?: unknown } | null)?.message || '').toLowerCase();
+  if (/timeout|timed out|etimedout|econnreset|econnrefused|enotfound|eai_again|socket|network|fetch failed|aborterror/.test(message)) {
+    return 'transient_error';
+  }
+  if (/unauthorized|forbidden|permission|无权限|未授权|登录已过期|会话失效|令牌失效/.test(message)) {
+    return 'session_invalid';
+  }
+  return 'plaintext_unavailable';
+}
+
 export function selectApiTokenKey(tokens: ApiTokenInfo[]): string | null {
-  return tokens.find((token) => token.enabled !== false)?.key || tokens[0]?.key || null;
+  // 打码值不是凭据：任何调用方（verifyToken、模型发现、同步兜底）都不得拿到它。
+  const plaintextTokens = tokens.filter(
+    (token) => typeof token.key === 'string' && token.key.trim() !== '' && !isMaskedApiTokenKey(token.key),
+  );
+  return plaintextTokens.find((token) => token.enabled !== false)?.key || plaintextTokens[0]?.key || null;
 }
 
 export interface SiteAnnouncement {
@@ -194,6 +303,32 @@ export interface CreateApiTokenOptions {
   allowIps?: string;
   modelLimitsEnabled?: boolean;
   modelLimits?: string;
+}
+
+/**
+ * 创建令牌的结果。历史适配器只返回 boolean，所以契约保留 `boolean |` 联合；
+ * `upstreamId` 是上游主键，调用方靠它精确回读刚建的这条令牌（而不是按名字猜）。
+ */
+export interface ApiTokenCreateResult {
+  ok: boolean;
+  upstreamId?: string;
+}
+
+/** 创建令牌成功的唯一判定入口：兼容历史 `boolean` 返回值。 */
+export function isApiTokenCreateSuccess(result: boolean | ApiTokenCreateResult | null | undefined): boolean {
+  if (typeof result === 'boolean') return result;
+  return result?.ok === true;
+}
+
+/** 创建成功后上游返回的令牌 id；没有 id 时返回 undefined，调用方需回读列表反查。 */
+export function resolveApiTokenCreateUpstreamId(
+  result: boolean | ApiTokenCreateResult | null | undefined,
+): string | undefined {
+  if (typeof result === 'boolean' || !result?.ok) return undefined;
+  const id = result.upstreamId;
+  if (id === undefined || id === null) return undefined;
+  const normalized = String(id).trim();
+  return normalized ? normalized : undefined;
 }
 
 export type PlatformDetectionContext = {
@@ -236,6 +371,10 @@ export interface PlatformAdapter {
    */
   readonly tokenModelProbe?: boolean;
   /**
+   * 平台取明文的显式能力声明；缺失等同 \`none\`，同步层不会假设适配器能补全。
+   */
+  readonly tokenPlaintext?: TokenPlaintextCapability;
+  /**
    * Renew the dashboard access token from a stored session credential. Must
    * return the rotated credential so the caller can persist it; reusing a
    * rotated secret revokes the session on New API compatible sites.
@@ -255,11 +394,12 @@ export interface PlatformAdapter {
   getBalance(baseUrl: string, accessToken: string, platformUserId?: number): Promise<BalanceInfo>;
   getModels(baseUrl: string, token: string, platformUserId?: number, contextSourceScope?: string, diagnostics?: ModelDiscoveryDiagnostics): Promise<string[]>;
   getApiToken(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string | null>;
-  getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenInfo[]>;
+  getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number, options?: ApiTokenFetchOptions): Promise<ApiTokenInfo[]>;
   getSiteAnnouncements(baseUrl: string, accessToken: string, platformUserId?: number): Promise<SiteAnnouncement[]>;
   getUserGroups(baseUrl: string, accessToken: string, platformUserId?: number): Promise<string[]>;
   getUserGroupDetails?(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenGroupInfo[]>;
-  createApiToken(baseUrl: string, accessToken: string, platformUserId?: number, options?: CreateApiTokenOptions): Promise<boolean>;
+  /** 返回 boolean 或带 upstreamId 的结果对象；用 isApiTokenCreateSuccess 判定成功。 */
+  createApiToken(baseUrl: string, accessToken: string, platformUserId?: number, options?: CreateApiTokenOptions): Promise<boolean | ApiTokenCreateResult>;
   deleteApiToken(baseUrl: string, accessToken: string, tokenKey: string, platformUserId?: number): Promise<boolean>;
 }
 
@@ -269,6 +409,11 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   readonly supportsCheckin: boolean = false;
   /** 默认不声明令牌级模型探测：只有明确支持 `Authorization: Bearer <key>` 模型清单的上游才打开。 */
   readonly tokenModelProbe: boolean = false;
+  /** 默认不声明取明文能力：适配器必须显式打开，避免把打码值误当明文。 */
+  readonly tokenPlaintext: TokenPlaintextCapability = {
+    strategy: 'none',
+    detail: '平台未声明取明文能力',
+  };
   /**
    * Whether getBalance() observes a real upstream balance. Adapters that can
    * only return emptyBalance() set this to false so callers do not read the
@@ -383,7 +528,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     return null;
   }
 
-  async getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenInfo[]> {
+  async getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number, _options?: ApiTokenFetchOptions): Promise<ApiTokenInfo[]> {
     const token = await this.getApiToken(baseUrl, accessToken, platformUserId);
     if (!token) return [];
     return [{ name: 'default', key: token, enabled: true, tokenGroup: 'default' }];
@@ -402,7 +547,7 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
     _accessToken: string,
     _platformUserId?: number,
     _options?: CreateApiTokenOptions,
-  ): Promise<boolean> {
+  ): Promise<boolean | ApiTokenCreateResult> {
     return false;
   }
 

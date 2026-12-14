@@ -1,12 +1,14 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
+import { errorMessage } from '../shared/errors.js';
 import type { AccountIdentityChangeInput, TokenReassignInput } from '../contracts/resourceIdentityPayloads.js';
 import { getAdapter } from './platforms/index.js';
 import { getAccountDisplayMetadata, getPlatformUserIdFromExtraConfig, getProxyUrlFromExtraConfig, hasOauthProvider, isApiKeyConnection, mergeAccountExtraConfig, resolveAccountCredentialMode, resolveVerifiedPlatformUserId } from './accountExtraConfig.js';
 import { parseSiteProxyUrlInput, withAccountProxyOverride } from './siteProxy.js';
 import { runWithSiteApiEndpointPool } from './siteApiEndpointService.js';
 import { isMaskedTokenValue, normalizeTokenForDisplay, repairDefaultTokenForDatabase } from './accountTokenService.js';
+import { rebindAccountTokensForAccount } from './accountTokenGroupCatalogService.js';
 import { invalidateSiteCaches } from './siteConfigurationCache.js';
 import { ResourceIdentityError } from './accountIdentityError.js';
 import { buildAccountModelContextLengthScope, clearModelContextLengthCache } from './modelContextLengthCache.js';
@@ -168,6 +170,13 @@ export async function reassignAccountToken(tokenId: number, input: TokenReassign
     return committed;
   });
   invalidateSiteCaches();
+  // 令牌换了归属，原账号与目标账号的分组绑定都要重算（目录不同）。
+  await Promise.all([
+    rebindAccountTokensForAccount(token.accountId),
+    token.accountId === input.accountId ? Promise.resolve(null) : rebindAccountTokensForAccount(input.accountId),
+  ]).catch((error: unknown) => {
+    console.warn(`[account-identity] rebind token groups after reassign failed: ${errorMessage(error, 'unknown error')}`);
+  });
   return result;
 }
 

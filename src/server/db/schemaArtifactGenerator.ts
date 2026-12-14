@@ -360,11 +360,41 @@ export function generateBootstrapSql(dialect: SqlDialect, contract: SchemaContra
 
 function buildAddColumnStatement(
   dialect: SqlDialect,
+  contract: SchemaContract,
   tableName: string,
   columnName: string,
   column: SchemaContractColumn,
 ): string {
-  return `ALTER TABLE ${quoteIdentifier(dialect, tableName)} ADD COLUMN ${buildColumnDefinition(dialect, columnName, column)}`;
+  const definition = `ALTER TABLE ${quoteIdentifier(dialect, tableName)} ADD COLUMN ${buildColumnDefinition(dialect, columnName, column)}`;
+  const inlineForeignKey = resolveInlineForeignKey(dialect, contract, tableName, columnName);
+  if (!inlineForeignKey) {
+    return definition;
+  }
+  const targetColumns = inlineForeignKey.referencedColumns.map((column) => quoteIdentifier(dialect, column)).join(', ');
+  const onDelete = inlineForeignKey.onDelete && inlineForeignKey.onDelete.toUpperCase() !== 'NO ACTION'
+    ? ` ON DELETE ${inlineForeignKey.onDelete.toUpperCase()}`
+    : '';
+  return `${definition} REFERENCES ${quoteIdentifier(dialect, inlineForeignKey.referencedTable)}(${targetColumns})${onDelete}`;
+}
+
+// SQLite (and PostgreSQL) record single-column foreign keys declared inline on ADD COLUMN;
+// MySQL silently ignores inline REFERENCES, so added foreign keys stay unsupported there.
+function resolveInlineForeignKey(
+  dialect: SqlDialect,
+  contract: SchemaContract,
+  tableName: string,
+  columnName: string,
+): SchemaContractForeignKey | null {
+  if (dialect === 'mysql') {
+    return null;
+  }
+  const match = contract.foreignKeys.find(
+    (foreignKey) =>
+      foreignKey.table === tableName &&
+      foreignKey.columns.length === 1 &&
+      foreignKey.columns[0] === columnName,
+  );
+  return match ?? null;
 }
 
 export function generateUpgradeSql(
@@ -403,7 +433,7 @@ export function generateUpgradeSql(
       if (previousColumns[columnName]) {
         continue;
       }
-      addColumnStatements.push(buildAddColumnStatement(dialect, tableName, columnName, column));
+      addColumnStatements.push(buildAddColumnStatement(dialect, currentContract, tableName, columnName, column));
     }
   }
 

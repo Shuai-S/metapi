@@ -367,6 +367,110 @@ describe('account tokens sync routes with site status', () => {
     ]);
   });
 
+  it('classifies masked tokens that cannot be revealed because the upstream session is invalid', async () => {
+    const { account } = await seedAccount({ siteStatus: 'active' });
+    getApiTokensMock.mockImplementation(async (...args: unknown[]) => {
+      const options = args[3] as { diagnostics?: { masked: number; failures: Record<string, number> } } | undefined;
+      if (options?.diagnostics) {
+        options.diagnostics.masked += 1;
+        options.diagnostics.failures.session_invalid = 1;
+      }
+      return [{ name: 'masked-only', key: 'sk-abc***xyz', enabled: true }];
+    });
+    getApiTokenMock.mockResolvedValue(null);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/account-tokens/sync/${account.id}`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      success: true,
+      synced: true,
+      status: 'synced',
+      reason: 'upstream_masked_tokens_session_invalid',
+      plaintextFailure: 'session_invalid',
+      maskedPending: 1,
+    });
+    expect(response.json().message).toContain('重新登录');
+
+    const tokenRows = await db.select()
+      .from(schema.accountTokens)
+      .where(eq(schema.accountTokens.accountId, account.id))
+      .all();
+    expect(tokenRows).toHaveLength(1);
+    expect(tokenRows[0]).toMatchObject({
+      token: 'sk-abc***xyz',
+      enabled: false,
+    });
+    expect((tokenRows[0] as any).valueStatus).toBe('masked_pending');
+  });
+
+  it('classifies masked tokens whose reveal request timed out as transient_error', async () => {
+    const { account } = await seedAccount({ siteStatus: 'active' });
+    getApiTokensMock.mockImplementation(async (...args: unknown[]) => {
+      const options = args[3] as { diagnostics?: { masked: number; failures: Record<string, number> } } | undefined;
+      if (options?.diagnostics) {
+        options.diagnostics.masked += 1;
+        options.diagnostics.failures.transient_error = 1;
+      }
+      return [{ name: 'masked-only', key: 'sk-abc***xyz', enabled: true }];
+    });
+    getApiTokenMock.mockResolvedValue(null);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/account-tokens/sync/${account.id}`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      success: true,
+      reason: 'upstream_masked_tokens_transient_error',
+      plaintextFailure: 'transient_error',
+      maskedPending: 1,
+    });
+    expect(response.json().message).toContain('稍后重试');
+  });
+
+  it('never downgrades a ready plaintext token when reveal fails', async () => {
+    const { account } = await seedAccount({ siteStatus: 'active' });
+    const fullToken = 'sk-real-token-1234';
+    await db.insert(schema.accountTokens).values({
+      accountId: account.id,
+      name: 'masked-only',
+      token: fullToken,
+      source: 'manual',
+      enabled: true,
+      isDefault: true,
+      tokenGroup: 'default',
+      valueStatus: 'ready' as any,
+    }).run();
+    getApiTokensMock.mockImplementation(async (...args: unknown[]) => {
+      const options = args[3] as { diagnostics?: { masked: number; failures: Record<string, number> } } | undefined;
+      if (options?.diagnostics) {
+        options.diagnostics.masked += 1;
+        options.diagnostics.failures.session_invalid = 1;
+      }
+      return [{ name: 'masked-only', key: maskToken(fullToken), enabled: true, tokenGroup: 'default' }];
+    });
+    getApiTokenMock.mockResolvedValue(null);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/account-tokens/sync/${account.id}`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    const tokenRows = await db.select()
+      .from(schema.accountTokens)
+      .where(eq(schema.accountTokens.accountId, account.id))
+      .all();
+    expect(tokenRows).toHaveLength(1);
+    expect(tokenRows[0]).toMatchObject({ token: fullToken, enabled: true, isDefault: true });
+    expect((tokenRows[0] as any).valueStatus).toBe('ready');
+  });
   it('reuses an existing ready token when upstream only returns the matching masked token', async () => {
     const { account } = await seedAccount({ siteStatus: 'active' });
     const fullToken = 'sk-real-token-1234';

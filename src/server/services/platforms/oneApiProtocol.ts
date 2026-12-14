@@ -95,6 +95,18 @@ export function normalizeOneApiTokenKey(value?: string | null): string {
   return trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
 }
 
+/**
+ * 创建令牌响应里的上游 id。New API / One API 的 `POST /api/token/` 成功时带
+ * `data.id`（部分兼容实现放在 `data.token.id` 或直接 `id`）；取不到就返回
+ * undefined，由调用方回读列表按 name+group 反查。
+ */
+export function readOneApiCreatedTokenId(payload: any): string | undefined {
+  const raw = payload?.data?.id ?? payload?.data?.token?.id ?? payload?.id;
+  if (raw === undefined || raw === null) return undefined;
+  const id = String(raw).trim();
+  return id || undefined;
+}
+
 // 空数组是有效的令牌列表，缺少列表时 New API 才尝试其他认证方式。
 export function readOneApiTokenItems(payload: any): any[] | undefined {
   if (Array.isArray(payload?.data)) return payload.data;

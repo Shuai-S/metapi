@@ -4,9 +4,17 @@ import { isUnsupportedCheckinMessage } from '../alertRules.js';
 import type { RequestInit as UndiciRequestInit } from 'undici';
 import {
   BasePlatformAdapter,
+  classifyApiTokenPlaintextError,
+  isMaskedApiTokenKey,
+  mergeApiTokenPlaintextFailure,
+  recordApiTokenPlaintextFailure,
   selectApiTokenKey,
   type ApiTokenGroupInfo,
+  type ApiTokenCreateResult,
+  type ApiTokenFetchDiagnostics,
+  type ApiTokenFetchOptions,
   type ApiTokenInfo,
+  type ApiTokenPlaintextFailureReason,
   type BalanceInfo,
   type CheckinResult,
   type CreateApiTokenOptions,
@@ -40,6 +48,7 @@ import {
 
 import {
   buildOneApiTokenPayload,
+  readOneApiCreatedTokenId,
   fetchOneApiNotice,
   normalizeOneApiTokenKey,
   normalizeOneApiTokens,
@@ -54,6 +63,14 @@ const TOKEN_GROUP_FIELDS = ['group', 'group_name', 'token_group'] as const;
 export class NewApiAdapter extends BasePlatformAdapter {
   override readonly supportsCheckin: boolean = true;
   readonly platformName: string = 'new-api';
+  /**
+   * 现代 New API 的列表接口与 GET /api/token/{id} 都只返回打码 key，
+   * 明文只能从 POST /api/token/{id}/key（单条）或 POST /api/token/batch/keys（批量）取回。
+   */
+  override readonly tokenPlaintext = {
+    strategy: 'revealed' as const,
+    detail: 'POST /api/token/{id}/key 或 POST /api/token/batch/keys 返回明文；列表与 GET /api/token/{id} 只返回打码值',
+  };
   readonly supportsManagedSessionRefresh: boolean = true;
   // New API 协议族的 `GET /v1/models` 直接按 API key 返回可用模型，无需会话。
   override readonly tokenModelProbe: boolean = true;
@@ -713,14 +730,30 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return probed;
   }
 
-  private async getApiTokensByCookie(baseUrl: string, token: string, userId?: number | null): Promise<ApiTokenInfo[]> {
+  private async getApiTokensByCookie(
+    baseUrl: string,
+    token: string,
+    userId?: number | null,
+    options?: ApiTokenFetchOptions,
+  ): Promise<ApiTokenInfo[]> {
     for (const cookie of this.buildCookieCandidates(token)) {
       try {
         const headers: Record<string, string> = { Cookie: cookie };
         this.appendUserIdCompatibilityHeaders(headers, userId);
         const res = await this.fetchJsonRaw<any>(`${baseUrl}/api/token/?p=0&size=100`, { headers });
-        const normalized = normalizeOneApiTokens(readOneApiTokenItems(res) ?? [], TOKEN_GROUP_FIELDS);
+        const items = readOneApiTokenItems(res) ?? [];
+        const normalized = normalizeOneApiTokens(items, TOKEN_GROUP_FIELDS);
         if (normalized.length > 0) {
+          // Cookie 通道与 Bearer 通道一致：列表只给打码值时，用同一套补全端点取明文。
+          await this.revealMaskedApiTokenKeys(
+            normalized,
+            items,
+            (path, init) => this.fetchJsonRaw<any>(`${baseUrl}${path}`, {
+              ...init,
+              headers: { Cookie: cookie, ...(init?.headers as Record<string, string> | undefined) },
+            }),
+            options?.diagnostics,
+          );
           return this.attachTokenGroupDetails(
             normalized,
             await this.fetchUserTokenGroups(baseUrl, token, userId || undefined),
@@ -730,7 +763,6 @@ export class NewApiAdapter extends BasePlatformAdapter {
     }
     return [];
   }
-
   private async getSessionModelsByCookie(baseUrl: string, token: string, userId?: number | null): Promise<string[]> {
     for (const cookie of this.buildCookieCandidates(token)) {
       try {
@@ -1200,9 +1232,14 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return this.getApiTokenWithUser(baseUrl, accessToken, userId);
   }
 
-  async getApiTokens(baseUrl: string, accessToken: string, platformUserId?: number): Promise<ApiTokenInfo[]> {
+  async getApiTokens(
+    baseUrl: string,
+    accessToken: string,
+    platformUserId?: number,
+    options?: ApiTokenFetchOptions,
+  ): Promise<ApiTokenInfo[]> {
     const userId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
-    return this.getApiTokensWithUser(baseUrl, accessToken, userId);
+    return this.getApiTokensWithUser(baseUrl, accessToken, userId, options);
   }
 
   private async getApiTokenWithUser(baseUrl: string, accessToken: string, userId: number | null): Promise<string | null> {
@@ -1215,7 +1252,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
     accessToken: string,
     platformUserId?: number,
     options?: CreateApiTokenOptions,
-  ): Promise<boolean> {
+  ): Promise<boolean | ApiTokenCreateResult> {
     const payload = JSON.stringify(buildOneApiTokenPayload(options));
     const resolvedUserId = platformUserId || await this.discoverUserId(baseUrl, accessToken);
 
@@ -1225,7 +1262,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
         headers: this.authHeaders(accessToken, resolvedUserId || undefined),
         body: payload,
       });
-      if (res?.success) return true;
+      if (res?.success) return { ok: true, upstreamId: readOneApiCreatedTokenId(res) };
     } catch {}
 
     const cookieUserId = resolvedUserId || await this.probeUserIdByCookie(baseUrl, accessToken);
@@ -1238,7 +1275,7 @@ export class NewApiAdapter extends BasePlatformAdapter {
           headers,
           body: payload,
         });
-        if (res?.success) return true;
+        if (res?.success) return { ok: true, upstreamId: readOneApiCreatedTokenId(res) };
       } catch {}
     }
 
@@ -1414,7 +1451,12 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return false;
   }
 
-  private async getApiTokensWithUser(baseUrl: string, accessToken: string, userId: number | null): Promise<ApiTokenInfo[]> {
+  private async getApiTokensWithUser(
+    baseUrl: string,
+    accessToken: string,
+    userId: number | null,
+    options?: ApiTokenFetchOptions,
+  ): Promise<ApiTokenInfo[]> {
     try {
       const res = await this.fetchJson<any>(`${baseUrl}/api/token/?p=0&size=100`, {
         headers: this.authHeaders(accessToken, userId || undefined),
@@ -1424,7 +1466,19 @@ export class NewApiAdapter extends BasePlatformAdapter {
         const tokens = normalizeOneApiTokens(items, TOKEN_GROUP_FIELDS);
         // 空令牌列表直接返回，避免为分组补齐额外请求并保持“有效空列表”语义。
         if (tokens.length === 0) return tokens;
-        await this.revealMaskedApiTokenKeys(baseUrl, accessToken, userId, tokens, items);
+        await this.revealMaskedApiTokenKeys(
+          tokens,
+          items,
+          // 补全明文与列表使用同一套鉴权头：漏掉 Authorization 时上游会按未登录处理。
+          (path, init) => this.fetchJson<any>(`${baseUrl}${path}`, {
+            ...init,
+            headers: {
+              ...this.authHeaders(accessToken, userId || undefined),
+              ...(init?.headers as Record<string, string> | undefined),
+            },
+          }),
+          options?.diagnostics,
+        );
         return this.attachTokenGroupDetails(
           tokens,
           await this.fetchUserTokenGroups(baseUrl, accessToken, userId || undefined),
@@ -1433,20 +1487,16 @@ export class NewApiAdapter extends BasePlatformAdapter {
       if (res?.success === true) return [];
     } catch {}
 
-    const cookieTokens = await this.getApiTokensByCookie(baseUrl, accessToken, userId);
+    const cookieTokens = await this.getApiTokensByCookie(baseUrl, accessToken, userId, options);
     if (cookieTokens.length > 0) return cookieTokens;
 
     const alternateCookieUserId = await this.probeAlternateUserIdByCookie(baseUrl, accessToken, userId);
     if (alternateCookieUserId) {
-      const fallbackTokens = await this.getApiTokensByCookie(baseUrl, accessToken, alternateCookieUserId);
+      const fallbackTokens = await this.getApiTokensByCookie(baseUrl, accessToken, alternateCookieUserId, options);
       if (fallbackTokens.length > 0) return fallbackTokens;
     }
 
     return [];
-  }
-
-  private isMaskedApiTokenKey(key: string): boolean {
-    return key.includes('*') || key.includes('…');
   }
 
   private readApiTokenId(item: any): number | null {
@@ -1455,30 +1505,90 @@ export class NewApiAdapter extends BasePlatformAdapter {
     return Number.isFinite(id) && id > 0 ? id : null;
   }
 
-  private async revealApiTokenKey(
-    baseUrl: string,
-    accessToken: string,
-    userId: number | null,
+  private readRevealedApiTokenKey(payload: any, tokenId?: number): string | null {
+    const pickKey = (value: unknown): string | null => {
+      if (typeof value !== 'string') return null;
+      const trimmed = value.trim();
+      return trimmed && !isMaskedApiTokenKey(trimmed) ? trimmed : null;
+    };
+    const data = payload?.data;
+    const directCandidates: unknown[] = [
+      data?.key,
+      data?.token,
+      data?.api_key,
+      data?.value,
+      payload?.key,
+      payload?.token,
+      payload?.api_key,
+      typeof data === 'string' ? data : null,
+    ];
+    for (const candidate of directCandidates) {
+      const key = pickKey(candidate);
+      if (key) return key;
+    }
+    // 批量端点返回 { data: { keys: { '<id>': '<plaintext>' } } }。
+    const id = tokenId === undefined ? '' : String(tokenId);
+    for (const map of [data?.keys, payload?.keys]) {
+      if (!map || typeof map !== 'object') continue;
+      const key = pickKey((map as Record<string, unknown>)[id]);
+      if (key) return key;
+    }
+    return null;
+  }
+
+  private async requestApiTokenPlaintext(
+    request: (path: string, init: UndiciRequestInit) => Promise<any>,
     tokenId: number,
-  ): Promise<string | null> {
+  ): Promise<{ key: string } | { reason: ApiTokenPlaintextFailureReason }> {
     try {
-      const res = await this.fetchJson<any>(`${baseUrl}/api/token/${tokenId}/key`, {
-        method: 'POST',
-        headers: this.authHeaders(accessToken, userId || undefined),
-      });
-      const key = typeof res?.data?.key === 'string' ? res.data.key.trim() : '';
-      return key || null;
-    } catch {
-      return null;
+      const res = await request(`/api/token/${tokenId}/key`, { method: 'POST' });
+      const key = this.readRevealedApiTokenKey(res, tokenId);
+      return key ? { key } : { reason: 'plaintext_unavailable' };
+    } catch (error) {
+      return { reason: classifyApiTokenPlaintextError(error) };
+    }
+  }
+
+  private async requestApiTokenPlaintextBatch(
+    request: (path: string, init: UndiciRequestInit) => Promise<any>,
+    tokenIds: number[],
+  ): Promise<Map<number, string>> {
+    const found = new Map<number, string>();
+    for (let start = 0; start < tokenIds.length; start += 100) {
+      const ids = tokenIds.slice(start, start + 100);
+      try {
+        const res = await request('/api/token/batch/keys', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ids }),
+        });
+        for (const id of ids) {
+          const key = this.readRevealedApiTokenKey(res, id);
+          if (key) found.set(id, key);
+        }
+      } catch {}
+    }
+    return found;
+  }
+
+  private async requestApiTokenDetailPlaintext(
+    request: (path: string, init: UndiciRequestInit) => Promise<any>,
+    tokenId: number,
+  ): Promise<{ key: string } | { reason: ApiTokenPlaintextFailureReason }> {
+    try {
+      const res = await request(`/api/token/${tokenId}`, { method: 'GET' });
+      const key = this.readRevealedApiTokenKey(res, tokenId);
+      return key ? { key } : { reason: 'plaintext_unavailable' };
+    } catch (error) {
+      return { reason: classifyApiTokenPlaintextError(error) };
     }
   }
 
   private async revealMaskedApiTokenKeys(
-    baseUrl: string,
-    accessToken: string,
-    userId: number | null,
     tokens: ApiTokenInfo[],
     items: any[],
+    request: (path: string, init: UndiciRequestInit) => Promise<any>,
+    diagnostics?: ApiTokenFetchDiagnostics,
   ): Promise<void> {
     const candidates: Array<{ token: ApiTokenInfo; id: number }> = [];
     let tokenIndex = 0;
@@ -1486,21 +1596,75 @@ export class NewApiAdapter extends BasePlatformAdapter {
       const key = typeof item?.key === 'string' ? item.key.trim() : '';
       if (!key) continue;
       const token = tokens[tokenIndex++];
-      if (!token || !this.isMaskedApiTokenKey(token.key)) continue;
+      if (!token || !isMaskedApiTokenKey(token.key)) continue;
       const id = this.readApiTokenId(item);
       if (id) candidates.push({ token, id });
     }
+    if (candidates.length === 0) return;
+    if (diagnostics) diagnostics.masked += candidates.length;
 
-    // 站点列表接口只返回打码 key；用 reveal 接口补齐明文，最多 4 个并发避免打爆上游。
+    const failures = new Map<number, ApiTokenPlaintextFailureReason>();
+    // 单条 reveal 最多 4 个并发，避免打爆上游。
     let cursor = 0;
     const worker = async (): Promise<void> => {
       while (cursor < candidates.length) {
         const candidate = candidates[cursor];
         cursor += 1;
-        const key = await this.revealApiTokenKey(baseUrl, accessToken, userId, candidate.id);
-        if (key) candidate.token.key = key;
+        const outcome = await this.requestApiTokenPlaintext(request, candidate.id);
+        if ('key' in outcome) candidate.token.key = outcome.key;
+        else failures.set(candidate.id, outcome.reason);
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, candidates.length) }, worker));
+
+    let unresolved = candidates.filter((candidate) => isMaskedApiTokenKey(candidate.token.key));
+    // 单条端点超时/限流时，批量端点常能一次返回全部明文（每批最多 100 个 id）。
+    if (unresolved.length > 0) {
+      const batchKeys = await this.requestApiTokenPlaintextBatch(
+        request,
+        unresolved.map((candidate) => candidate.id),
+      );
+      for (const candidate of unresolved) {
+        const key = batchKeys.get(candidate.id);
+        if (!key) continue;
+        candidate.token.key = key;
+        failures.delete(candidate.id);
+      }
+      unresolved = candidates.filter((candidate) => isMaskedApiTokenKey(candidate.token.key));
+    }
+
+    // 旧版 one-api 系列没有批量端点时，GET /api/token/{id} 仍可能返回明文；
+    // 现代 New API 的详情接口同样返回打码值，读不到就保留打码并记录原因。
+    const detailCandidates = unresolved.filter(
+      (candidate) => failures.get(candidate.id) === 'plaintext_unavailable',
+    );
+    if (detailCandidates.length > 0) {
+      let detailCursor = 0;
+      const detailWorker = async (): Promise<void> => {
+        while (detailCursor < detailCandidates.length) {
+          const candidate = detailCandidates[detailCursor];
+          detailCursor += 1;
+          const outcome = await this.requestApiTokenDetailPlaintext(request, candidate.id);
+          if ('key' in outcome) {
+            candidate.token.key = outcome.key;
+            failures.delete(candidate.id);
+          } else {
+            failures.set(
+              candidate.id,
+              mergeApiTokenPlaintextFailure(failures.get(candidate.id), outcome.reason),
+            );
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, detailCandidates.length) }, detailWorker));
+    }
+
+    for (const candidate of candidates) {
+      if (!isMaskedApiTokenKey(candidate.token.key)) {
+        if (diagnostics) diagnostics.revealed += 1;
+        continue;
+      }
+      recordApiTokenPlaintextFailure(diagnostics, failures.get(candidate.id) || 'plaintext_unavailable');
+    }
   }
 }

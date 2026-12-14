@@ -1,8 +1,14 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const readSource = (path: string) => readFileSync(resolve(path), 'utf8');
+
+const PLATFORM_ADAPTER_DIR = 'src/server/services/platforms';
+
+const readPlatformAdapters = () => readdirSync(resolve(PLATFORM_ADAPTER_DIR))
+  .filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))
+  .map((name) => ({ name, source: readSource(`${PLATFORM_ADAPTER_DIR}/${name}`) }));
 
 describe('account token sync ownership', () => {
   it('keeps the sync execution in the service and out of the route adapter', () => {
@@ -51,5 +57,33 @@ describe('account token sync ownership', () => {
     // 定时任务不自己建数据库查询，一切候选与执行都走服务。
     expect(scheduler).not.toMatch(/from ['"][^'"]*db\/index\.js/);
     expect(scheduler).not.toContain('schema.');
+  });
+});
+
+describe('platform token plaintext capability', () => {
+  it('keeps masked-key detection in one shared helper', () => {
+    const adapters = readPlatformAdapters();
+    const base = adapters.find((adapter) => adapter.name === 'base.ts');
+    expect(base?.source).toContain('function isMaskedApiTokenKey(');
+    for (const adapter of adapters) {
+      if (adapter.name === 'base.ts') continue;
+      // 打码判定只能来自 base.ts：适配器自造正则会让写链与路由出现两套真值判断。
+      expect(adapter.source, adapter.name).not.toMatch(/\/\*\*+\*\//);
+      expect(adapter.source, adapter.name).not.toContain('MASKED_API_TOKEN_KEY_PATTERN');
+    }
+  });
+
+  it('requires an explicit capability from every adapter that resolves masked keys', () => {
+    const adapters = readPlatformAdapters();
+    // base.ts 提供默认值（none）：它定义判定函数本身，不作为适配器参与声明检查。
+    const base = adapters.find((adapter) => adapter.name === 'base.ts');
+    expect(base?.source).toMatch(/strategy:\s*'none'/);
+    for (const adapter of adapters) {
+      if (adapter.name === 'base.ts') continue;
+      if (!adapter.source.includes('isMaskedApiTokenKey')) continue;
+      // 会处理打码值的适配器必须声明取明文能力，同步层据此解释失败原因。
+      expect(adapter.source, adapter.name).toContain('tokenPlaintext');
+      expect(adapter.source, adapter.name).toMatch(/strategy:\s*'(listed|revealed)'/);
+    }
   });
 });

@@ -6,10 +6,15 @@ const syncTokensFromUpstreamMock = vi.fn();
 const refreshBalanceMock = vi.fn();
 const refreshModelsForAccountMock = vi.fn();
 const rebuildTokenRoutesFromAvailabilityMock = vi.fn();
+const rebindAccountTokensForAccountMock = vi.fn();
 
 vi.mock('./accountTokenService.js', () => ({
   ensureDefaultTokenForAccount: (...args: unknown[]) => ensureDefaultTokenForAccountMock(...args),
   syncTokensFromUpstream: (...args: unknown[]) => syncTokensFromUpstreamMock(...args),
+}));
+
+vi.mock('./accountTokenGroupCatalogService.js', () => ({
+  rebindAccountTokensForAccount: (...args: unknown[]) => rebindAccountTokensForAccountMock(...args),
 }));
 
 vi.mock('./balanceService.js', () => ({
@@ -28,6 +33,7 @@ describe('accountMutationWorkflow', () => {
     refreshBalanceMock.mockReset();
     refreshModelsForAccountMock.mockReset();
     rebuildTokenRoutesFromAvailabilityMock.mockReset();
+    rebindAccountTokensForAccountMock.mockReset();
   });
 
   it('can ensure a preferred token before syncing upstream tokens', async () => {
@@ -58,6 +64,8 @@ describe('accountMutationWorkflow', () => {
     expect(refreshBalanceMock).toHaveBeenCalledWith(1);
     expect(refreshModelsForAccountMock).toHaveBeenCalledWith(1);
     expect(rebuildTokenRoutesFromAvailabilityMock).toHaveBeenCalledTimes(1);
+    // 收敛完成后按目录重算令牌绑定，派生列不会因为漏调而长期陈旧。
+    expect(rebindAccountTokensForAccountMock).toHaveBeenCalledWith(1);
     expect(ensureDefaultTokenForAccountMock.mock.invocationCallOrder[0]).toBeLessThan(
       syncTokensFromUpstreamMock.mock.invocationCallOrder[0]!,
     );

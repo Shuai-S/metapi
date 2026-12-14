@@ -16,6 +16,11 @@ import {
   isApiKeyConnection,
 } from './accountExtraConfig.js';
 import { getAccountTokenGroupSnapshotView } from './accountTokenGroupService.js';
+import { listAccountTokenGroupCatalogs } from './accountTokenGroupCatalogService.js';
+import {
+  resolveTokenGroupBinding,
+  type TokenGroupBindingStatus,
+} from '../shared/tokenGroupBinding.js';
 import {
   listAccountGroupModelRecords,
   requestAccountGroupModelRefresh,
@@ -250,7 +255,8 @@ async function ensureDefaultTokenForAccountInTransaction(
   const normalizedToken = normalizeTokenValue(tokenValue);
   if (!normalizedToken) return null;
   if (isMaskedTokenValue(normalizedToken)) return null;
-  const tokenGroup = normalizeTokenGroup(options?.tokenGroup, options?.name) || 'default';
+  // 空分组就是「未绑定」（I3）：不再兜成 'default' 凭空造组，绑定列由目录重算。
+  const tokenGroup = normalizeTokenGroup(options?.tokenGroup, options?.name) || null;
 
   const now = new Date().toISOString();
   const tokens = await database.select()
@@ -687,7 +693,7 @@ function buildAccountTokenPageWhere(query: NormalizedAccountTokenPageQuery): SQL
     conditions.push(eq(schema.accountTokens.accountId, query.accountId));
   }
   if (query.tokenGroup !== undefined) {
-    conditions.push(sql`lower(coalesce(nullif(trim(${schema.accountTokens.tokenGroup}), ''), 'default')) = ${query.tokenGroup.toLowerCase()}`);
+    conditions.push(sql`${resolveEffectiveTokenGroupSql()} = ${query.tokenGroup.toLowerCase()}`);
   }
   if (query.enabled !== undefined) {
     conditions.push(eq(schema.accountTokens.enabled, query.enabled));
@@ -709,11 +715,24 @@ function buildAccountTokenPageWhere(query: NormalizedAccountTokenPageQuery): SQL
     // 模型名落在「账号 × 分组」快照上：命中时列出该分组的全部令牌。
     const modelMatch = sql`exists (select 1 from ${schema.accountGroupModels}
       where ${schema.accountGroupModels.accountId} = ${schema.accountTokens.accountId}
-        and lower(${schema.accountGroupModels.groupValue}) = lower(coalesce(nullif(trim(${schema.accountTokens.tokenGroup}), ''), 'default'))
+        and lower(${schema.accountGroupModels.groupValue}) = ${resolveEffectiveTokenGroupSql()}
         and lower(${schema.accountGroupModels.models}) like ${modelPattern} escape '!')`;
     if (modelMatch) conditions.push(modelMatch);
   }
   return and(...conditions);
+}
+
+/**
+ * 令牌的「有效分组值」SQL 片段：优先取绑定的目录行（I3 的唯一真值），
+ * 未绑定的历史令牌退回 token_group 原文，最后才兜底 default。
+ * 页面筛选与模型搜索都走这一个口径，避免展示与筛选各算一套。
+ */
+function resolveEffectiveTokenGroupSql(): SQL {
+  return sql`lower(coalesce(
+    (select ${schema.accountTokenGroups.groupValue} from ${schema.accountTokenGroups}
+      where ${schema.accountTokenGroups.id} = ${schema.accountTokens.groupRefId}),
+    nullif(trim(${schema.accountTokens.tokenGroup}), ''),
+    'default'))`;
 }
 
 /** 真实列排序 + id 兜底，保证同一时间戳下翻页顺序稳定。 */
@@ -780,14 +799,31 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
   }
   const staleAccountIds = new Set(snapshotView.staleAccountIds);
   const accountIds = [...new Set(rows.map((row) => row.accounts.id))];
-  const recordsByAccount = await listAccountGroupModelRecords(accountIds);
+  const [recordsByAccount, catalogByAccount] = await Promise.all([
+    listAccountGroupModelRecords(accountIds),
+    listAccountTokenGroupCatalogs(accountIds),
+  ]);
   // 首次部署或新账号还没有落库结果：立刻补一轮后台刷新（内部节流），这屏先显示 pending。
   requestAccountGroupModelRefresh(accountIds.filter((accountId) => !recordsByAccount.has(accountId)));
 
   return rows.map((row) => {
     const { token, ...tokenMeta } = row.account_tokens;
     const accountId = row.accounts.id;
-    const tokenGroup = (tokenMeta.tokenGroup || '').trim() || 'default';
+    const catalogRows = catalogByAccount.get(accountId) ?? [];
+    // 分组真值来自目录（I1）：先按落库的 group_ref_id 定位，未绑定的历史行再按分组值解析一次。
+    const boundRow = tokenMeta.groupRefId != null
+      ? catalogRows.find((catalogRow) => catalogRow.id === tokenMeta.groupRefId) ?? null
+      : null;
+    const binding = boundRow
+      ? { groupRefId: boundRow.id, bindingStatus: (boundRow.status === 'active' ? 'bound' : 'retired') as TokenGroupBindingStatus }
+      : resolveTokenGroupBinding(tokenMeta.tokenGroup, catalogRows);
+    const catalogRow = boundRow
+      ?? (binding.groupRefId != null
+        ? catalogRows.find((candidate) => candidate.id === binding.groupRefId) ?? null
+        : null);
+    const tokenGroup = (catalogRow?.groupValue ?? '').trim()
+      || (tokenMeta.tokenGroup || '').trim()
+      || 'default';
     const groups = groupsByAccount.get(accountId) ?? [];
     const groupInfo = groups.find((group) => (group.value || '').trim() === tokenGroup
       || (group.name || '').trim() === tokenGroup) ?? null;
@@ -802,12 +838,19 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
 
     return {
       ...tokenMeta,
-      tokenGroupDisplayName: groupInfo?.name || resolveTokenGroupDisplay({
-        tokenGroup: row.account_tokens.tokenGroup,
-        accountExtraConfig: row.accounts.extraConfig,
-      }).tokenGroupDisplayName,
-      groupRatio: groupInfo?.rateMultiplier ?? null,
-      stale: staleAccountIds.has(accountId) || groups.length === 0,
+      // 绑定结果以目录为准：bound 参与刷新与补齐，retired 表示分组已下线，orphan 表示目录里没有这个分组。
+      groupRefId: binding.groupRefId,
+      groupBindingStatus: binding.bindingStatus,
+      groupDisplayName: (catalogRow?.name || '').trim() || null,
+      tokenGroupDisplayName: (catalogRow?.name || '').trim()
+        || groupInfo?.name
+        || resolveTokenGroupDisplay({
+          tokenGroup: row.account_tokens.tokenGroup,
+          accountExtraConfig: row.accounts.extraConfig,
+        }).tokenGroupDisplayName,
+      groupRatio: catalogRow?.rateMultiplier ?? groupInfo?.rateMultiplier ?? null,
+      // stale 只表示「快照过期」：目录和账号快照都空时才认为是完全没数据。
+      stale: staleAccountIds.has(accountId) || (catalogRows.length === 0 && groups.length === 0),
       modelAllowlist: allowlistPolicy.models,
       allowlistInvalid: allowlistPolicy.invalid,
       modelCount: availableModels.length,

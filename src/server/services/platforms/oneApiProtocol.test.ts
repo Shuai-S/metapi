@@ -61,7 +61,7 @@ describe('One API 系列适配器的协议差异', () => {
     await expect(adapter.createApiToken(baseUrl, 'session', 17, {
       name: ' ', unlimitedQuota: false, remainQuota: 16.9, expiredTime: 0,
       allowIps: ' 127.0.0.1 ', modelLimitsEnabled: true, modelLimits: ' test ', group: ' vip ',
-    })).resolves.toBe(true);
+    })).resolves.toMatchObject({ ok: true });
     expect(JSON.parse(fetchMock.mock.lastCall?.[1].body)).toEqual({
       name: 'metapi', unlimited_quota: false, remain_quota: 16, expired_time: 0,
       allow_ips: '127.0.0.1', model_limits_enabled: true, model_limits: 'test', group: 'vip',

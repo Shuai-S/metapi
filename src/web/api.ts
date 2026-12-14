@@ -809,10 +809,30 @@ export type AccountTokenPageRow = ManagementToken & {
   modelFetchedAt?: string | null;
   modelsPreview: string[];
   allowlistInvalid: boolean;
+  /** 绑定的账号分组目录行 ID；null 表示没绑定到目录（orphan/unbound）。 */
+  groupRefId?: number | null;
+  /** 与目录的绑定状态：bound 已绑定；retired 分组已下线；orphan 目录里没有；unbound 未设分组。 */
+  groupBindingStatus?: AccountTokenGroupBindingStatus;
+  /** 目录里的分组显示名；绑定不到目录时为空。 */
+  groupDisplayName?: string | null;
 };
 
 /** 模型清单的落库状态：ready 有清单，stale 是上次成功结果，pending 还没抓，unavailable 抓不到。 */
 export type AccountTokenModelStatus = 'ready' | 'stale' | 'pending' | 'unavailable';
+
+/** 令牌分组与账号分组目录的绑定状态（与 account_tokens.binding_status 一一对应）。 */
+export type AccountTokenGroupBindingStatus = 'bound' | 'retired' | 'orphan' | 'unbound';
+
+/** POST /api/account-tokens/:id/rebind：按账号目录重算绑定，counts 是该账号下令牌的分布。 */
+export type AccountTokenRebindResult = {
+  tokenId: number;
+  accountId: number;
+  groupRefId: number | null;
+  bindingStatus: AccountTokenGroupBindingStatus;
+  scanned: number;
+  updated: number;
+  counts: { bound: number; retired: number; orphan: number; unbound: number };
+};
 
 export type AccountTokenPageResult = {
   items: AccountTokenPageRow[];
@@ -1251,6 +1271,12 @@ export const api = {
       `/api/account-tokens/${tokenId}/models${buildAccountTokenModelPageSearch(query)}`,
       requestOptions,
     ),
+  /** 按账号分组目录重算该令牌的绑定（orphan/retired 修复用），成功后返回新绑定状态。 */
+  rebindAccountToken: (tokenId: number, requestOptions: ApiRequestOptions = {}) =>
+    request<AccountTokenRebindResult>(`/api/account-tokens/${tokenId}/rebind`, {
+      ...requestOptions,
+      method: "POST",
+    }),
   addAccountToken: (data: any, requestOptions: ApiRequestOptions = {}) =>
     request("/api/account-tokens", {
       ...requestOptions,

@@ -5,6 +5,11 @@ import { withTimeout } from '../shared/async.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { getAdapter } from './platforms/index.js';
 import {
+  createApiTokenFetchDiagnostics,
+  resolveApiTokenPlaintextFailure,
+  type ApiTokenPlaintextFailureReason,
+} from './platforms/base.js';
+import {
   getProxyUrlFromExtraConfig,
   isApiKeyConnection,
   resolvePlatformUserId,
@@ -36,6 +41,8 @@ export type SyncExecutionResult = {
   created: number;
   updated: number;
   maskedPending?: number;
+  /** 打码令牌未能补全明文的上游原因；仅在 maskedPending > 0 时设置。 */
+  plaintextFailure?: ApiTokenPlaintextFailureReason | null;
   pendingTokenIds?: number[];
   createdTokenIds?: number[];
   total: number;
@@ -226,9 +233,15 @@ export async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenO
   try {
     const platformUserId = resolvePlatformUserId(row.accounts.extraConfig, row.accounts.username);
     const accountProxyUrl = getProxyUrlFromExtraConfig(row.accounts.extraConfig);
+    const plaintextDiagnostics = createApiTokenFetchDiagnostics();
     let tokens = await withTimeout(
       () => withAccountProxyOverride(accountProxyUrl,
-        () => adapter.getApiTokens(row.sites.url, row.accounts.accessToken, platformUserId)),
+        () => adapter.getApiTokens(
+          row.sites.url,
+          row.accounts.accessToken,
+          platformUserId,
+          { diagnostics: plaintextDiagnostics },
+        )),
       TOKEN_SYNC_TIMEOUT_MS,
       `token sync timeout (${Math.round(TOKEN_SYNC_TIMEOUT_MS / 1000)}s)`,
     );
@@ -267,11 +280,23 @@ export async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenO
     });
     const synced = convergence.tokenSync!;
     if ((synced.maskedPending || 0) > 0) {
+      const plaintextFailure = resolveApiTokenPlaintextFailure(plaintextDiagnostics);
+      const maskedCount = synced.maskedPending;
+      const failureMessage = plaintextFailure === 'session_invalid'
+        ? '上游会话已失效或无权限读取明文，请重新登录后再同步。'
+        : plaintextFailure === 'transient_error'
+          ? '取明文的上游请求超时或被限流，已保留脱敏值，请稍后重试同步。'
+          : '上游不返回明文（脱敏接口），已按上游真实返回值保存脱敏记录，请在站点手动查看后补全。';
       return {
         ...base,
         status: 'synced',
-        reason: 'upstream_masked_tokens',
-        message: `上游返回 ${synced.maskedPending} 条脱敏令牌，已保存为待补全记录，请手动补全明文 token。`,
+        reason: plaintextFailure === 'session_invalid'
+          ? 'upstream_masked_tokens_session_invalid'
+          : plaintextFailure === 'transient_error'
+            ? 'upstream_masked_tokens_transient_error'
+            : 'upstream_masked_tokens',
+        message: `上游返回 ${maskedCount} 条脱敏令牌，无法取回明文：${failureMessage}`,
+        plaintextFailure,
         synced: true,
         ...synced,
       };
@@ -280,6 +305,7 @@ export async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenO
       ...base,
       status: 'synced',
       synced: true,
+      plaintextFailure: null,
       ...synced,
     };
   } catch (error: any) {

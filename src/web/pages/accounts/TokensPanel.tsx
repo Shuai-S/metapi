@@ -199,7 +199,7 @@ function buildGroupSelectOption(option: TokenGroupOption) {
 }
 
 function resolveTokenGroupLabel(token: any): string {
-  return String(token?.tokenGroupDisplayName || token?.tokenGroupName || token?.tokenGroup || 'default').trim() || 'default';
+  return String(token?.tokenGroupDisplayName || token?.groupDisplayName || token?.tokenGroupName || token?.tokenGroup || 'default').trim() || 'default';
 }
 
 function resolveTokenGroupValue(token: any): string {
@@ -234,6 +234,45 @@ function renderStaleModelMarker(token: any): React.ReactNode {
       aria-hidden="true"
     >
       ⚠
+    </span>
+  );
+}
+
+/** 分组绑定徽标：orphan 是「目录里没有这个分组」，提示人工重绑；retired/unbound 只做说明。 */
+const TOKEN_GROUP_BINDING_BADGES: Record<string, { label: string; className: string; tooltip: string }> = {
+  orphan: {
+    label: '未绑定',
+    className: 'badge-warning',
+    tooltip: '令牌分组不在账号分组目录中，点『重新绑定』按目录重算',
+  },
+  retired: {
+    label: '分组已下线',
+    className: 'badge-muted',
+    tooltip: '该分组在目录中已下线，令牌不再参与刷新与补齐；目录恢复后可重新绑定',
+  },
+  unbound: {
+    label: '未绑定分组',
+    className: 'badge-muted',
+    tooltip: '令牌没有设置分组，不参与目录刷新与补齐',
+  },
+};
+
+function resolveTokenGroupBindingBadge(token: any): { label: string; className: string; tooltip: string } | null {
+  return TOKEN_GROUP_BINDING_BADGES[String(token?.groupBindingStatus || '')] ?? null;
+}
+
+/** 只有没绑到目录的令牌才需要「重新绑定」；bound 没有可重算的东西。 */
+function canRebindTokenGroup(token: any): boolean {
+  const status = String(token?.groupBindingStatus || '');
+  return status === 'orphan' || status === 'retired' || status === 'unbound';
+}
+
+function renderTokenGroupBindingBadge(token: any): React.ReactNode {
+  const badge = resolveTokenGroupBindingBadge(token);
+  if (!badge) return null;
+  return (
+    <span className={`badge ${badge.className}`} style={{ fontSize: 11 }} title={badge.tooltip}>
+      {badge.label}
     </span>
   );
 }
@@ -677,6 +716,23 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
     }
 
     await runBatchTokenAction('delete', true);
+  };
+
+  // 重新绑定：让服务端按账号分组目录重算该令牌的 group_ref_id，完成后刷新当前页。
+  const handleRebindTokenGroup = async (token: any) => {
+    await withRowLoading(`token-${token.id}-rebind`, async () => {
+      try {
+        const result = await api.rebindAccountToken(token.id);
+        if (result?.bindingStatus === 'bound') {
+          toast.success('已按分组目录重新绑定');
+        } else {
+          toast.info('目录里仍没有匹配的分组，已保留现有绑定状态');
+        }
+        await load();
+      } catch (error: any) {
+        toast.error(error?.message || '重新绑定失败');
+      }
+    });
   };
 
   const openEditPanel = useCallback((token: any) => {
@@ -1424,7 +1480,12 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                     <MobileField label="账号" value={token.account?.username || `account-${token.accountId}`} />
                     <MobileField
                       label="分组"
-                      value={groupValue && groupValue !== groupLabel ? `${groupLabel} (ID ${groupValue})` : groupLabel}
+                      value={(
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <span>{groupValue && groupValue !== groupLabel ? `${groupLabel} (ID ${groupValue})` : groupLabel}</span>
+                          {renderTokenGroupBindingBadge(token)}
+                        </div>
+                      )}
                     />
                     <MobileField
                       label="允许清单"
@@ -1520,6 +1581,17 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                               className={`btn btn-link ${token.enabled ? 'btn-link-warning' : 'btn-link-primary'}`}
                             >
                               {rowLoading[`${loadingPrefix}-toggle`] ? <span className="spinner spinner-sm" /> : (token.enabled ? '禁用' : '启用')}
+                            </button>
+                          ) : null}
+                          {!isPending && canRebindTokenGroup(token) ? (
+                            <button
+                              onClick={() => handleRebindTokenGroup(token)}
+                              disabled={!!rowLoading[`${loadingPrefix}-rebind`]}
+                              className="btn btn-link btn-link-info"
+                              data-testid={`token-rebind-mobile-${token.id}`}
+                              title="按账号分组目录重算该令牌的分组绑定"
+                            >
+                              {rowLoading[`${loadingPrefix}-rebind`] ? <span className="spinner spinner-sm" /> : '重新绑定'}
                             </button>
                           ) : null}
                           <button
@@ -1644,6 +1716,9 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                           ID {groupValue}
                         </div>
                       ) : null}
+                      {resolveTokenGroupBindingBadge(token) ? (
+                        <div style={{ marginTop: 4 }}>{renderTokenGroupBindingBadge(token)}</div>
+                      ) : null}
                       {token.allowlistInvalid ? (
                         <div style={{ marginTop: 4 }}>
                           <span
@@ -1716,6 +1791,17 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                         >
                           {isPending ? '编辑补全' : '编辑'}
                         </button>
+                        {!isPending && canRebindTokenGroup(token) ? (
+                          <button
+                            onClick={() => handleRebindTokenGroup(token)}
+                            disabled={!!rowLoading[`${loadingPrefix}-rebind`]}
+                            className="btn btn-link btn-link-info token-table-action-btn"
+                            data-testid={`token-rebind-${token.id}`}
+                            title="按账号分组目录重算该令牌的分组绑定"
+                          >
+                            {rowLoading[`${loadingPrefix}-rebind`] ? <span className="spinner spinner-sm" /> : '重新绑定'}
+                          </button>
+                        ) : null}
                         {!isPending ? (
                           <button
                             onClick={() => withRowLoading(`${loadingPrefix}-toggle`, async () => {

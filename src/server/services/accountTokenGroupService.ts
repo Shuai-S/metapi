@@ -1,11 +1,16 @@
 import {
   ACCOUNT_TOKEN_GROUP_ROW_STATUSES,
+  type AccountTokenGroupCatalogStatusView,
   type AccountTokenGroupPagePayload,
   type AccountTokenGroupPageRow,
   type AccountTokenGroupPageStats,
   type AccountTokenGroupRowStatus,
 } from '../shared/accountTokenGroups.js';
 import { listAccountGroupModelRecords, requestAccountGroupModelRefresh } from './accountGroupModelService.js';
+import {
+  listAccountTokenGroupBindingCounts,
+  listAccountTokenGroupCatalogs,
+} from './accountTokenGroupCatalogService.js';
 import { loadAccountTokenGroupSnapshotIndex, type AccountSiteRow } from './accountTokenGroupSnapshot.js';
 
 export {
@@ -95,8 +100,13 @@ export async function getAccountTokenGroupPage(
   options: AccountTokenGroupPageOptions = {},
 ): Promise<AccountTokenGroupPagePayload> {
   const view = await loadAccountTokenGroupSnapshotIndex({ siteId: options.siteId });
-  const { rows, snapshotByAccountId, failureByAccountId, staleAccountIds } = view;
-  const recordsByAccount = await listAccountGroupModelRecords([...snapshotByAccountId.keys()]);
+  const { rows, failureByAccountId, staleAccountIds } = view;
+  const accountIds = rows.map((row) => row.accounts.id);
+  const [recordsByAccount, catalogByAccount, countsByAccount] = await Promise.all([
+    listAccountGroupModelRecords(accountIds),
+    listAccountTokenGroupCatalogs(accountIds),
+    listAccountTokenGroupBindingCounts(accountIds),
+  ]);
   const formattedAt = (epochMs: number): string | null => {
     if (!Number.isFinite(epochMs) || epochMs <= 0) return null;
     return new Date(epochMs).toISOString();
@@ -105,38 +115,24 @@ export async function getAccountTokenGroupPage(
   const items: AccountTokenGroupPageRow[] = [];
   /** 关键词要能搜到分组下的模型名，但模型清单不放进响应体（一行可能几百个名字）。 */
   const modelsByRowKey = new Map<string, string[]>();
+  // 分组页的行只来自分组目录（I1）：目录是唯一真值来源，没有目录行的账号不凭空造行。
   for (const row of rows) {
     const account = row.accounts;
     const site = row.sites;
     const accountName = resolveGroupRowAccountName(account);
-    const snapshot = snapshotByAccountId.get(account.id);
     const failure = failureByAccountId.get(account.id);
-    if (!snapshot || snapshot.groups.length === 0) {
-      items.push({
-        accountId: account.id,
-        accountName,
-        accountStatus: account.status,
-        siteId: site.id,
-        siteName: site.name,
-        platform: site.platform,
-        group: '',
-        groupName: '',
-        description: null,
-        rateMultiplier: null,
-        status: failure ? 'failed' : 'missing',
-        statusMessage: failure?.message ?? null,
-        updatedAt: null,
-        modelCount: 0,
-        modelStatus: 'pending',
-        modelFetchedAt: null,
-      });
-      continue;
-    }
     const stale = staleAccountIds.has(account.id);
     const records = recordsByAccount.get(account.id);
-    for (const group of snapshot.groups) {
-      const record = records?.get(group.value) ?? records?.get(group.name || '') ?? null;
-      modelsByRowKey.set(`${account.id}:${group.value}`, record?.models ?? []);
+    const counts = countsByAccount.get(account.id);
+    for (const catalogRow of catalogByAccount.get(account.id) ?? []) {
+      const record = records?.get(catalogRow.groupValue) ?? null;
+      modelsByRowKey.set(`${account.id}:${catalogRow.groupValue}`, record?.models ?? []);
+      const counts_ = counts?.get(catalogRow.id) ?? { total: 0, usable: 0 };
+      const status: AccountTokenGroupRowStatus = catalogRow.status === 'retired'
+        ? 'retired'
+        : catalogRow.status === 'missing'
+          ? 'missing'
+          : failure && stale ? 'failed' : stale ? 'stale' : 'ready';
       items.push({
         accountId: account.id,
         accountName,
@@ -144,13 +140,18 @@ export async function getAccountTokenGroupPage(
         siteId: site.id,
         siteName: site.name,
         platform: site.platform,
-        group: group.value,
-        groupName: group.name || group.value,
-        description: group.description ?? null,
-        rateMultiplier: typeof group.rateMultiplier === 'number' ? group.rateMultiplier : null,
-        status: failure && stale ? 'failed' : stale ? 'stale' : 'ready',
-        statusMessage: failure && stale ? failure.message : null,
-        updatedAt: formattedAt(snapshot.updatedAt),
+        group: catalogRow.groupValue,
+        groupName: (catalogRow.name || '').trim() || catalogRow.groupValue,
+        description: catalogRow.description ?? null,
+        rateMultiplier: catalogRow.rateMultiplier ?? null,
+        status,
+        statusMessage: status === 'failed' ? failure?.message ?? null : null,
+        catalogStatus: catalogRow.status as AccountTokenGroupCatalogStatusView,
+        tokenCount: counts_.total,
+        usableTokenCount: counts_.usable,
+        provisionState: catalogRow.provisionState,
+        provisionError: catalogRow.provisionError ?? null,
+        updatedAt: catalogRow.lastRefreshAt ?? null,
         // stale 行的 models 是上次成功的清单，照常计数；failed/unsupported 不再携带旧清单。
         modelCount: record?.models.length ?? 0,
         modelStatus: record
@@ -162,12 +163,16 @@ export async function getAccountTokenGroupPage(
   }
 
   const query = (options.q ?? '').trim().toLowerCase();
+  const accountIdsWithRows = new Set(items.map((item) => item.accountId));
   const modelQuery = (options.model ?? '').trim().toLowerCase();
   const stats: AccountTokenGroupPageStats = {
-    eligibleAccountCount: new Set(items.map((item) => item.accountId)).size,
+    eligibleAccountCount: accountIdsWithRows.size,
     groupRowCount: items.filter((item) => item.group !== '').length,
+    catalogGroupCount: items.length,
+    orphanTokenCount: items.filter((item) => item.catalogStatus === 'active' && item.tokenCount === 0).length,
+    // pending = 该分组还没有任何落库模型结果（页面会触发一次补刷）；failed = 最近一轮拉取失败。
     pendingAccountCount: new Set(
-      items.filter((item) => item.status === 'missing').map((item) => item.accountId),
+      items.filter((item) => item.modelStatus === 'pending').map((item) => item.accountId),
     ).size,
     failedAccountCount: new Set(
       items.filter((item) => item.status === 'failed').map((item) => item.accountId),

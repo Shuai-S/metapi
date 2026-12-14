@@ -3,6 +3,11 @@ import {
   getAccountTokenGroupPage,
 } from '../../services/accountTokenGroupService.js';
 import { getAccountGroupModelRecord } from '../../services/accountGroupModelService.js';
+import { startBackgroundTask } from '../../services/backgroundTaskService.js';
+import {
+  reconcileAccountTokenCoverage,
+  type TokenCoverageProvisionResult,
+} from '../../services/accountTokenCoverageService.js';
 
 type AccountTokenGroupPageQuery = {
   page?: string;
@@ -30,6 +35,15 @@ function toPositiveInteger(value: string | undefined): number | undefined {
   if (!value) return undefined;
   const parsed = Math.trunc(Number(value));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+/** 只接受正整数数组；非数组（含未传）表示全部候选账号。 */
+function toAccountIdFilter(value: unknown): number[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const ids = value
+    .map((item) => Math.trunc(Number(item)))
+    .filter((item) => Number.isFinite(item) && item > 0);
+  return [...new Set(ids)];
 }
 
 export async function accountTokenGroupsRoutes(app: FastifyInstance) {
@@ -89,6 +103,53 @@ export async function accountTokenGroupsRoutes(app: FastifyInstance) {
         hasMore: start + pageSize < matched.length,
         models: matched.slice(start, start + pageSize),
       };
+    },
+  );
+
+  /**
+   * 分组覆盖补齐：dry-run 同步返回「将补建」清单；否则入后台任务（去重键固定）跑一轮 reconcile。
+   * body: { dryRun?: boolean; accountIds?: number[] }
+   */
+  app.post<{ Body: { dryRun?: boolean; accountIds?: number[] } }>(
+    '/api/account-token-groups/provision',
+    async (request, reply) => {
+      const body = (request.body ?? {}) as { dryRun?: unknown; accountIds?: unknown };
+      const accountIds = toAccountIdFilter(body.accountIds);
+      if (body.dryRun === true) {
+        const outcome = await reconcileAccountTokenCoverage({ dryRun: true, accountIds });
+        reply.header('Cache-Control', 'no-store');
+        return {
+          success: true,
+          dryRun: true,
+          enabled: outcome.enabled,
+          total: outcome.planned.length,
+          planned: outcome.planned,
+          skipped: outcome.skipped,
+        };
+      }
+      const { task, reused } = startBackgroundTask({
+        type: 'token',
+        title: '补齐分组令牌',
+        dedupeKey: 'provision-account-token-groups',
+        notifyOnFailure: true,
+        successTitle: () => '分组覆盖补齐完成',
+        failureTitle: () => '分组覆盖补齐失败',
+        successMessage: (current) => {
+          const result = current.result as TokenCoverageProvisionResult | undefined;
+          if (!result) return '分组覆盖补齐已完成';
+          if (!result.enabled) return '覆盖补齐开关已关闭，本轮只做了规划';
+          return `补建 ${result.created} 个令牌，失败 ${result.failed} 个，回写已覆盖 ${result.coveredMarked} 个分组`;
+        },
+        failureMessage: (current) => current.error || '分组覆盖补齐失败',
+      }, async () => reconcileAccountTokenCoverage({ accountIds }));
+      return reply.code(202).send({
+        success: true,
+        queued: true,
+        reused,
+        jobId: task.id,
+        status: task.status,
+        message: reused ? '覆盖补齐已在执行中' : '覆盖补齐已开始执行',
+      });
     },
   );
 }

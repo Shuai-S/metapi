@@ -3,6 +3,7 @@ import { parsePositiveInteger, parseBatchIds } from '../../shared/numbers.js';
 import { asNonEmptyString } from '../../shared/values.js';
 import { FastifyInstance } from 'fastify';
 import { invalidateTokenRouterCache } from '../../services/tokenRouter.js';
+import { rebindAccountTokenBinding } from '../../services/accountTokenGroupCatalogService.js';
 import { parseTokenReassign } from '../../contracts/resourceIdentityPayloads.js';
 import { reassignAccountToken, ResourceIdentityError } from '../../services/accountIdentityService.js';
 import { isAccountTokenCurrentIdentity, serializeAccountTokenModelAllowlist } from '../../services/accountTokenModelPolicy.js';
@@ -111,6 +112,14 @@ export async function accountTokensRoutes(app: FastifyInstance) {
       if (error instanceof ResourceIdentityError) return reply.code(error.statusCode).send({ message: error.message });
       throw error;
     }
+  });
+  app.post<{ Params: { id: string } }>('/api/account-tokens/:id/rebind', async (request, reply) => {
+    const tokenId = parsePositiveInteger(request.params.id);
+    if (tokenId === undefined) return reply.code(400).send({ message: '令牌 ID 无效' });
+    const result = await rebindAccountTokenBinding(tokenId);
+    if (!result) return reply.code(404).send({ message: 'Token not found' });
+    invalidateTokenRouterCache();
+    return result;
   });
   app.get<{ Querystring: Parameters<typeof listAccountTokensPage>[0] }>('/api/account-tokens/page', async (request) => {
     return listAccountTokensPage(request.query);

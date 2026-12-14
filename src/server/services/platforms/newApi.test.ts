@@ -5,6 +5,7 @@ import { AddressInfo } from 'node:net';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { NewApiAdapter } from './newApi.js';
+import { createApiTokenFetchDiagnostics } from './base.js';
 import { AnyRouterAdapter } from './anyrouter.js';
 
 interface RequestSnapshot {
@@ -27,6 +28,14 @@ const GROUP_EXPIRED_TOKEN = 'group-expired-token';
 const GROUP_METADATA_TOKEN = 'group-metadata-token';
 const GROUP_MASKED_TOKEN = 'group-masked-token';
 const GROUP_REVEALED_KEY = 'sk-revealed-api-key';
+const GROUP_BATCH_TOKEN = 'group-batch-token';
+const GROUP_BATCH_REVEALED_KEY = 'sk-batch-revealed';
+const GROUP_DETAIL_TOKEN = 'group-detail-token';
+const GROUP_DETAIL_REVEALED_KEY = 'sk-detail-revealed';
+const GROUP_SESSION_INVALID_MASKED_TOKEN = 'group-session-invalid-masked-token';
+const GROUP_TRANSIENT_MASKED_TOKEN = 'group-transient-masked-token';
+const COOKIE_MASKED_TOKEN = 'cookie-masked-token';
+const COOKIE_MASKED_REVEALED_KEY = 'sk-cookie-revealed';
 const SHIELD_LOGIN_USERNAME = 'shield-user';
 const SHIELD_LOGIN_PASSWORD = 'shield-pass';
 const SHIELD_LOGIN_TOKEN = 'login-session-token';
@@ -212,7 +221,102 @@ describe('NewApiAdapter', () => {
       }
 
       if (req.url?.startsWith('/api/token/')) {
-        if (typeof req.headers.authorization === 'string' && req.headers.authorization === `Bearer auth_token=${AUTH_TOKEN_SIGNIN_ONLY_TOKEN}`) {
+        if (req.url === '/api/token/batch/keys' && req.method === 'POST') {
+         let bodyRaw = '';
+         req.on('data', (chunk: Buffer) => {
+           bodyRaw += chunk.toString();
+         });
+         req.on('end', () => {
+           let ids: number[] = [];
+           try {
+             ids = (JSON.parse(bodyRaw || '{}') as { ids?: number[] }).ids || [];
+           } catch {}
+           const keys: Record<string, string> = {};
+           if (ids.includes(201)) keys['201'] = GROUP_BATCH_REVEALED_KEY;
+           res.writeHead(200, { 'Content-Type': 'application/json' });
+           res.end(JSON.stringify({ success: true, data: { keys } }));
+         });
+         return;
+       }
+
+       if (req.url === '/api/token/201/key' && req.method === 'POST') {
+         res.writeHead(404, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ success: false, message: 'not found' }));
+         return;
+       }
+
+       if (req.url === '/api/token/202/key' && req.method === 'POST') {
+         res.writeHead(405, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ success: false, message: 'method not allowed' }));
+         return;
+       }
+
+       if (req.url === '/api/token/202' && req.method === 'GET') {
+         res.writeHead(200, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ success: true, data: { id: 202, key: GROUP_DETAIL_REVEALED_KEY } }));
+         return;
+       }
+
+       if (req.url === '/api/token/203/key' && req.method === 'POST') {
+         res.writeHead(401, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ success: false, message: 'unauthorized' }));
+         return;
+       }
+
+       if (req.url === '/api/token/204/key' && req.method === 'POST') {
+         res.writeHead(500, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ success: false, message: 'upstream exploded' }));
+         return;
+       }
+
+       if (req.url === '/api/token/205/key' && req.method === 'POST') {
+         if (typeof req.headers.cookie === 'string' && req.headers.cookie.includes(`session=${COOKIE_MASKED_TOKEN}`)) {
+           res.writeHead(200, { 'Content-Type': 'application/json' });
+           res.end(JSON.stringify({ success: true, data: { token: COOKIE_MASKED_REVEALED_KEY } }));
+           return;
+         }
+         res.writeHead(401, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ success: false, message: 'unauthorized' }));
+         return;
+       }
+
+       if (req.headers.authorization === `Bearer ${GROUP_BATCH_TOKEN}`) {
+         res.writeHead(200, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ data: { items: [{ id: 201, key: 'ab12********', name: 'batch-token', status: 1 }] } }));
+         return;
+       }
+
+       if (req.headers.authorization === `Bearer ${GROUP_DETAIL_TOKEN}`) {
+         res.writeHead(200, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ data: { items: [{ id: 202, key: 'cd34********', name: 'detail-token', status: 1 }] } }));
+         return;
+       }
+
+       if (req.headers.authorization === `Bearer ${GROUP_SESSION_INVALID_MASKED_TOKEN}`) {
+         res.writeHead(200, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ data: { items: [{ id: 203, key: 'ef56********', name: 'expired-masked-token', status: 1 }] } }));
+         return;
+       }
+
+       if (req.headers.authorization === `Bearer ${GROUP_TRANSIENT_MASKED_TOKEN}`) {
+         res.writeHead(200, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ data: { items: [{ id: 204, key: 'gh78********', name: 'transient-masked-token', status: 1 }] } }));
+         return;
+       }
+
+       if (typeof req.headers.authorization === 'string' && req.headers.authorization === `Bearer ${COOKIE_MASKED_TOKEN}`) {
+         res.writeHead(401, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ success: false, message: 'unauthorized' }));
+         return;
+       }
+
+       if (typeof req.headers.cookie === 'string' && req.headers.cookie.includes(`session=${COOKIE_MASKED_TOKEN}`)) {
+         res.writeHead(200, { 'Content-Type': 'application/json' });
+         res.end(JSON.stringify({ data: { items: [{ id: 205, key: 'ij90********', name: 'cookie-masked-token', status: 1 }] } }));
+         return;
+       }
+
+       if (typeof req.headers.authorization === 'string' && req.headers.authorization === `Bearer auth_token=${AUTH_TOKEN_SIGNIN_ONLY_TOKEN}`) {
           res.writeHead(401, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ success: false, message: 'unauthorized' }));
           return;
@@ -1011,6 +1115,71 @@ describe('NewApiAdapter', () => {
     expect(requests.some((request) => request.method === 'POST' && request.url === '/api/token/199/key')).toBe(true);
   });
 
+  it('falls back to the batch reveal endpoint when single reveal is unavailable', async () => {
+    const adapter = new NewApiAdapter();
+    const diagnostics = createApiTokenFetchDiagnostics();
+
+    const tokens = await adapter.getApiTokens(baseUrl, GROUP_BATCH_TOKEN, undefined, { diagnostics });
+
+    expect(tokens).toEqual([{ key: GROUP_BATCH_REVEALED_KEY, name: 'batch-token', enabled: true }]);
+    expect(diagnostics).toEqual({ masked: 1, revealed: 1, failures: {} });
+    expect(requests.some((request) => request.method === 'POST' && request.url === '/api/token/batch/keys')).toBe(true);
+  });
+
+  it('falls back to token detail responses when reveal has no plaintext shape', async () => {
+    const adapter = new NewApiAdapter();
+    const diagnostics = createApiTokenFetchDiagnostics();
+
+    const tokens = await adapter.getApiTokens(baseUrl, GROUP_DETAIL_TOKEN, undefined, { diagnostics });
+
+    expect(tokens).toEqual([{ key: GROUP_DETAIL_REVEALED_KEY, name: 'detail-token', enabled: true }]);
+    expect(diagnostics).toEqual({ masked: 1, revealed: 1, failures: {} });
+    expect(requests.some((request) => request.method === 'GET' && request.url === '/api/token/202')).toBe(true);
+  });
+
+  it('keeps the masked value and reports session_invalid when reveal is unauthorized', async () => {
+    const adapter = new NewApiAdapter();
+    const diagnostics = createApiTokenFetchDiagnostics();
+
+    const tokens = await adapter.getApiTokens(baseUrl, GROUP_SESSION_INVALID_MASKED_TOKEN, undefined, { diagnostics });
+
+    expect(tokens).toEqual([{ key: 'ef56********', name: 'expired-masked-token', enabled: true }]);
+    expect(diagnostics.masked).toBe(1);
+    expect(diagnostics.revealed).toBe(0);
+    expect(diagnostics.failures).toEqual({ session_invalid: 1 });
+    // 会话失效时不值得再打详情端点。
+    expect(requests.some((request) => request.method === 'GET' && request.url === '/api/token/203')).toBe(false);
+  });
+
+  it('keeps the masked value and reports transient_error when reveal is rate limited', async () => {
+    const adapter = new NewApiAdapter();
+    const diagnostics = createApiTokenFetchDiagnostics();
+
+    const tokens = await adapter.getApiTokens(baseUrl, GROUP_TRANSIENT_MASKED_TOKEN, undefined, { diagnostics });
+
+    expect(tokens).toEqual([{ key: 'gh78********', name: 'transient-masked-token', enabled: true }]);
+    expect(diagnostics.masked).toBe(1);
+    expect(diagnostics.failures).toEqual({ transient_error: 1 });
+  });
+
+  it('reveals masked keys for cookie sessions with the same completion endpoints', async () => {
+    const adapter = new NewApiAdapter();
+    const diagnostics = createApiTokenFetchDiagnostics();
+
+    const tokens = await adapter.getApiTokens(baseUrl, COOKIE_MASKED_TOKEN, undefined, { diagnostics });
+
+    expect(tokens).toEqual([{ key: COOKIE_MASKED_REVEALED_KEY, name: 'cookie-masked-token', enabled: true }]);
+    expect(diagnostics).toEqual({ masked: 1, revealed: 1, failures: {} });
+    expect(
+      requests.some(
+        (request) =>
+          request.method === 'POST'
+          && request.url === '/api/token/205/key'
+          && typeof request.headers.cookie === 'string'
+          && request.headers.cookie.includes(`session=${COOKIE_MASKED_TOKEN}`),
+      ),
+    ).toBe(true);
+  });
   it('keeps group description from the group map', async () => {
     const adapter = new NewApiAdapter();
     const groups = await adapter.getUserGroupDetails(baseUrl, GROUP_METADATA_TOKEN);

@@ -8,6 +8,7 @@ import {
   mergeAccountExtraConfig,
   resolvePlatformUserId,
 } from './accountExtraConfig.js';
+import { syncAccountTokenGroupCatalog } from './accountTokenGroupCatalogService.js';
 import { getAdapter } from './platforms/index.js';
 import { type ApiTokenGroupInfo } from './platforms/base.js';
 import { withAccountProxyOverride } from './siteProxy.js';
@@ -153,17 +154,28 @@ async function listAccountSiteRows(scope: SnapshotScope = {}): Promise<AccountSi
     .all();
 }
 
+/** 本次分组清单的来路：上游真实返回，还是平台显式声明的兜底分组。 */
+export type AccountTokenGroupSnapshotSource = 'upstream' | 'declared';
+
+export type AccountTokenGroupDetails = {
+  groups: ApiTokenGroupInfo[];
+  source: AccountTokenGroupSnapshotSource;
+};
+
 /**
  * 直接从上游拉取某账号的分组明细，失败时抛 AccountTokenGroupError。
- * 账号缺访问凭据时降级为已落库快照（或默认分组），不再当成 400 错误。
+ * 账号缺访问凭据时降级为已落库快照（或声明的默认分组），不再当成 400 错误。
+ *
+ * 上游返回空清单时不再凭空造 default 分组覆盖快照：有历史快照就沿用（source 仍记 upstream），
+ * 只有连历史快照都没有时才回退到平台声明的默认分组（source='declared'）。
  */
 export async function fetchAccountTokenGroupDetails(
   account: AccountSiteRow['accounts'],
   site: AccountSiteRow['sites'],
-): Promise<ApiTokenGroupInfo[]> {
+): Promise<AccountTokenGroupDetails> {
   const accessToken = (account.accessToken || '').trim();
   if (!accessToken) {
-    return resolveStoredGroupDetails(account);
+    return { groups: resolveStoredGroupDetails(account), source: 'upstream' };
   }
   const adapter = getAdapter(site.platform);
   if (!adapter) {
@@ -183,19 +195,28 @@ export async function fetchAccountTokenGroupDetails(
       );
     },
   );
-  const normalized = normalizeGroupDetails(
-    (groupDetails || []).length > 0 ? groupDetails : DEFAULT_GROUP_DETAILS,
-  );
-  return normalized.length > 0 ? normalized : DEFAULT_GROUP_DETAILS.map((group) => ({ ...group }));
+  const normalized = normalizeGroupDetails(groupDetails || []);
+  if (normalized.length > 0) {
+    return { groups: normalized, source: 'upstream' };
+  }
+  const stored = getAccountTokenGroupsFromExtraConfig(account.extraConfig);
+  const storedGroups = stored?.groups.length ? normalizeGroupDetails(stored.groups) : [];
+  if (storedGroups.length > 0) {
+    return { groups: storedGroups, source: 'upstream' };
+  }
+  return { groups: DEFAULT_GROUP_DETAILS.map((group) => ({ ...group })), source: 'declared' };
 }
 
-/** 把分组明细写回账号 extraConfig（持久化快照），返回落库后的明细。 */
+/**
+ * 落库一轮分组快照：account 表的 extraConfig 快照（兼容旧读路径）与
+ * account_token_groups 目录（唯一真值）双写，返回落库后的明细。
+ */
 async function persistAccountTokenGroupSnapshot(
   account: AccountSiteRow['accounts'],
-  groups: ApiTokenGroupInfo[],
+  details: AccountTokenGroupDetails,
 ): Promise<ApiTokenGroupInfo[]> {
-  const stored = buildStoredAccountTokenGroups(groups);
-  if (!stored) return groups;
+  const stored = buildStoredAccountTokenGroups(details.groups);
+  if (!stored) return details.groups;
   await db.update(schema.accounts)
     .set({
       extraConfig: mergeAccountExtraConfig(account.extraConfig, {
@@ -205,6 +226,12 @@ async function persistAccountTokenGroupSnapshot(
     })
     .where(eq(schema.accounts.id, account.id))
     .run();
+  await syncAccountTokenGroupCatalog({
+    accountId: account.id,
+    siteId: account.siteId,
+    groups: details.groups,
+    origin: details.source,
+  });
   return stored.groups;
 }
 
@@ -220,8 +247,8 @@ async function refreshAccountTokenGroupSnapshotOutcome(
   if (!hasGroupFetchCredential(row.accounts)) {
     return { groups: resolveStoredGroupDetails(row.accounts), degraded: true };
   }
-  const groups = await fetchAccountTokenGroupDetails(row.accounts, row.sites);
-  const storedGroups = await persistAccountTokenGroupSnapshot(row.accounts, groups);
+  const details = await fetchAccountTokenGroupDetails(row.accounts, row.sites);
+  const storedGroups = await persistAccountTokenGroupSnapshot(row.accounts, details);
   refreshFailures.delete(row.accounts.id);
   return { groups: storedGroups, degraded: false };
 }

@@ -30,6 +30,8 @@ const labels: Partial<Record<keyof Config, string>> = {
   proxyToken: '代理访问 Token', checkinCron: '签到 Cron', payloadRules: 'Payload 规则', webhookEnabled: 'Webhook 开关',
   telegramUseSystemProxy: 'Telegram 使用系统代理', logCleanupCron: '日志清理 Cron', logCleanupRetentionDays: '日志清理保留天数',
   accountTokenGroupRefreshIntervalMinutes: '分组刷新周期', accountTokenModelRefreshIntervalMinutes: '模型目录刷新周期',
+  accountTokenProvisionEnabled: '覆盖补齐开关', accountTokenProvisionMaxPerAccount: '每账号每轮补建上限',
+  accountTokenProvisionMaxPerRound: '全局每轮补建上限', accountTokenProvisionCooldownMinutes: '补建失败冷却（分钟）',
 };
 
 function define<K extends keyof Config>(
@@ -76,6 +78,10 @@ const definitions: SettingDefinition[] = [
   define('accountTokenGroupRefreshIntervalMinutes', integer(5, 24 * 60), { effect: 'catalog' }),
   define('accountTokenModelRefreshIntervalMinutes', integer(5, 24 * 60), { effect: 'catalog' }),
   define('modelAvailabilityProbeEnabled', flag, { effect: 'probe' }),
+  define('accountTokenProvisionEnabled', flag, { effect: 'catalog' }),
+  define('accountTokenProvisionMaxPerAccount', integer(1, 10), { effect: 'catalog' }),
+  define('accountTokenProvisionMaxPerRound', integer(1, 100), { effect: 'catalog' }),
+  define('accountTokenProvisionCooldownMinutes', integer(5, 1440), { effect: 'catalog' }),
   define('codexUpstreamWebsocketEnabled', flag), define('responsesCompactFallbackToResponsesEnabled', flag),
   define('disableCrossProtocolFallback', flag),
   define('proxySessionChannelConcurrencyLimit', integer(0)), define('proxySessionChannelQueueWaitMs', integer(0)),

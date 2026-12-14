@@ -10,6 +10,7 @@ import {
   CheckinResult,
   BalanceInfo,
   CreateApiTokenOptions,
+  type ApiTokenCreateResult,
   LoginResult,
   type ModelDiscoveryDiagnostics,
   type PlatformDetectionContext,
@@ -17,6 +18,13 @@ import {
   SubscriptionSummary,
   type SiteAnnouncement,
   UserInfo,
+  type ApiTokenFetchOptions,
+  type ApiTokenFetchDiagnostics,
+  type ApiTokenPlaintextFailureReason,
+  classifyApiTokenPlaintextError,
+  isMaskedApiTokenKey,
+  mergeApiTokenPlaintextFailure,
+  recordApiTokenPlaintextFailure,
 } from './base.js';
 import { stripTrailingSlashes } from '../../../shared/urlNormalization.js';
 import { sub2ApiPrimaryUrlCandidates } from '../sub2apiPrimaryUrl.js';
@@ -138,6 +146,15 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
   readonly platformName = 'sub2api';
   override readonly supportsCheckinPresets = true;
   override readonly tokenModelProbe: boolean = true;
+  /**
+   * JWT 会话的 GET /api/v1/keys 直接返回 key 原文；OAuth 会话的列表与详情
+   * 都刻意把 key 置空，明文只走 POST /api/v1/keys/{id}/reveal（要求 OAuth
+   * 客户端授权与归属校验），因此这两个通道都要尝试。
+   */
+  override readonly tokenPlaintext = {
+    strategy: 'listed' as const,
+    detail: 'GET /api/v1/keys 返回明文；列表为空或打码时依次尝试 GET /api/v1/keys/{id} 与 POST /api/v1/keys/{id}/reveal',
+  };
 
   private roundCurrency(value: number): number {
     return Math.round(value * 1_000_000) / 1_000_000;
@@ -454,7 +471,10 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
       return candidates.includes(normalized);
     }) || null;
   }
-  private parseTokenItems(payload: any): Sub2ApiTokenItem[] {
+  private parseTokenItems(
+    payload: any,
+    options?: { includeEmptyKey?: boolean },
+  ): Sub2ApiTokenItem[] {
     const source = payload?.data ?? payload;
     const rawItems = (() => {
       if (Array.isArray(source)) return source;
@@ -467,7 +487,8 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     const items: Sub2ApiTokenItem[] = [];
     for (const item of rawItems) {
       const key = typeof item?.key === 'string' ? item.key.trim() : '';
-      if (!key) continue;
+      // 列表为空 key 的行（OAuth 会话）也要保留 id，才能用详情端点兜底或记录失败原因。
+      if (!key && !options?.includeEmptyKey) continue;
       const id = Number.parseInt(String(item?.id), 10);
       if (!Number.isFinite(id) || id <= 0) continue;
       const name = typeof item?.name === 'string' && item.name.trim()
@@ -679,7 +700,11 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     return normalizedBase;
   }
 
-  private async listApiKeys(baseUrl: string, accessToken: string): Promise<Sub2ApiTokenItem[]> {
+  private async listApiKeys(
+    baseUrl: string,
+    accessToken: string,
+    includeEmptyKey = false,
+  ): Promise<Sub2ApiTokenItem[]> {
     const endpoints = [
       '/api/v1/keys?page=1&page_size=100',
       '/api/v1/api-keys?page=1&page_size=100',
@@ -692,7 +717,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
           headers,
         });
         const data = this.parseSub2ApiEnvelope<any>(res, endpoint);
-        const items = this.parseTokenItems(data);
+        const items = this.parseTokenItems(data, { includeEmptyKey });
         if (items.length > 0) return items;
       } catch {}
     }
@@ -1202,30 +1227,124 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     }
   }
 
-  override async getApiTokens(baseUrl: string, accessToken: string): Promise<ApiTokenInfo[]> {
+  override async getApiTokens(
+    baseUrl: string,
+    accessToken: string,
+    _platformUserId?: number | null,
+    options?: ApiTokenFetchOptions,
+  ): Promise<ApiTokenInfo[]> {
     const normalizedBase = stripTrailingSlashes(baseUrl);
-    const keys = await this.listApiKeys(normalizedBase, accessToken);
+    // 保留空 key 行：OAuth 会话的列表把 key 置空，需要按 id 走详情端点兜底或记录失败原因。
+    const keys = await this.listApiKeys(normalizedBase, accessToken, true);
+    await this.completeSub2ApiPlaintextKeys(normalizedBase, accessToken, keys, options?.diagnostics);
     const needsGroupDetails = keys.some((item) => (
-      item.tokenGroup
+      item.key
+      && item.tokenGroup
       && (!item.tokenGroupName || item.tokenGroupRateMultiplier === undefined)
     ));
     const groupDetails = needsGroupDetails
       ? await this.listGroupDetails(normalizedBase, accessToken)
       : [];
-    return keys.map((item) => {
-      const tokenInfo: ApiTokenInfo = {
-        name: item.name,
-        key: item.key,
-        enabled: item.enabled,
-      };
-      if (item.tokenGroup) tokenInfo.tokenGroup = item.tokenGroup;
-      const groupDetail = this.findGroupDetail(groupDetails, item.tokenGroup);
-      const tokenGroupName = item.tokenGroupName || groupDetail?.name;
-      if (tokenGroupName) tokenInfo.tokenGroupName = tokenGroupName;
-      const tokenGroupRateMultiplier = item.tokenGroupRateMultiplier ?? groupDetail?.rateMultiplier;
-      if (tokenGroupRateMultiplier !== undefined) tokenInfo.tokenGroupRateMultiplier = tokenGroupRateMultiplier;
-      return tokenInfo;
-    });
+    return keys
+      // 空 key 既不是明文也不是可保留的打码真值，留在结果里会污染持久层。
+      .filter((item) => !!item.key)
+      .map((item) => {
+        const tokenInfo: ApiTokenInfo = {
+          name: item.name,
+          key: item.key,
+          enabled: item.enabled,
+        };
+        if (item.tokenGroup) tokenInfo.tokenGroup = item.tokenGroup;
+        const groupDetail = this.findGroupDetail(groupDetails, item.tokenGroup);
+        const tokenGroupName = item.tokenGroupName || groupDetail?.name;
+        if (tokenGroupName) tokenInfo.tokenGroupName = tokenGroupName;
+        const tokenGroupRateMultiplier = item.tokenGroupRateMultiplier ?? groupDetail?.rateMultiplier;
+        if (tokenGroupRateMultiplier !== undefined) tokenInfo.tokenGroupRateMultiplier = tokenGroupRateMultiplier;
+        return tokenInfo;
+      });
+  }
+
+  private async completeSub2ApiPlaintextKeys(
+    baseUrl: string,
+    accessToken: string,
+    keys: Sub2ApiTokenItem[],
+    diagnostics?: ApiTokenFetchDiagnostics,
+  ): Promise<void> {
+    const unresolved = keys.filter((item) => !item.key || isMaskedApiTokenKey(item.key));
+    if (unresolved.length === 0) return;
+    if (diagnostics) diagnostics.masked += unresolved.length;
+    const failures = new Map<number, ApiTokenPlaintextFailureReason>();
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < unresolved.length) {
+        const item = unresolved[cursor];
+        cursor += 1;
+        const outcome = await this.requestSub2ApiKeyPlaintext(baseUrl, accessToken, item.id);
+        if ('key' in outcome) item.key = outcome.key;
+        else failures.set(item.id, outcome.reason);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, unresolved.length) }, worker));
+    for (const item of unresolved) {
+      if (item.key && !isMaskedApiTokenKey(item.key)) {
+        if (diagnostics) diagnostics.revealed += 1;
+        continue;
+      }
+      recordApiTokenPlaintextFailure(diagnostics, failures.get(item.id) || 'plaintext_unavailable');
+    }
+  }
+
+  private async requestSub2ApiKeyPlaintext(
+    baseUrl: string,
+    accessToken: string,
+    tokenId: number,
+  ): Promise<{ key: string } | { reason: ApiTokenPlaintextFailureReason }> {
+    // 上游依据（sub2api backend/internal/server/routes/user.go:86-93）：
+    // - GET /api/v1/keys/{id} 对 OAuth 会话主动把 key 置空，只有密码会话返回明文；
+    // - POST /api/v1/keys/{id}/reveal 是 OAuth 取明文的唯一通道（审计 + 归属校验）；
+    // - /api/v1/api-keys/{id} 仅为旧路径兼容。
+    const attempts: Array<{ method: 'GET' | 'POST'; path: string }> = [
+      { method: 'GET', path: `/api/v1/keys/${tokenId}` },
+      { method: 'POST', path: `/api/v1/keys/${tokenId}/reveal` },
+      { method: 'GET', path: `/api/v1/api-keys/${tokenId}` },
+    ];
+    const headers = this.buildAuthHeader(accessToken);
+    let reason: ApiTokenPlaintextFailureReason | undefined;
+    let reached = false;
+    for (const attempt of attempts) {
+      try {
+        const res = await this.fetchJson<any>(`${baseUrl}${attempt.path}`, {
+          method: attempt.method,
+          headers,
+        });
+        const data = this.parseSub2ApiEnvelope<any>(res, attempt.path);
+        const key = this.readSub2ApiPlaintextKey(data);
+        if (key) return { key };
+        reached = true;
+      } catch (error) {
+        reason = mergeApiTokenPlaintextFailure(reason, classifyApiTokenPlaintextError(error));
+      }
+    }
+    if (reached && !reason) return { reason: 'plaintext_unavailable' };
+    return { reason: reason || 'plaintext_unavailable' };
+  }
+
+  private readSub2ApiPlaintextKey(payload: any): string | null {
+    const data = payload?.data ?? payload;
+    const candidates = [
+      data?.key,
+      data?.api_key,
+      data?.apiKey,
+      data?.token,
+      data?.value,
+      typeof data === 'string' ? data : null,
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate !== 'string') continue;
+      const key = candidate.trim();
+      if (key && !isMaskedApiTokenKey(key)) return key;
+    }
+    return null;
   }
 
   override async getApiToken(baseUrl: string, accessToken: string): Promise<string | null> {
@@ -1254,7 +1373,7 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
     accessToken: string,
     _platformUserId?: number,
     options?: CreateApiTokenOptions,
-  ): Promise<boolean> {
+  ): Promise<boolean | ApiTokenCreateResult> {
     const normalizedBase = stripTrailingSlashes(baseUrl);
     const payload: Record<string, unknown> = {
       name: (options?.name || '').trim() || 'metapi',
@@ -1283,8 +1402,12 @@ export class Sub2ApiAdapter extends BasePlatformAdapter {
           headers,
           body: JSON.stringify(payload),
         });
-        this.parseSub2ApiEnvelope<any>(res, endpoint);
-        return true;
+        const created = this.parseSub2ApiEnvelope<any>(res, endpoint);
+        const upstreamId = created?.id ?? created?.key_id ?? created?.api_key_id;
+        return {
+          ok: true,
+          upstreamId: upstreamId === undefined || upstreamId === null ? undefined : String(upstreamId),
+        };
       } catch {}
     }
 

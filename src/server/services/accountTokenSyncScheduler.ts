@@ -1,4 +1,5 @@
 import { errorMessage } from '../shared/errors.js';
+import { reconcileAccountTokenCoverage } from './accountTokenCoverageService.js';
 import {
   executeSyncAllAccountTokens,
   getAccountTokenSyncAllLastFinishedAt,
@@ -42,11 +43,29 @@ export async function executeAccountTokenSyncScheduledPass(
   return { ran: true, summary: result.summary };
 }
 
+/**
+ * 每个 tick 在令牌同步之后串行跑一轮分组覆盖补齐（设计 §3.5「触发」）。
+ * 服务内自带单飞锁与开关判定：开关关闭时只规划不执行。
+ */
+async function runCoverageReconcilePass(): Promise<void> {
+  try {
+    const outcome = await reconcileAccountTokenCoverage();
+    if (outcome.created > 0 || outcome.failed > 0 || outcome.coveredMarked > 0) {
+      console.log(
+        `[account-token-coverage] reconcile: planned ${outcome.planned.length}, ` +
+        `created ${outcome.created}, failed ${outcome.failed}, covered ${outcome.coveredMarked}`,
+      );
+    }
+  } catch (error) {
+    console.warn(`[account-token-coverage] reconcile failed: ${errorMessage(error, 'unknown error')}`);
+  }
+}
+
 async function runScheduledSyncPass(): Promise<void> {
   if (syncPassInFlight) return syncPassInFlight;
 
   syncPassInFlight = executeAccountTokenSyncScheduledPass()
-    .then((outcome) => {
+    .then(async (outcome) => {
       if (outcome.ran) {
         const { summary } = outcome;
         console.log(
@@ -54,6 +73,7 @@ async function runScheduledSyncPass(): Promise<void> {
           `skipped ${summary.skipped}, failed ${summary.failed}`,
         );
       }
+      await runCoverageReconcilePass();
     })
     .catch((error) => {
       console.warn(`[account-token-sync] scheduled sync failed: ${errorMessage(error, 'unknown error')}`);

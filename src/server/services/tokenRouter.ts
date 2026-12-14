@@ -26,7 +26,7 @@ import {
   type RouteRoutingStrategy,
 } from './routeRoutingStrategy.js';
 import { type DownstreamRoutingPolicy, EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
-import { isUsableAccountToken } from './accountTokenService.js';
+import { isMaskedTokenValue, isUsableAccountToken } from './accountTokenService.js';
 import { getBalanceRefreshHeartbeatAt, resolveBalanceInsufficientReason } from './balanceGate.js';
 import { blockedRecovery } from './authRecoveryService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
@@ -3295,7 +3295,8 @@ export class TokenRouter {
     }
 
     const fallback = candidate.account.apiToken?.trim();
-    if (fallback) return fallback;
+    // accounts.apiToken 可能是历史遗留的打码值；打码值绝不能当作凭据发给上游。
+    if (fallback && !isMaskedTokenValue(fallback)) return fallback;
 
     return null;
   }

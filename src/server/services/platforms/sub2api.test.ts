@@ -4,6 +4,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { AddressInfo } from 'node:net';
 import { Sub2ApiAdapter, formatSub2ApiModelFailure } from './sub2api.js';
 import {
+  createApiTokenFetchDiagnostics,
+  isApiTokenCreateSuccess,
+  resolveApiTokenCreateUpstreamId,
+} from './base.js';
+import {
   clearModelContextLengthCache,
   getModelContextLength,
 } from '../modelContextLengthCache.js';
@@ -873,6 +878,118 @@ describe('Sub2ApiAdapter', () => {
     ]);
   });
 
+  it('fills masked api keys from the key detail endpoint', async () => {
+    await startServer((req, res) => {
+      if (req.url === '/api/v1/keys?page=1&page_size=100') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          code: 0,
+          message: 'success',
+          data: { items: [{ id: 31, key: 'sk-ab********', name: 'masked-key', status: 'active' }] },
+        }));
+        return;
+      }
+      if (req.url === '/api/v1/keys/31') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 0, message: 'success', data: { id: 31, key: 'sk-detail-plaintext' } }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const diagnostics = createApiTokenFetchDiagnostics();
+    const tokens = await adapter.getApiTokens(baseUrl, 'jwt-token', undefined, { diagnostics });
+
+    expect(tokens).toEqual([{ key: 'sk-detail-plaintext', name: 'masked-key', enabled: true }]);
+    expect(diagnostics).toEqual({ masked: 1, revealed: 1, failures: {} });
+  });
+
+  it('reveals OAuth keys through POST /api/v1/keys/:id/reveal', async () => {
+    const requests: Array<{ method?: string; url?: string }> = [];
+    await startServer((req, res) => {
+      requests.push({ method: req.method, url: req.url });
+      if (req.url === '/api/v1/keys?page=1&page_size=100') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          code: 0,
+          message: 'success',
+          data: { items: [{ id: 34, key: '', name: 'oauth-key', status: 'active' }] },
+        }));
+        return;
+      }
+      if (req.url === '/api/v1/keys/34' && req.method === 'GET') {
+        // OAuth 会话的详情端点把 key 置空，只有显式 reveal 才给明文。
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 0, message: 'success', data: { id: 34, key: '' } }));
+        return;
+      }
+      if (req.url === '/api/v1/keys/34/reveal' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 0, message: 'success', data: { id: 34, key: 'sk-oauth-revealed' } }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const diagnostics = createApiTokenFetchDiagnostics();
+    const tokens = await adapter.getApiTokens(baseUrl, 'oauth-token', undefined, { diagnostics });
+
+    expect(tokens).toEqual([{ key: 'sk-oauth-revealed', name: 'oauth-key', enabled: true }]);
+    expect(diagnostics).toEqual({ masked: 1, revealed: 1, failures: {} });
+    expect(requests).toContainEqual({ method: 'POST', url: '/api/v1/keys/34/reveal' });
+  });
+
+  it('keeps an empty OAuth key out of results and reports plaintext_unavailable', async () => {
+    await startServer((req, res) => {
+      if (req.url === '/api/v1/keys?page=1&page_size=100') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          code: 0,
+          message: 'success',
+          data: { items: [{ id: 32, key: '', name: 'oauth-key', status: 'active' }] },
+        }));
+        return;
+      }
+      if (req.url === '/api/v1/keys/32') {
+        // OAuth 会话的详情端点同样只返回空 key。
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 0, message: 'success', data: { id: 32, key: '' } }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const diagnostics = createApiTokenFetchDiagnostics();
+    const tokens = await adapter.getApiTokens(baseUrl, 'jwt-token', undefined, { diagnostics });
+
+    expect(tokens).toEqual([]);
+    expect(diagnostics.masked).toBe(1);
+    expect(diagnostics.revealed).toBe(0);
+    expect(diagnostics.failures).toEqual({ plaintext_unavailable: 1 });
+  });
+
+  it('reports session_invalid and preserves the masked key when the detail endpoint is unauthorized', async () => {
+    await startServer((req, res) => {
+      if (req.url === '/api/v1/keys?page=1&page_size=100') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          code: 0,
+          message: 'success',
+          data: { items: [{ id: 33, key: 'sk-cd********', name: 'expired-key', status: 'active' }] },
+        }));
+        return;
+      }
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'UNAUTHORIZED', message: 'token expired' }));
+    });
+
+    const diagnostics = createApiTokenFetchDiagnostics();
+    const tokens = await adapter.getApiTokens(baseUrl, 'expired-jwt-token', undefined, { diagnostics });
+
+    expect(tokens).toEqual([{ key: 'sk-cd********', name: 'expired-key', enabled: true }]);
+    expect(diagnostics.masked).toBe(1);
+    expect(diagnostics.failures).toEqual({ session_invalid: 1 });
+  });
   it('fetches user groups from /api/v1/groups', async () => {
     await startServer((req, res) => {
       if (req.url === '/api/v1/groups?page=1&page_size=100') {
@@ -987,7 +1104,8 @@ describe('Sub2ApiAdapter', () => {
     });
 
     const created = await adapter.createApiToken(baseUrl, 'jwt-token', undefined, { name: 'metapi-e2e' });
-    expect(created).toBe(true);
+    expect(isApiTokenCreateSuccess(created)).toBe(true);
+    expect(resolveApiTokenCreateUpstreamId(created)).toBe('1');
   });
 
   it('deletes api key by key value via /api/v1/keys/:id', async () => {

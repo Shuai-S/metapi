@@ -96,12 +96,45 @@ export const accounts = sqliteTable('accounts', {
   oauthIdentityIdx: index('accounts_oauth_identity_idx').on(table.oauthProvider, table.oauthAccountKey, table.oauthProjectId),
 }));
 
+export const accountTokenGroups = sqliteTable('account_token_groups', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  accountId: integer('account_id').notNull().references(() => accounts.id, { onDelete: 'cascade' }),
+  siteId: integer('site_id').notNull(),
+  groupValue: text('group_value').notNull(),
+  upstreamGroupId: text('upstream_group_id'),
+  name: text('name').notNull(),
+  description: text('description'),
+  rateMultiplier: real('rate_multiplier'),
+  status: text('status').notNull().default('active'), // 'active' | 'missing' | 'retired'
+  origin: text('origin').notNull().default('upstream'), // 'upstream' | 'declared'
+  missingRounds: integer('missing_rounds').notNull().default(0),
+  firstSeenAt: text('first_seen_at').notNull().default(sql`(datetime('now'))`),
+  lastSeenAt: text('last_seen_at').notNull().default(sql`(datetime('now'))`),
+  lastRefreshAt: text('last_refresh_at'),
+  provisionState: text('provision_state').notNull().default('none'), // 'none' | 'created' | 'covered' | 'failed' | 'skipped'
+  provisionTokenId: integer('provision_token_id'),
+  provisionedAt: text('provisioned_at'),
+  provisionAttempts: integer('provision_attempts').notNull().default(0),
+  provisionNextRetryAt: text('provision_next_retry_at'),
+  provisionError: text('provision_error'),
+  createdAt: text('created_at').default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at').default(sql`(datetime('now'))`),
+}, (table) => ({
+  accountGroupUnique: uniqueIndex('account_token_groups_account_group_unique').on(table.accountId, table.groupValue),
+  accountStatusIdx: index('account_token_groups_account_status_idx').on(table.accountId, table.status),
+  provisionStateIdx: index('account_token_groups_provision_state_idx').on(table.accountId, table.provisionState),
+}));
+
 export const accountTokens = sqliteTable('account_tokens', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   accountId: integer('account_id').notNull().references(() => accounts.id, { onDelete: 'cascade' }),
   name: text('name').notNull(),
   token: text('token').notNull(),
+  // 上游原文（排障/改名比对用），绑定以外键 group_ref_id 为准。
   tokenGroup: text('token_group'),
+  groupRefId: integer('group_ref_id').references(() => accountTokenGroups.id, { onDelete: 'set null' }),
+  // 'bound' | 'retired' | 'orphan' | 'unbound'（派生列，便于索引筛选）
+  bindingStatus: text('binding_status').notNull().default('unbound'),
   modelAllowlist: text('model_allowlist'),
   revision: integer('revision').notNull().default(1),
   accountIdentityRevision: integer('account_identity_revision').notNull().default(1),
@@ -115,6 +148,8 @@ export const accountTokens = sqliteTable('account_tokens', {
 }, (table) => ({
   accountIdIdx: index('account_tokens_account_id_idx').on(table.accountId),
   accountEnabledIdx: index('account_tokens_account_enabled_idx').on(table.accountId, table.enabled),
+  accountGroupRefIdx: index('account_tokens_account_group_ref_idx').on(table.accountId, table.groupRefId),
+  bindingStatusIdx: index('account_tokens_binding_status_idx').on(table.bindingStatus),
   enabledIdx: index('account_tokens_enabled_idx').on(table.enabled),
 }));
 
