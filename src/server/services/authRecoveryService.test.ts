@@ -93,3 +93,25 @@ describe('persistent authentication recovery', () => {
     expect(notify).not.toHaveBeenCalled();
   });
 });
+
+describe('isRecoverableRefreshRejection', () => {
+  it('recognizes only a blocked refresh rejection', () => {
+    const extraConfig = (state: string, reason: string) => JSON.stringify({
+      authRecovery: {
+        state,
+        reason,
+        message: '账号认证异常。',
+        failures: 1,
+        lastFailureAt: '2026-12-14T04:00:00.000Z',
+        lastSuccessAt: '2026-12-14T03:00:00.000Z',
+        nextRetryAt: state === 'cooldown' ? '2026-12-14T04:15:00.000Z' : null,
+      },
+    });
+    expect(service.isRecoverableRefreshRejection(extraConfig('action_required', 'refresh_rejected'))).toBe(true);
+    expect(service.isRecoverableRefreshRejection(extraConfig('action_required', 'verification_required'))).toBe(false);
+    expect(service.isRecoverableRefreshRejection(extraConfig('cooldown', 'refresh_rejected'))).toBe(false);
+    expect(service.isRecoverableRefreshRejection(extraConfig('action_required', 'credentials_invalid'))).toBe(false);
+    expect(service.isRecoverableRefreshRejection(null)).toBe(false);
+    expect(service.isRecoverableRefreshRejection('not-json')).toBe(false);
+  });
+});

@@ -1,4 +1,4 @@
-import { blockedRecovery } from './authRecoveryService.js';
+import { blockedRecovery, isRecoverableRefreshRejection } from './authRecoveryService.js';
 import { isSub2ApiPlatform } from './sub2apiManagedAuth.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -195,7 +195,12 @@ async function runLegacyCheckin(account: CheckinAccountRecord, site: CheckinSite
       }
     } catch (error) {
       if (error instanceof ManagedSessionRefreshError && error.code === 'credentials_changed') return result;
-      return { success: false, message: '账号续期未成功，请查看认证状态' };
+      // The managed refresh already recorded its failure; a stored password
+      // is the last automatic recovery step before asking for a human.
+      const relogin = await autoReloginAccountWithStoredPasswordSingleflight(account.id);
+      if (!relogin.success) return { success: false, message: '账号续期未成功，请查看认证状态' };
+      activeAccessToken = relogin.accessToken;
+      account.extraConfig = relogin.extraConfig;
     }
     platformUserId = getPlatformUserIdFromExtraConfig(account.extraConfig) ?? platformUserId;
     result = await withAccountProxyOverride(accountProxyUrl,
@@ -366,7 +371,9 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
 
   const { accounts: account, sites: site } = rows[0];
   const paused = blockedRecovery(account.extraConfig);
-  if (paused && !isSiteDisabled(site.status)) return { success: false, status: 'skipped' as const, skipped: true, message: paused.message };
+  const canRetryRejected = isRecoverableRefreshRejection(account.extraConfig)
+    && Boolean(getAutoReloginConfig(account.extraConfig)?.passwordCipher);
+  if (paused && !canRetryRejected && !isSiteDisabled(site.status)) return { success: false, status: 'skipped' as const, skipped: true, message: paused.message };
   const identitySnapshot = JSON.stringify({
     ...captureProxySourceSnapshot({ account, site, token: null }),
     accountId: account.id,

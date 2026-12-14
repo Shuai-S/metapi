@@ -545,7 +545,7 @@ describe('balanceService auto relogin', () => {
     expect(adapterMock.login).not.toHaveBeenCalled();
   });
 
-  it('requires reauthorization instead of replaying the password for a rejected refresh token', async () => {
+  it('falls back to the stored password after a rejected refresh token', async () => {
     selectAllMock.mockReturnValue([
       {
         accounts: {
@@ -574,6 +574,16 @@ describe('balanceService auto relogin', () => {
     adapterMock.getBalance
       .mockRejectedValueOnce(new Error('HTTP 401: unauthorized'))
       .mockResolvedValueOnce({ balance: 18, used: 2, quota: 20 });
+    autoReloginMock.mockResolvedValue({
+      success: true,
+      accountId: 9,
+      accessToken: 'password-access-token',
+      extraConfig: JSON.stringify({
+        platformUserId: 97762773,
+        autoRelogin: { username: 'sub2-password-user', passwordCipher: 'cipher' },
+        sub2apiAuth: { refreshToken: 'fresh-refresh-token', tokenExpiresAt: Date.now() + 3600_000 },
+      }),
+    });
     fetchMock.mockResolvedValueOnce({
       ok: false,
       status: 401,
@@ -589,11 +599,95 @@ describe('balanceService auto relogin', () => {
       }),
     });
     const { refreshBalance } = await import('./balanceService.js');
-    await expect(refreshBalance(9)).rejects.toThrow('REFRESH_TOKEN_INVALID');
-    expect(autoReloginMock).not.toHaveBeenCalled();
-    expect(adapterMock.getBalance).toHaveBeenCalledOnce();
-    expect(updateSetMock).toHaveBeenCalledWith(expect.objectContaining({ status: 'expired' }));
+    await expect(refreshBalance(9)).resolves.toEqual({ balance: 18, used: 2, quota: 20 });
+    expect(autoReloginMock).toHaveBeenCalledWith(9);
+    expect(adapterMock.getBalance).toHaveBeenCalledTimes(2);
+    expect(adapterMock.getBalance.mock.calls[1]?.[1]).toBe('password-access-token');
     expect(reportTokenExpiredMock).not.toHaveBeenCalled();
+  });
+
+  it('retries a refresh_rejected account when a stored password can recover it', async () => {
+    selectAllMock.mockReturnValue([
+      {
+        accounts: {
+          id: 11,
+          username: 'sub2-rejected-user',
+          accessToken: 'expired-access-token',
+          status: 'expired',
+          extraConfig: JSON.stringify({
+            autoRelogin: { username: 'sub2-rejected-user', passwordCipher: 'cipher' },
+            sub2apiAuth: { refreshToken: 'refresh-token-invalid' },
+            authRecovery: {
+              state: 'action_required',
+              reason: 'refresh_rejected',
+              message: '登录凭据已失效，请重新授权或绑定账号。',
+              failures: 1,
+              lastFailureAt: '2026-12-14T04:00:00.000Z',
+              lastSuccessAt: null,
+              nextRetryAt: null,
+            },
+          }),
+        },
+        sites: {
+          id: 12,
+          name: 'sub2-rejected',
+          url: 'https://sub2-rejected.example.com',
+          platform: 'sub2api',
+        },
+      },
+    ]);
+    adapterMock.getBalance
+      .mockRejectedValueOnce(new Error('HTTP 401: unauthorized'))
+      .mockResolvedValueOnce({ balance: 28, used: 3, quota: 31 });
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      text: async () => JSON.stringify({ reason: 'REFRESH_TOKEN_INVALID' }),
+      json: async () => ({ reason: 'REFRESH_TOKEN_INVALID' }),
+    });
+    autoReloginMock.mockResolvedValue({
+      success: true,
+      accountId: 11,
+      accessToken: 'recovered-access-token',
+      extraConfig: JSON.stringify({
+        autoRelogin: { username: 'sub2-rejected-user', passwordCipher: 'cipher' },
+        sub2apiAuth: { refreshToken: 'fresh-refresh-token', tokenExpiresAt: Date.now() + 3600_000 },
+      }),
+    });
+    const { refreshBalance } = await import('./balanceService.js');
+    await expect(refreshBalance(11)).resolves.toEqual({ balance: 28, used: 3, quota: 31 });
+    expect(autoReloginMock).toHaveBeenCalledWith(11);
+    expect(adapterMock.getBalance).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps skipping a refresh_rejected account without a stored password', async () => {
+    selectAllMock.mockReturnValue([
+      {
+        accounts: {
+          id: 12,
+          username: 'sub2-no-password',
+          accessToken: 'expired-access-token',
+          status: 'expired',
+          extraConfig: JSON.stringify({
+            sub2apiAuth: { refreshToken: 'refresh-token-invalid' },
+            authRecovery: {
+              state: 'action_required',
+              reason: 'refresh_rejected',
+              message: '登录凭据已失效，请重新授权或绑定账号。',
+              failures: 1,
+              lastFailureAt: '2026-12-14T04:00:00.000Z',
+              lastSuccessAt: null,
+              nextRetryAt: null,
+            },
+          }),
+        },
+        sites: { id: 13, name: 'sub2-no-password', url: 'https://sub2-no-password.example.com', platform: 'sub2api' },
+      },
+    ]);
+    const { refreshBalance } = await import('./balanceService.js');
+    await expect(refreshBalance(12)).resolves.toMatchObject({ skipped: true, reason: 'refresh_rejected' });
+    expect(adapterMock.getBalance).not.toHaveBeenCalled();
+    expect(autoReloginMock).not.toHaveBeenCalled();
   });
 
   it('skips balance refresh for api-key-only accounts without expiring them', async () => {

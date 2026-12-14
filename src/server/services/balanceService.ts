@@ -1,7 +1,7 @@
 import { fetch } from 'undici';
 import { errorMessage } from '../shared/errors.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
-import { blockedRecovery } from './authRecoveryService.js';
+import { blockedRecovery, isRecoverableRefreshRejection } from './authRecoveryService.js';
 import { AccountUpdateConflictError, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
 import { observeAccountBalance } from './balanceNotificationService.js';
 import { db, schema } from '../db/index.js';
@@ -256,7 +256,13 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
 
   const paused = blockedRecovery(account.extraConfig);
   if (paused) {
-    return { balance: account.balance ?? 0, used: account.balanceUsed ?? 0, quota: account.quota ?? 0, skipped: true, reason: paused.reason };
+    // A rejected refresh token is still recoverable when the stored password
+    // can mint a new session; other manual states must wait for a human.
+    const canRetryRejected = isRecoverableRefreshRejection(account.extraConfig)
+      && Boolean(getAutoReloginConfig(account.extraConfig)?.passwordCipher);
+    if (!canRetryRejected) {
+      return { balance: account.balance ?? 0, used: account.balanceUsed ?? 0, quota: account.quota ?? 0, skipped: true, reason: paused.reason };
+    }
   }
 
   let platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
@@ -265,17 +271,33 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   let balanceInfo: BalanceInfo | null = null;
 
   const accountProxyUrl = resolveProxyUrlFromExtraConfig(account.extraConfig);
+  const tryPasswordRelogin = async () => {
+    const relogin = await autoReloginAccountWithStoredPasswordSingleflight(account.id);
+    if (!relogin.success) return false;
+    activeAccessToken = relogin.accessToken;
+    activeExtraConfig = relogin.extraConfig;
+    return true;
+  };
 
   let preRefreshAttempted = false;
+  let preRefreshError: unknown = null;
   if (isSub2ApiPlatform(site.platform)) {
     const managedAuth = getSub2ApiAuthFromExtraConfig(activeExtraConfig);
     if (managedAuth?.refreshToken && isManagedSub2ApiTokenDue(managedAuth.tokenExpiresAt)) {
       preRefreshAttempted = true;
-      const refreshed = await refreshSub2ApiManagedSessionSingleflight({
-        account, site, currentAccessToken: activeAccessToken, currentExtraConfig: activeExtraConfig,
-      });
-      activeAccessToken = refreshed.accessToken;
-      activeExtraConfig = refreshed.extraConfig;
+      try {
+        const refreshed = await refreshSub2ApiManagedSessionSingleflight({
+          account, site, currentAccessToken: activeAccessToken, currentExtraConfig: activeExtraConfig,
+        });
+        activeAccessToken = refreshed.accessToken;
+        activeExtraConfig = refreshed.extraConfig;
+      } catch (refreshError) {
+        preRefreshError = refreshError;
+        // The refresh service already recorded the failure. Try the stored
+        // password once instead of turning the whole balance refresh into an
+        // unrecoverable error; without one, keep the original failure path.
+        preRefreshAttempted = !(await tryPasswordRelogin());
+      }
     }
   }
   const readBalance = async (token: string) => withAccountProxyOverride(accountProxyUrl,
@@ -300,13 +322,6 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     }
     throw new Error(message);
   };
-  const tryPasswordRelogin = async () => {
-    const relogin = await autoReloginAccountWithStoredPasswordSingleflight(account.id);
-    if (!relogin.success) return false;
-    activeAccessToken = relogin.accessToken;
-    activeExtraConfig = relogin.extraConfig;
-    return true;
-  };
   const tryManagedSessionRefresh = async (): Promise<'refreshed' | 'fallback' | 'abandon'> => {
     if (!supportsManagedSessionRefresh(adapter)) return 'fallback';
     if (!getManagedSessionFromExtraConfig(activeExtraConfig)) return 'fallback';
@@ -322,7 +337,9 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
         // Another worker already replaced the credential; this attempt is stale.
         return 'abandon';
       }
-      throw error;
+      // Managed refresh already recorded the failure. Let the caller fall
+      // back to the stored password instead of aborting recovery here.
+      return 'fallback';
     }
   };
   const buildStaleSkip = () => ({
@@ -345,14 +362,24 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   } catch (err) {
     const message = errorMessage(err, 'unknown error');
     if (preRefreshAttempted) {
-      await handleBalanceError(err);
+      await handleBalanceError(preRefreshError ?? err);
     } else if (shouldAttemptAutoRelogin(message)) {
       if (isSub2ApiPlatform(site.platform) && getSub2ApiAuthFromExtraConfig(activeExtraConfig)) {
-        const refreshed = await refreshSub2ApiManagedSessionSingleflight({
-          account, site, currentAccessToken: activeAccessToken, currentExtraConfig: activeExtraConfig,
-        });
-        activeAccessToken = refreshed.accessToken;
-        await readBalanceAfterRecovery();
+        try {
+          const refreshed = await refreshSub2ApiManagedSessionSingleflight({
+            account, site, currentAccessToken: activeAccessToken, currentExtraConfig: activeExtraConfig,
+          });
+          activeAccessToken = refreshed.accessToken;
+          activeExtraConfig = refreshed.extraConfig;
+          await readBalanceAfterRecovery();
+        } catch (refreshError) {
+          if (await tryPasswordRelogin()) {
+            platformUserId = getPlatformUserIdFromExtraConfig(activeExtraConfig) ?? platformUserId;
+            await readBalanceAfterRecovery();
+          } else {
+            await handleBalanceError(refreshError);
+          }
+        }
       } else {
         const managed = await tryManagedSessionRefresh();
         if (managed === 'abandon') return buildStaleSkip();

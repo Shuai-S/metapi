@@ -43,6 +43,7 @@ const TOKEN = argValue('token') || process.env.METAPI_AUTH_TOKEN || '';
 const SECRET = process.env.METAPI_CREDENTIAL_SECRET || TOKEN;
 const DRY_RUN = hasFlag('dry-run');
 const FIX_METADATA = hasFlag('fix-metadata');
+const CLEAR_RECOVERY = hasFlag('clear-recovery');
 const VERBOSE = hasFlag('verbose');
 const OUT = argValue('out') || '/tmp/browser-assisted-login-report.json';
 const LIMIT = Number(argValue('limit') || 0);
@@ -211,9 +212,49 @@ async function main() {
       continue;
     }
     const idInfo = describeIdentity(cfg, account.username, t.user_id);
+    const readAccount = async () => {
+      const list = await api('/api/accounts');
+      return (list.data?.accounts || []).find((item) => item.id === account.id) || {};
+    };
     if (!t.refresh_token) {
       results.push({ ...base, ok: false, stage: 'refresh-token', error: '登录响应未返回 refresh_token', ...idInfo });
       console.log('跳过：登录响应未返回 refresh_token');
+      continue;
+    }
+    if (CLEAR_RECOVERY) {
+      // 手工登录拿到的是完整会话；直接写入 access token 并清掉 authRecovery，
+      // 避免 refresh_rejected 的 action_required 把托管刷新链永久挡住。
+      const nextCfg = { ...parseCfg(account.extraConfig) };
+      delete nextCfg.authRecovery;
+      const tokenExpiresAt = t.expires_in ? Date.now() + Number(t.expires_in) * 1000 : Date.now();
+      nextCfg.sub2apiAuth = { refreshToken: t.refresh_token, tokenExpiresAt };
+      const inject = await api(`/api/accounts/${account.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          accessToken: t.access_token,
+          extraConfig: nextCfg,
+          status: account.status === 'disabled' ? 'disabled' : 'active',
+          refreshToken: t.refresh_token,
+          tokenExpiresAt,
+        }),
+      });
+      if (inject.status !== 200) {
+        const injectMsg = typeof inject.data?.message === 'string' ? inject.data.message : '';
+        results.push({ ...base, ok: false, stage: 'inject', error: `写入会话失败 HTTP ${inject.status} ${injectMsg}`.trim(), ...idInfo });
+        console.log(`写入会话失败 HTTP ${inject.status} ${injectMsg}`.trim());
+        continue;
+      }
+      const balance = await api(`/api/accounts/${account.id}/balance`, { method: 'POST' });
+      await sleep(1500);
+      const saved = await readAccount();
+      if (balance.status !== 200 || saved.status !== 'active') {
+        const msg = typeof balance.data?.message === 'string' ? balance.data.message : `HTTP ${balance.status}`;
+        results.push({ ...base, ok: false, stage: 'balance', error: msg, status: saved.status, ...idInfo });
+        console.log(`刷新失败 ${msg}（status=${saved.status}）`);
+        continue;
+      }
+      results.push({ ...base, ok: true, userId: idInfo.siteUserId, status: saved.status, balance: saved.balance, ...idInfo });
+      console.log(`成功（直写会话） userId=${idInfo.siteUserId} status=${saved.status} balance=${saved.balance}`);
       continue;
     }
     // 注入新 refresh token 并把访问令牌标记为到期，交给 metapi 托管刷新链
@@ -230,10 +271,6 @@ async function main() {
       console.log(`写入 refresh token 失败 HTTP ${inject.status} ${injectMsg}`.trim());
       continue;
     }
-    const readAccount = async () => {
-      const list = await api('/api/accounts');
-      return (list.data?.accounts || []).find((item) => item.id === account.id) || {};
-    };
     let balance = { status: 0 };
     let saved = {};
     // 后台调度器可能在本轮处理前把账号快照为 expired，失败回写会覆盖刚恢复的状态，

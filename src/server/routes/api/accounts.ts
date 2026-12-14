@@ -1,4 +1,4 @@
-import { authSuccessPatch } from '../../services/authRecoveryService.js';
+import { authSuccessPatch, isRecoverableRefreshRejection } from '../../services/authRecoveryService.js';
 import { parseBatchIds } from "../../shared/numbers.js";
 import { withTimeout } from "../../shared/async.js";
 import { isNonEmptyString, parseQueryFlag } from "../../shared/values.js";
@@ -1228,6 +1228,11 @@ export async function accountsRoutes(app: FastifyInstance) {
           : existingManagedAuth?.tokenExpiresAt;
 
         updates.extraConfig = mergeAccountExtraConfig(baseExtraConfig, {
+          // A manually supplied refresh token proves the account was reauthorized;
+          // clear the rejected-refresh deadlock so the scheduler can resume.
+          ...(Object.prototype.hasOwnProperty.call(body, 'refreshToken') && nextRefreshToken
+            && isRecoverableRefreshRejection(baseExtraConfig)
+            ? authSuccessPatch(baseExtraConfig) : {}),
           sub2apiAuth: nextRefreshToken
             ? nextTokenExpiresAt
               ? {

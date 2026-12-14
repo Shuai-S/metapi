@@ -14,6 +14,16 @@ export function authSuccessPatch(extraConfig: string | null | undefined) {
   return { authRecovery: nextAuthSuccess(previous, Math.max(Date.now(), previousMs + 1)) };
 }
 
+/**
+ * A rejected refresh token is recoverable when the account still stores a
+ * login password: the caller may fall back to a password login instead of
+ * waiting for a human to rebind the account.
+ */
+export function isRecoverableRefreshRejection(extraConfig: string | null | undefined): boolean {
+  const state = readAuthRecovery(extraConfig);
+  return state?.state === 'action_required' && state.reason === 'refresh_rejected';
+}
+
 export function blockedRecovery(extraConfig: string | null, nowMs = Date.now()) {
   const state = readAuthRecovery(extraConfig);
   return isAuthRecoveryBlocked(state, nowMs) ? state : null;

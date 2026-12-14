@@ -1,11 +1,9 @@
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
-import { authSuccessPatch, blockedRecovery, recordAuthFailure, sameRecoveryOwner } from './authRecoveryService.js';
+import { authSuccessPatch, blockedRecovery, isRecoverableRefreshRejection, recordAuthFailure, sameRecoveryOwner } from './authRecoveryService.js';
 import {
   getAutoReloginConfig,
-  getManagedSessionFromExtraConfig,
-  getSub2ApiAuthFromExtraConfig,
   guessPlatformUserIdFromUsername,
   mergeAccountExtraConfig,
   resolvePlatformUserId,
@@ -230,8 +228,10 @@ async function executePasswordRelogin(input: {
 
   const latestOwner = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
   const changed = { success: false, accountId: account.id, reason: 'login_failed', message: '账号已变更，请重新读取' } as const;
+  const blockedNow = input.origin === 'automatic' && blockedRecovery(latestOwner?.extraConfig ?? null);
+  const recoverableNow = isRecoverableRefreshRejection(latestOwner?.extraConfig ?? null);
   if (!latestOwner || !sameRecoveryOwner(account, latestOwner) || latestOwner.status !== account.status
-    || (input.origin === 'automatic' && blockedRecovery(latestOwner.extraConfig))) return changed;
+    || (blockedNow && !recoverableNow)) return changed;
   const extraConfig = mergeAccountExtraConfig(latestOwner.extraConfig, {
     ...extraConfigPatch, ...authSuccessPatch(latestOwner.extraConfig),
   });
@@ -329,8 +329,10 @@ export async function reauthorizeAccountWithPassword(input: {
 
   if (input.origin === 'automatic') {
     const paused = blockedRecovery(loaded.account.extraConfig);
-    if (paused || loaded.account.status === 'disabled' || loaded.site.status === 'disabled'
-      || getSub2ApiAuthFromExtraConfig(loaded.account.extraConfig) || getManagedSessionFromExtraConfig(loaded.account.extraConfig)) {
+    // A rejected refresh token may be replaced by a stored password; all
+    // other manual states still require a human to rebind the account.
+    const recoverableRefresh = isRecoverableRefreshRejection(loaded.account.extraConfig);
+    if ((paused && !recoverableRefresh) || loaded.account.status === 'disabled' || loaded.site.status === 'disabled') {
       return {
         success: false, accountId: input.accountId, reason: 'recovery_paused',
         message: paused?.message ?? '该账号不允许自动密码登录，请使用官方续期或重新授权。',

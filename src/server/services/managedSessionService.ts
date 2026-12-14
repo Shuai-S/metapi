@@ -1,4 +1,4 @@
-import { authSuccessPatch, AuthRecoveryPausedError, blockedRecovery, recordAuthFailure } from './authRecoveryService.js';
+import { authSuccessPatch, AuthRecoveryPausedError, blockedRecovery, isRecoverableRefreshRejection, recordAuthFailure } from './authRecoveryService.js';
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
@@ -81,7 +81,9 @@ export async function refreshManagedAccountSession(params: {
     );
   }
   const paused = blockedRecovery(params.account.extraConfig);
-  if (paused) throw new AuthRecoveryPausedError(paused);
+  // A rejected refresh token is retried once so the caller can fall back to a
+  // password login; other manual states stay blocked.
+  if (paused && !isRecoverableRefreshRejection(params.account.extraConfig)) throw new AuthRecoveryPausedError(paused);
   const stored = getManagedSessionFromExtraConfig(params.account.extraConfig);
   if (!stored) {
     throw new ManagedSessionRefreshError('账号没有可复用的登录态凭据', 'credential_missing');
