@@ -14,7 +14,7 @@ import { withAccountProxyOverride } from './siteProxy.js';
 import { config } from '../config.js';
 
 /** 分组快照的默认刷新周期：可在设置页调整，默认 1 小时。 */
-export const ACCOUNT_TOKEN_GROUP_SNAPSHOT_TTL_MS = 60 * 60 * 1000;
+export const ACCOUNT_TOKEN_GROUP_SNAPSHOT_TTL_MS = 6 * 60 * 60 * 1000;
 
 /** 当前生效的分组刷新周期，来自设置项（分钟）。 */
 export function resolveAccountTokenGroupSnapshotTtlMs(): number {

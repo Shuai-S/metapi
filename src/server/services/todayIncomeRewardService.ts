@@ -9,6 +9,9 @@ type TodayIncomeSnapshot = {
   updatedAt?: string;
 };
 
+/** 今日收入日志回退的默认缓存时长：同一账号一小时内不重复翻 /api/log/self。 */
+export const TODAY_INCOME_CACHE_TTL_MS = 60 * 60_000;
+
 type EstimateRewardInput = {
   day: string;
   successCount: number;
@@ -54,6 +57,24 @@ export function getTodayIncomeValue(
   if (!day) return 0;
   const snapshot = extractTodayIncomeSnapshot(extraConfig);
   if (!snapshot || snapshot.day !== day) return 0;
+  return snapshot.latest;
+}
+
+/**
+ * 读取仍在缓存期内的今日收入。
+ * 只认「同一天」且 updatedAt 未过期，避免跨天沿用昨天的快照。
+ */
+export function getCachedTodayIncomeValue(
+  extraConfig: string | Record<string, unknown> | null | undefined,
+  nowMs = Date.now(),
+  ttlMs = TODAY_INCOME_CACHE_TTL_MS,
+): number | null {
+  const snapshot = extractTodayIncomeSnapshot(extraConfig);
+  if (!snapshot || snapshot.day !== formatLocalDate(new Date(nowMs))) return null;
+  if (!snapshot.updatedAt) return null;
+  const updatedAt = Date.parse(snapshot.updatedAt);
+  if (!Number.isFinite(updatedAt) || updatedAt > nowMs + 60_000) return null;
+  if (nowMs - updatedAt > ttlMs) return null;
   return snapshot.latest;
 }
 

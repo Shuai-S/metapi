@@ -26,7 +26,7 @@ export const ACCOUNT_GROUP_MODEL_REFRESH_CONCURRENCY = 4;
 /** 单个账号拉定价目录的超时：慢代理下 8 秒不够，20 秒实测能覆盖大多数站点。 */
 export const ACCOUNT_GROUP_MODEL_FETCH_TIMEOUT_MS = 20_000;
 /** 失败结果的重试冷却：别让一个挂掉的站点每轮都占满并发。 */
-export const ACCOUNT_GROUP_MODEL_FAILURE_RETRY_MS = 5 * 60 * 1000;
+export const ACCOUNT_GROUP_MODEL_FAILURE_RETRY_MS = 30 * 60 * 1000;
 const DEFAULT_GROUP_VALUE = 'default';
 
 export type AccountGroupModelRecord = {
@@ -50,7 +50,7 @@ type TokenGroupRow = {
 
 /** 当前生效的模型目录刷新周期，来自设置项（分钟）。 */
 export function resolveAccountGroupModelTtlMs(): number {
-  return Math.max(5, Math.trunc(config.accountTokenModelRefreshIntervalMinutes || 60)) * 60 * 1000;
+  return Math.max(5, Math.trunc(config.accountTokenModelRefreshIntervalMinutes || 360)) * 60 * 1000;
 }
 
 function normalizeGroupValue(value: string | null | undefined): string {

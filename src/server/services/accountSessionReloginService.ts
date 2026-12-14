@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
-import { authSuccessPatch, blockedRecovery, isRecoverableRefreshRejection, recordAuthFailure, sameRecoveryOwner } from './authRecoveryService.js';
+import { authSuccessPatch, blockedRecovery, canRetryBlockedAuthRecovery, isRecoverableRefreshRejection, recordAuthFailure, sameRecoveryOwner } from './authRecoveryService.js';
 import {
   getAutoReloginConfig,
   guessPlatformUserIdFromUsername,
@@ -329,10 +329,8 @@ export async function reauthorizeAccountWithPassword(input: {
 
   if (input.origin === 'automatic') {
     const paused = blockedRecovery(loaded.account.extraConfig);
-    // A rejected refresh token may be replaced by a stored password; all
-    // other manual states still require a human to rebind the account.
-    const recoverableRefresh = isRecoverableRefreshRejection(loaded.account.extraConfig);
-    if ((paused && !recoverableRefresh) || loaded.account.status === 'disabled' || loaded.site.status === 'disabled') {
+    // 冷却未到期时不能靠密码登录绕过退避；只有历史 refresh_rejected 人工态再放行一次。
+    if ((paused && !canRetryBlockedAuthRecovery(loaded.account.extraConfig)) || loaded.account.status === 'disabled' || loaded.site.status === 'disabled') {
       return {
         success: false, accountId: input.accountId, reason: 'recovery_paused',
         message: paused?.message ?? '该账号不允许自动密码登录，请使用官方续期或重新授权。',

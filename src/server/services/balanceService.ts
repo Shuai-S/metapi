@@ -1,8 +1,16 @@
 import { fetch } from 'undici';
+import { mapWithConcurrency, sleep } from '../shared/async.js';
 import { errorMessage } from '../shared/errors.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
-import { blockedRecovery, isRecoverableRefreshRejection } from './authRecoveryService.js';
+import { blockedRecovery, canRetryBlockedAuthRecovery } from './authRecoveryService.js';
 import { AccountUpdateConflictError, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
+import {
+  clearAccountRefreshBackoff,
+  isAccountRefreshBackoffDue,
+  nextAccountRefreshBackoff,
+  readAccountRefreshBackoff,
+  writeAccountRefreshBackoff,
+} from './accountRefreshBackoff.js';
 import { observeAccountBalance } from './balanceNotificationService.js';
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
@@ -16,14 +24,13 @@ import {
   resolveProxyUrlFromExtraConfig,
   resolvePlatformUserId,
   isApiKeyConnection,
-  getAutoReloginConfig,
   getManagedSessionFromExtraConfig,
   getPlatformUserIdFromExtraConfig,
 } from './accountExtraConfig.js';
 import { setAccountRuntimeHealth } from './accountHealthService.js';
 import { autoReloginAccountWithStoredPasswordSingleflight } from './accountSessionReloginService.js';
 import { recordBalanceRefreshHeartbeat } from './balanceGate.js';
-import { updateTodayIncomeSnapshot } from './todayIncomeRewardService.js';
+import { getCachedTodayIncomeValue, updateTodayIncomeSnapshot } from './todayIncomeRewardService.js';
 import type { BalanceInfo } from './platforms/base.js';
 import { withAccountProxyOverride, withSiteProxyRequestInit } from './siteProxy.js';
 import {
@@ -60,6 +67,10 @@ function shouldReportExpired(message?: string | null): boolean {
 const INCOME_LOG_TYPES = [1, 4] as const;
 const LOG_PAGE_SIZE = 100;
 const LOG_MAX_PAGES = 6;
+/** 一轮批量刷新同时访问的上游账号数；避免 60+ 账号同一秒打到同一站点。 */
+export const BALANCE_REFRESH_CONCURRENCY = 6;
+/** 同批候选之间的抖动上限，打散同一站点的并发峰值。 */
+const BALANCE_REFRESH_JITTER_MS = 750;
 
 function supportsTodayIncomeLogFallback(platform?: string | null): boolean {
   const normalized = (platform || '').toLowerCase();
@@ -69,6 +80,27 @@ function supportsTodayIncomeLogFallback(platform?: string | null): boolean {
     normalized === 'one-api' ||
     normalized === 'veloera'
   );
+}
+
+/**
+ * 余额刷新失败后写账号级退避标记。
+ * 只影响批量轮询；手动刷新（/accounts/:id/balance）仍会立即访问上游。
+ */
+async function recordBalanceRefreshFailure(accountId: number, message: string): Promise<void> {
+  const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, accountId)).get();
+  if (!current) return;
+  try {
+    await withAccountIdentityTransaction(accountId, current.identityRevision, async (database, latest) => {
+      const previous = readAccountRefreshBackoff(latest.extraConfig, 'balanceRefreshRetry');
+      const retry = nextAccountRefreshBackoff(previous, message);
+      await database.update(schema.accounts).set({
+        extraConfig: writeAccountRefreshBackoff(latest.extraConfig, 'balanceRefreshRetry', retry),
+      }).where(eq(schema.accounts.id, accountId)).run();
+    });
+  } catch (error) {
+    // 身份已变更说明有更新的结果落库，退避标记不是关键数据，丢弃即可。
+    if (!(error instanceof AccountUpdateConflictError)) throw error;
+  }
 }
 
 function getTodayUnixSecondsRange(now = new Date()): { start: number; end: number } {
@@ -255,14 +287,9 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
   }
 
   const paused = blockedRecovery(account.extraConfig);
-  if (paused) {
-    // A rejected refresh token is still recoverable when the stored password
-    // can mint a new session; other manual states must wait for a human.
-    const canRetryRejected = isRecoverableRefreshRejection(account.extraConfig)
-      && Boolean(getAutoReloginConfig(account.extraConfig)?.passwordCipher);
-    if (!canRetryRejected) {
-      return { balance: account.balance ?? 0, used: account.balanceUsed ?? 0, quota: account.quota ?? 0, skipped: true, reason: paused.reason };
-    }
+  if (paused && !canRetryBlockedAuthRecovery(account.extraConfig)) {
+    // 冷却中的账号必须等退避到期；只有历史的 refresh_rejected 人工态再放行一次。
+    return { balance: account.balance ?? 0, used: account.balanceUsed ?? 0, quota: account.quota ?? 0, skipped: true, reason: paused.reason };
   }
 
   let platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
@@ -304,6 +331,7 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     () => adapter.getBalance(site.url, token, platformUserId));
   const handleBalanceError = async (err: unknown) => {
     const message = appendSessionTokenRebindHint(errorMessage(err, 'unknown error'));
+    await recordBalanceRefreshFailure(account.id, message);
     await setAccountRuntimeHealth(account.id, {
       expectedIdentityRevision: account.identityRevision,
       state: 'unhealthy',
@@ -399,31 +427,43 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     throw new Error('failed to fetch balance');
   }
 
+  let todayIncomeFromCache = false;
   if (
     !(typeof balanceInfo.todayIncome === 'number' && Number.isFinite(balanceInfo.todayIncome)) &&
     supportsTodayIncomeLogFallback(site.platform)
   ) {
-    try {
-      const fallbackIncome = await withAccountProxyOverride(accountProxyUrl, () => fetchTodayIncomeFromLogs({
-        baseUrl: site.url,
-        accessToken: activeAccessToken,
-        platform: site.platform,
-        platformUserId,
-      }));
-      if (typeof fallbackIncome === 'number' && Number.isFinite(fallbackIncome)) {
-        balanceInfo.todayIncome = fallbackIncome;
+    const cachedIncome = getCachedTodayIncomeValue(activeExtraConfig);
+    if (cachedIncome !== null) {
+      // 一小时内已经翻过日志，直接复用快照，不再为同一账号重复请求 /api/log/self。
+      balanceInfo.todayIncome = cachedIncome;
+      todayIncomeFromCache = true;
+    } else {
+      try {
+        const fallbackIncome = await withAccountProxyOverride(accountProxyUrl, () => fetchTodayIncomeFromLogs({
+          baseUrl: site.url,
+          accessToken: activeAccessToken,
+          platform: site.platform,
+          platformUserId,
+        }));
+        if (typeof fallbackIncome === 'number' && Number.isFinite(fallbackIncome)) {
+          balanceInfo.todayIncome = fallbackIncome;
+        }
+      } catch (error) {
+        console.warn(`[Balance] 账号 #${accountId} 的补充收入查询失败`, error instanceof Error ? error.name : typeof error);
       }
-    } catch (error) {
-      console.warn(`[Balance] 账号 #${accountId} 的补充收入查询失败`, error instanceof Error ? error.name : typeof error);
     }
   }
 
   const observedBalance = balanceInfo;
   const saved = await withAccountIdentityTransaction(account.id, account.identityRevision, async (database, latest) => {
     let extraConfig = latest.extraConfig;
-    if (typeof observedBalance.todayIncome === 'number' && Number.isFinite(observedBalance.todayIncome)) {
+    if (
+      !todayIncomeFromCache &&
+      typeof observedBalance.todayIncome === 'number' && Number.isFinite(observedBalance.todayIncome)
+    ) {
       extraConfig = updateTodayIncomeSnapshot(extraConfig, observedBalance.todayIncome);
     }
+    extraConfig = clearAccountRefreshBackoff(extraConfig, 'balanceRefreshRetry');
     if (observedBalance.subscriptionSummary && isSub2ApiPlatform(site.platform)) {
       extraConfig = mergeAccountExtraConfig(extraConfig, {
         sub2apiSubscription: buildStoredSub2ApiSubscriptionSummary(observedBalance.subscriptionSummary),
@@ -459,24 +499,27 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
 export async function refreshAllBalances() {
   // 心跳取本轮开始时刻：本轮落库的 lastBalanceRefresh 都 >= 它，长轮次里的早期刷新不会被判成未知。
   const passStartedAt = new Date().toISOString();
-  const rows = (await db.select().from(schema.accounts).all()).filter((account) => (
-    account.status === 'active'
-    || (account.status === 'expired' && !!getAutoReloginConfig(account.extraConfig))
-  ));
+  const nowMs = Date.now();
+  const rows = (await db.select().from(schema.accounts).all()).filter((account) => {
+    // 过期账号交给专门的续期调度器；余额轮询只覆盖仍可用的会话。
+    if (account.status !== 'active') return false;
+    const retry = readAccountRefreshBackoff(account.extraConfig, 'balanceRefreshRetry');
+    return isAccountRefreshBackoffDue(retry, nowMs);
+  });
 
   const results: Array<{ accountId: number; balance: number | null }> = [];
 
-  await Promise.all(
-    rows.map(async (account) => {
-      try {
-        const info = await refreshBalance(account.id);
-        results.push({ accountId: account.id, balance: info?.balance ?? null });
-      } catch (error) {
-        console.warn(`[Balance] 批量刷新账号 #${account.id} 的余额失败`, error instanceof Error ? error.name : typeof error);
-        results.push({ accountId: account.id, balance: null });
-      }
-    }),
-  );
+  await mapWithConcurrency<typeof schema.accounts.$inferSelect, void>(rows, BALANCE_REFRESH_CONCURRENCY, async (account, index) => {
+    // 同一批候选不要在同一毫秒发车：按序号错开，避免站点侧瞬时并发。
+    await sleep((index % 8) * (BALANCE_REFRESH_JITTER_MS / 8));
+    try {
+      const info = await refreshBalance(account.id);
+      results.push({ accountId: account.id, balance: info?.balance ?? null });
+    } catch (error) {
+      console.warn(`[Balance] 批量刷新账号 #${account.id} 的余额失败`, error instanceof Error ? error.name : typeof error);
+      results.push({ accountId: account.id, balance: null });
+    }
+  });
 
   // 成功跑完一轮才写心跳（余额新鲜度的唯一真源，见 services/balanceGate.ts）。
   // 手动单账号刷新（refreshBalance）不写心跳，避免制造「全库刚刚刷新过」的新鲜假象。

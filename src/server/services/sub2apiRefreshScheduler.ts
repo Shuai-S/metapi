@@ -1,4 +1,4 @@
-import { blockedRecovery } from './authRecoveryService.js';
+import { canRetryBlockedAuthRecovery } from './authRecoveryService.js';
 import { errorMessage } from '../shared/errors.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
@@ -50,7 +50,7 @@ function shouldRefreshManagedSub2ApiAccount(input: {
   if (!isSub2ApiPlatform(input.site.platform)) return false;
   if (normalizeLifecycleStatus(input.site.status) !== ACTIVE_STATUS) return false;
 
-  if (blockedRecovery(input.account.extraConfig, input.nowMs)) return false;
+  if (!canRetryBlockedAuthRecovery(input.account.extraConfig, input.nowMs)) return false;
   const status = normalizeLifecycleStatus(input.account.status);
   const managed = getSub2ApiAuthFromExtraConfig(input.account.extraConfig);
   if (status === EXPIRED_STATUS) return !!managed || !!getAutoReloginConfig(input.account.extraConfig);

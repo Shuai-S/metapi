@@ -61,6 +61,10 @@ import {
   stopSub2ApiManagedRefreshScheduler,
 } from './services/sub2apiRefreshScheduler.js';
 import {
+  startAccountRecoveryScheduler,
+  stopAccountRecoveryScheduler,
+} from './services/accountRecoveryScheduler.js';
+import {
   startManagedSessionRefreshScheduler,
   stopManagedSessionRefreshScheduler,
 } from './services/managedSessionScheduler.js';
@@ -292,6 +296,7 @@ startSiteAnnouncementPolling();
 startModelAvailabilityProbeScheduler();
 startChannelRecoveryProbeScheduler();
 startSub2ApiManagedRefreshScheduler();
+startAccountRecoveryScheduler();
 startManagedSessionRefreshScheduler();
 startAccountTokenGroupRefreshScheduler();
 startAccountGroupModelRefreshScheduler();
@@ -315,6 +320,7 @@ app.addHook('onClose', async () => {
   await stopUsageAggregationProjectorScheduler();
   await stopAdminSnapshotWarmScheduler();
   await stopSub2ApiManagedRefreshScheduler();
+  await stopAccountRecoveryScheduler();
   await stopManagedSessionRefreshScheduler();
   await stopAccountTokenGroupRefreshScheduler();
   await stopAccountGroupModelRefreshScheduler();

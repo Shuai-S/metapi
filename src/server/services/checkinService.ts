@@ -1,4 +1,4 @@
-import { blockedRecovery, isRecoverableRefreshRejection } from './authRecoveryService.js';
+import { blockedRecovery, canRetryBlockedAuthRecovery } from './authRecoveryService.js';
 import { isSub2ApiPlatform } from './sub2apiManagedAuth.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
@@ -371,9 +371,7 @@ export async function checkinAccount(accountId: number, options?: { skipEvent?: 
 
   const { accounts: account, sites: site } = rows[0];
   const paused = blockedRecovery(account.extraConfig);
-  const canRetryRejected = isRecoverableRefreshRejection(account.extraConfig)
-    && Boolean(getAutoReloginConfig(account.extraConfig)?.passwordCipher);
-  if (paused && !canRetryRejected && !isSiteDisabled(site.status)) return { success: false, status: 'skipped' as const, skipped: true, message: paused.message };
+  if (paused && !canRetryBlockedAuthRecovery(account.extraConfig) && !isSiteDisabled(site.status)) return { success: false, status: 'skipped' as const, skipped: true, message: paused.message };
   const identitySnapshot = JSON.stringify({
     ...captureProxySourceSnapshot({ account, site, token: null }),
     accountId: account.id,

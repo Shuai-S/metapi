@@ -1,4 +1,4 @@
-import { blockedRecovery } from './authRecoveryService.js';
+import { canRetryBlockedAuthRecovery } from './authRecoveryService.js';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { errorMessage } from '../shared/errors.js';
@@ -71,7 +71,7 @@ function shouldRefreshManagedSessionAccount(input: {
   nowMs: number;
 }): boolean {
   if (!isRefreshableLifecycleStatus(input.account.status)) return false;
-  if (blockedRecovery(input.account.extraConfig, input.nowMs)) return false;
+  if (!canRetryBlockedAuthRecovery(input.account.extraConfig, input.nowMs)) return false;
   if (isSiteDisabled(normalizeLifecycleStatus(input.site.status))) return false;
 
   const session = getManagedSessionFromExtraConfig(input.account.extraConfig);

@@ -95,7 +95,7 @@ describe('persistent authentication recovery', () => {
 });
 
 describe('isRecoverableRefreshRejection', () => {
-  it('recognizes only a blocked refresh rejection', () => {
+  it('recognizes a refresh rejection that still has a stored password', () => {
     const extraConfig = (state: string, reason: string) => JSON.stringify({
       authRecovery: {
         state,
@@ -106,12 +106,40 @@ describe('isRecoverableRefreshRejection', () => {
         lastSuccessAt: '2026-12-14T03:00:00.000Z',
         nextRetryAt: state === 'cooldown' ? '2026-12-14T04:15:00.000Z' : null,
       },
+      autoRelogin: { username: 'test@example.com', passwordCipher: 'cipher' },
     });
     expect(service.isRecoverableRefreshRejection(extraConfig('action_required', 'refresh_rejected'))).toBe(true);
     expect(service.isRecoverableRefreshRejection(extraConfig('action_required', 'verification_required'))).toBe(false);
-    expect(service.isRecoverableRefreshRejection(extraConfig('cooldown', 'refresh_rejected'))).toBe(false);
+    expect(service.isRecoverableRefreshRejection(extraConfig('cooldown', 'refresh_rejected'))).toBe(true);
     expect(service.isRecoverableRefreshRejection(extraConfig('action_required', 'credentials_invalid'))).toBe(false);
+    expect(service.isRecoverableRefreshRejection(JSON.stringify({
+      authRecovery: JSON.parse(extraConfig('action_required', 'refresh_rejected')).authRecovery,
+    }))).toBe(false);
     expect(service.isRecoverableRefreshRejection(null)).toBe(false);
     expect(service.isRecoverableRefreshRejection('not-json')).toBe(false);
+  });
+
+  it('lets only the legacy refresh block through before its cooldown exists', () => {
+    const at = Date.parse('2026-12-14T04:00:00.000Z');
+    const extraConfig = (state: string, reason: string, nextRetryAt: string | null) => JSON.stringify({
+      authRecovery: {
+        state,
+        reason,
+        message: '账号认证异常。',
+        failures: 1,
+        lastFailureAt: '2026-12-14T04:00:00.000Z',
+        lastSuccessAt: null,
+        nextRetryAt,
+      },
+      autoRelogin: { username: 'test@example.com', passwordCipher: 'cipher' },
+    });
+
+    expect(service.canRetryBlockedAuthRecovery(extraConfig('action_required', 'refresh_rejected', null), at)).toBe(true);
+    expect(service.canRetryBlockedAuthRecovery(extraConfig('cooldown', 'refresh_rejected', '2026-12-14T04:05:00.000Z'), at)).toBe(false);
+    expect(service.canRetryBlockedAuthRecovery(extraConfig('cooldown', 'refresh_rejected', '2026-12-14T04:05:00.000Z'), Date.parse('2026-12-14T04:05:00.000Z'))).toBe(true);
+    expect(service.canRetryBlockedAuthRecovery(extraConfig('action_required', 'verification_required', null), at)).toBe(false);
+    expect(service.canRetryBlockedAuthRecovery(JSON.stringify({
+      authRecovery: JSON.parse(extraConfig('action_required', 'refresh_rejected', null)).authRecovery,
+    }), at)).toBe(false);
   });
 });

@@ -90,7 +90,7 @@ describe('balance refresh heartbeat', () => {
     expect(Date.parse(heartbeatAt as string)).toBeGreaterThan(Date.parse(staleHeartbeat));
   });
 
-  it('批量刷新只挑 active / expired+autoRelogin 账号，其余账号保持未知', async () => {
+  it('批量刷新只挑 active 账号，disabled 账号保持未知', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'inactive-heartbeat-site',
       url: 'https://inactive-heartbeat.example.com',
@@ -111,5 +111,61 @@ describe('balance refresh heartbeat', () => {
     // 心跳更新了，但这一轮并没有覆盖 disabled 账号：它的 lastBalanceRefresh 仍为空 → 门控按未知放行。
     expect(await readHeartbeatRow()).toBeTruthy();
     expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, disabled.id)).get())?.lastBalanceRefresh).toBeNull();
+  });
+
+  it('把 expired 账号留给续期调度器，不再搭余额轮询的便车', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'expired-heartbeat-site',
+      url: 'https://expired-heartbeat.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+    const expired = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'expired-heartbeat-user',
+      accessToken: 'expired-session',
+      credentialMode: 'session',
+      status: 'expired',
+      extraConfig: JSON.stringify({
+        autoRelogin: { username: 'expired-heartbeat-user', passwordCipher: 'cipher' },
+      }),
+    }).returning().get();
+
+    await balanceService.refreshAllBalances();
+
+    expect(await readHeartbeatRow()).toBeTruthy();
+    expect((await db.select().from(schema.accounts).where(eq(schema.accounts.id, expired.id)).get())?.lastBalanceRefresh).toBeNull();
+  });
+
+  it('尊重账号级失败退避，未到 nextRetryAt 的 active 账号本轮跳过', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'backoff-heartbeat-site',
+      url: 'https://backoff-heartbeat.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+    const backoff = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'backoff-heartbeat-user',
+      accessToken: 'backoff-session',
+      credentialMode: 'session',
+      status: 'active',
+      extraConfig: JSON.stringify({
+        note: 'keep',
+        balanceRefreshRetry: {
+          failures: 2,
+          nextRetryAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+          lastError: 'HTTP 502',
+          updatedAt: new Date().toISOString(),
+        },
+      }),
+    }).returning().get();
+
+    await balanceService.refreshAllBalances();
+
+    expect(await readHeartbeatRow()).toBeTruthy();
+    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, backoff.id)).get();
+    expect(current?.lastBalanceRefresh).toBeNull();
+    expect(JSON.parse(current!.extraConfig!)).toMatchObject({ note: 'keep' });
   });
 });

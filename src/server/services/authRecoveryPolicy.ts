@@ -7,7 +7,7 @@ const manualReason = z.enum([
   'verification_required', 'credentials_invalid', 'session_limit',
   'account_disabled', 'site_blocked', 'refresh_rejected',
 ]);
-const retryReason = z.enum(['rate_limited', 'network', 'upstream', 'unknown']);
+const retryReason = z.enum(['rate_limited', 'network', 'upstream', 'unknown', 'refresh_rejected']);
 const timestamp = z.iso.datetime();
 const failure = z.object({
   message: z.string(),
@@ -126,6 +126,17 @@ function authFailureReason(error: unknown): FailureReason {
 
 const MINUTE = 60_000;
 const NETWORK_DELAYS = [5 * MINUTE, 15 * MINUTE, 60 * MINUTE];
+/**
+ * 刷新令牌被拒但账号还存有登录密码时的重试梯度。
+ * 先按短间隔给一次机会，再逐步拉长，避免每分钟重复密码登录。
+ */
+const REFRESH_REJECTION_DELAYS = [
+  5 * MINUTE,
+  15 * MINUTE,
+  60 * MINUTE,
+  6 * 60 * MINUTE,
+  24 * 60 * MINUTE,
+];
 
 function rateLimitDelay(error: unknown, nowMs: number): number {
   const source = asRecordOrEmpty(error);
@@ -151,10 +162,15 @@ export function nextAuthFailure(
   previous: AuthRecoveryState | null,
   error: unknown,
   nowMs: number,
+  options: { recoverableRefreshRejection?: boolean } = {},
 ): AuthRecoveryState {
   let reason = authFailureReason(error);
+  const recoverableRefreshRejection = reason === 'refresh_rejected'
+    && options.recoverableRefreshRejection === true;
   // 迟到的短暂故障不能解除已记录的人工验证要求。
-  if (previous?.state === 'action_required' && !isManual(reason)) reason = previous.reason;
+  if (previous?.state === 'action_required' && !isManual(reason) && !recoverableRefreshRejection) {
+    reason = previous.reason;
+  }
   const failures = Math.min((previous?.failures ?? 0) + 1, Number.MAX_SAFE_INTEGER);
   const details = {
     failures,
@@ -162,6 +178,15 @@ export function nextAuthFailure(
     lastFailureAt: new Date(nowMs).toISOString(),
     lastSuccessAt: previous?.lastSuccessAt ?? null,
   };
+  if (recoverableRefreshRejection) {
+    const delay = REFRESH_REJECTION_DELAYS[Math.min(failures, REFRESH_REJECTION_DELAYS.length) - 1];
+    return {
+      ...details,
+      state: 'cooldown',
+      reason: 'refresh_rejected',
+      nextRetryAt: new Date(nowMs + delay).toISOString(),
+    };
+  }
   if (isManual(reason)) {
     return { ...details, state: 'action_required', reason, nextRetryAt: null };
   }

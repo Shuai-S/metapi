@@ -110,6 +110,53 @@ describe('TokenRouter site status guard', () => {
     expect(selected).toBeNull();
   });
 
+  it('excludes accounts that need a human to finish authentication', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'auth-blocked-site',
+      url: 'https://auth-blocked.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+    const account = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'auth-blocked-user',
+      accessToken: 'session-token',
+      apiToken: 'sk-auth-blocked',
+      status: 'active',
+      extraConfig: JSON.stringify({
+        authRecovery: {
+          state: 'action_required',
+          reason: 'verification_required',
+          message: '账号认证异常。',
+          failures: 1,
+          lastFailureAt: '2026-12-14T00:00:00.000Z',
+          lastSuccessAt: null,
+          nextRetryAt: null,
+        },
+      }),
+    }).returning().get();
+    const route = await db.insert(schema.tokenRoutes).values({
+      modelPattern: 'gpt-4o-mini',
+      enabled: true,
+    }).returning().get();
+    const channel = await db.insert(schema.routeChannels).values({
+      routeId: route.id,
+      accountId: account.id,
+      tokenId: null,
+      priority: 0,
+      weight: 10,
+      enabled: true,
+      manualOverride: false,
+    }).returning().get();
+
+    const router = new TokenRouter();
+    expect(await router.selectChannel('gpt-4o-mini')).toBeNull();
+    const decision = await router.explainSelection('gpt-4o-mini');
+    const candidate = decision.candidates.find((item) => item.channelId === channel.id);
+    expect(candidate?.eligible).toBe(false);
+    expect(candidate?.reason ?? '').toContain('账号认证');
+  });
+
   it('uses codex oauth access token when no api token is present', async () => {
     const site = await db.insert(schema.sites).values({
       name: 'codex-site',

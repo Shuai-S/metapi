@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { db, runtimeDbDialect, schema } from '../db/index.js';
 import { exactTextMatch } from '../db/textComparison.js';
-import { getManagedSessionFromExtraConfig, getSub2ApiAuthFromExtraConfig, mergeAccountExtraConfig } from './accountExtraConfig.js';
+import { getAutoReloginConfig, getManagedSessionFromExtraConfig, getSub2ApiAuthFromExtraConfig, mergeAccountExtraConfig } from './accountExtraConfig.js';
 import { isAuthRecoveryBlocked, nextAuthFailure, nextAuthSuccess, readAuthRecovery, type AuthRecoveryState } from './authRecoveryPolicy.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 
@@ -21,12 +21,29 @@ export function authSuccessPatch(extraConfig: string | null | undefined) {
  */
 export function isRecoverableRefreshRejection(extraConfig: string | null | undefined): boolean {
   const state = readAuthRecovery(extraConfig);
-  return state?.state === 'action_required' && state.reason === 'refresh_rejected';
+  // 刷新令牌被拒后，只要还留着登录密码就能换一次新会话；没有密码才必须人工处理。
+  return state?.reason === 'refresh_rejected' && Boolean(getAutoReloginConfig(extraConfig)?.passwordCipher);
 }
 
 export function blockedRecovery(extraConfig: string | null, nowMs = Date.now()) {
   const state = readAuthRecovery(extraConfig);
   return isAuthRecoveryBlocked(state, nowMs) ? state : null;
+}
+
+/**
+ * 是否允许在恢复被阻塞时再试一次。
+ *
+ * 只有历史遗留的 action_required + refresh_rejected（当时还不会写冷却）
+ * 才放行一次，让下一次失败把它推进到带 nextRetryAt 的冷却态；
+ * 已经进入 cooldown 的账号必须等到退避到期，避免每个调度轮次都打上游。
+ */
+export function canRetryBlockedAuthRecovery(
+  extraConfig: string | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  const blocked = blockedRecovery(extraConfig ?? null, nowMs);
+  if (!blocked) return true;
+  return blocked.state === 'action_required' && isRecoverableRefreshRejection(extraConfig);
 }
 
 export class AuthRecoveryPausedError extends Error {
@@ -66,8 +83,10 @@ export async function recordAuthFailure(account: Account, error: unknown): Promi
     const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, account.id)).get();
     if (!current || current.status === 'disabled' || !sameRecoveryOwner(account, current)) return null;
     const previous = readAuthRecovery(current.extraConfig);
-    if (isAuthRecoveryBlocked(previous, now)) return previous;
-    const state = nextAuthFailure(previous, error, now);
+    const recoverableRefreshRejection = isRecoverableRefreshRejection(current.extraConfig);
+    // 普通冷却/人工状态不重复累加；refresh_rejected 例外，要把它推进到可退避的冷却态。
+    if (isAuthRecoveryBlocked(previous, now) && !recoverableRefreshRejection) return previous;
+    const state = nextAuthFailure(previous, error, now, { recoverableRefreshRejection });
     const expiresAt = getSub2ApiAuthFromExtraConfig(current.extraConfig)?.tokenExpiresAt
       ?? getManagedSessionFromExtraConfig(current.extraConfig)?.tokenExpiresAt;
     // 临期提前刷新遇到暂时故障时，当前访问凭据可能依旧有效。

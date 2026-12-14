@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   estimateRewardWithTodayIncomeFallback,
+  getCachedTodayIncomeValue,
   getTodayIncomeValue,
+  TODAY_INCOME_CACHE_TTL_MS,
   updateTodayIncomeSnapshot,
 } from './todayIncomeRewardService.js';
 import { formatLocalDate } from './localTimeService.js';
@@ -79,5 +81,46 @@ describe('today income reward service', () => {
     expect(updateTodayIncomeSnapshot('', Number.NaN)).toBeNull();
     expect(updateTodayIncomeSnapshot('{"demo":true}', Number.NaN)).toBe('{"demo":true}');
     expect(updateTodayIncomeSnapshot({ demo: true }, Number.NaN)).toBe('{"demo":true}');
+  });
+
+  it('serves a cached income value only while the snapshot is fresh and same-day', () => {
+    const nowMs = Date.parse('2026-02-25T12:00:00.000Z');
+    const fresh = JSON.stringify({
+      todayIncomeSnapshot: {
+        day: formatLocalDate(new Date(nowMs)),
+        baseline: 8,
+        latest: 10.2,
+        updatedAt: new Date(nowMs - 30 * 60_000).toISOString(),
+      },
+    });
+    expect(getCachedTodayIncomeValue(fresh, nowMs)).toBeCloseTo(10.2, 6);
+
+    const stale = JSON.stringify({
+      todayIncomeSnapshot: {
+        day: formatLocalDate(new Date(nowMs)),
+        latest: 10.2,
+        updatedAt: new Date(nowMs - TODAY_INCOME_CACHE_TTL_MS - 1).toISOString(),
+      },
+    });
+    expect(getCachedTodayIncomeValue(stale, nowMs)).toBeNull();
+
+    const otherDay = JSON.stringify({
+      todayIncomeSnapshot: {
+        day: '2000-01-01',
+        latest: 10.2,
+        updatedAt: new Date(nowMs - 60_000).toISOString(),
+      },
+    });
+    expect(getCachedTodayIncomeValue(otherDay, nowMs)).toBeNull();
+
+    const future = JSON.stringify({
+      todayIncomeSnapshot: {
+        day: formatLocalDate(new Date(nowMs)),
+        latest: 10.2,
+        updatedAt: new Date(nowMs + 5 * 60_000).toISOString(),
+      },
+    });
+    expect(getCachedTodayIncomeValue(future, nowMs)).toBeNull();
+    expect(getCachedTodayIncomeValue('not-json', nowMs)).toBeNull();
   });
 });

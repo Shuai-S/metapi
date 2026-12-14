@@ -1,4 +1,4 @@
-import { authSuccessPatch, AuthRecoveryPausedError, blockedRecovery, isRecoverableRefreshRejection, recordAuthFailure, sameRecoveryOwner } from './authRecoveryService.js';
+import { authSuccessPatch, AuthRecoveryPausedError, blockedRecovery, canRetryBlockedAuthRecovery, recordAuthFailure, sameRecoveryOwner } from './authRecoveryService.js';
 import { fetch, Headers } from 'undici';
 import { errorMessage } from '../shared/errors.js';
 import { isRecord } from '../shared/values.js';
@@ -132,7 +132,7 @@ export async function refreshSub2ApiManagedSession(params: {
   const paused = blockedRecovery(currentOwner.extraConfig);
   // A rejected refresh token is retried once so the caller can fall back to a
   // password login; other manual states stay blocked.
-  if (paused && !isRecoverableRefreshRejection(currentOwner.extraConfig)) throw new AuthRecoveryPausedError(paused);
+  if (paused && !canRetryBlockedAuthRecovery(currentOwner.extraConfig)) throw new AuthRecoveryPausedError(paused);
   const managedAuth = getSub2ApiAuthFromExtraConfig(params.currentExtraConfig);
   const refreshToken = managedAuth?.refreshToken || '';
   if (!refreshToken) throw new Error('sub2api managed refresh token missing');

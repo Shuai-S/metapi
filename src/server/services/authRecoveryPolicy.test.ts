@@ -64,6 +64,18 @@ describe('auth recovery policy', () => {
     expect(nextAuthFailure(healthy, 'timeout', now + 4).nextRetryAt).toBe(iso(now + 4 + 5 * minute));
   });
 
+  it('turns a refresh rejection with a stored password into a growing cooldown instead of a manual block', () => {
+    let previous: AuthRecoveryState | null = null;
+    let ms = now;
+    for (const delay of [5, 15, 60, 6 * 60, 24 * 60]) {
+      previous = nextAuthFailure(previous, 'REFRESH_TOKEN_INVALID', ms, { recoverableRefreshRejection: true });
+      ms += delay * minute;
+      expect(previous).toMatchObject({ state: 'cooldown', reason: 'refresh_rejected', nextRetryAt: iso(ms) });
+      expect(isAuthRecoveryBlocked(previous, ms - 1)).toBe(true);
+      expect(isAuthRecoveryBlocked(previous, ms)).toBe(false);
+    }
+  });
+
   it('backs off network failures for 5, 15, then at most 60 minutes, until the exact deadline', () => {
     let previous: AuthRecoveryState | null = null;
     let ms = now;

@@ -27,6 +27,7 @@ import {
 import { type DownstreamRoutingPolicy, EMPTY_DOWNSTREAM_ROUTING_POLICY } from './downstreamPolicyTypes.js';
 import { isUsableAccountToken } from './accountTokenService.js';
 import { getBalanceRefreshHeartbeatAt, resolveBalanceInsufficientReason } from './balanceGate.js';
+import { blockedRecovery } from './authRecoveryService.js';
 import { getOauthInfoFromAccount } from './oauth/oauthAccount.js';
 import { parseCodexQuotaResetHint } from './oauth/quota.js';
 import {
@@ -3126,6 +3127,10 @@ export class TokenRouter {
     if (memberCandidate.account.status !== 'active') {
       reasonParts.push(`账号状态=${memberCandidate.account.status}`);
     }
+    const memberRecovery = blockedRecovery(memberCandidate.account.extraConfig);
+    if (memberRecovery?.state === 'action_required') {
+      reasonParts.push(`账号认证=${memberRecovery.reason}`);
+    }
 
     // 余额门槛按成员账号判：池成员否则会绕过余额门槛（reasonParts 与「冷却中」并列、互不覆盖）。
     const balanceReason = resolveBalanceInsufficientReason(memberCandidate.account, {
@@ -3381,6 +3386,10 @@ export class TokenRouter {
       }
     } else if (candidate.account.status !== 'active') {
       reasonParts.push(`账号状态=${candidate.account.status}`);
+    }
+    const recovery = blockedRecovery(candidate.account.extraConfig);
+    if (recovery?.state === 'action_required') {
+      reasonParts.push(`账号认证=${recovery.reason}`);
     }
 
     if (isSiteDisabled(candidate.site.status)) {
