@@ -30,11 +30,16 @@
  *   --limit <n>         最多处理 n 个账号
  *   --out <file>        报告输出路径（默认 /tmp/browser-assisted-login-report.json）
  *   --fix-metadata      登录成功后顺带修正 autoRelogin.username 与账号显示名
+ *   --tencent <mode>    腾讯滑块验证码处理方式：skip（默认，直接报告需要人工）/ manual（弹出人工协助面板）/ auto（通过 CDP 识别缺口并模拟真人拖动）
+ *   --tencent-wait <s>  manual 模式等待人工完成的秒数（默认 300）
+ *   --tencent-dx <px>   auto 模式的拖动距离（CSS 像素）
+ *   --cdp <url>         auto 模式使用的 Chrome DevTools 地址（默认 http://127.0.0.1:16003）
  *   --verbose           打印 bsk 输出摘要
  */
 import { spawnSync } from 'node:child_process';
 import { createHash, createDecipheriv } from 'node:crypto';
 import fs from 'node:fs';
+import { autoDragTencentCaptcha, submitTencentLogin } from './tencent-cdp.mjs';
 
 const BSK = process.env.BSK || '/vol1/@appshare/Harness/.local/bin/bsk';
 const BSK_ENV = { ...process.env, PATH: `${process.env.PATH || ''}:/vol1/@appshare/Harness/.local/bin` };
@@ -49,6 +54,10 @@ const OUT = argValue('out') || '/tmp/browser-assisted-login-report.json';
 const LIMIT = Number(argValue('limit') || 0);
 const ONLY_IDS = (argValue('ids') || '').split(',').map((v) => Number(v.trim())).filter((v) => Number.isFinite(v) && v > 0);
 const CREDS_FILE = argValue('creds');
+const TENCENT_MODE = (argValue('tencent') || 'skip').toLowerCase();
+const TENCENT_WAIT = Math.max(30, Number(argValue('tencent-wait') || 300));
+const TENCENT_DX = Number(argValue('tencent-dx') || 0);
+const CDP_URL = argValue('cdp') || process.env.CDP_URL || 'http://127.0.0.1:16003';
 
 function argValue(name) {
   const i = process.argv.indexOf(`--${name}`);
@@ -94,13 +103,184 @@ function bskJson(args, timeoutMs) {
   catch (e) { return { ok: false, error: `bad json: ${e.message}: ${text.slice(0, 200)}`, raw: r }; }
 }
 
-const PAGE_PROBE = `(() => { const ts = window.turnstile; let resp = null; try { resp = ts && ts.getResponse ? ts.getResponse() : null; } catch (e) { resp = null; } return JSON.stringify({ url: location.href, title: document.title, ready: document.readyState, turnstile: typeof ts, token: resp ? String(resp) : null, text: (document.body ? document.body.innerText : '').slice(0, 400) }); })()`;
+const PAGE_PROBE = `(async () => {
+  const ts = window.turnstile;
+  let resp = null;
+  try { resp = ts && ts.getResponse ? ts.getResponse() : null; } catch (e) { resp = null; }
+  let settings = null;
+  try {
+    const r = await fetch('/api/v1/settings/public', { credentials: 'include' });
+    if (r.ok) settings = await r.json();
+  } catch (e) { settings = null; }
+  const tencentWidget = typeof window.TencentCaptcha === 'function'
+    || !!document.querySelector('#tencent-captcha-dy__robot_id, [class*="tencent-captcha-dy__"]');
+  return JSON.stringify({
+    url: location.href,
+    title: document.title,
+    ready: document.readyState,
+    turnstile: typeof ts,
+    token: resp ? String(resp) : null,
+    tencent: tencentWidget,
+    tencentEnabled: !!(settings && (settings.tencent_captcha_enabled === true || settings.tencentCaptchaEnabled === true)),
+    turnstileEnabled: !!(settings && (settings.turnstile_enabled === true || settings.turnstileEnabled === true)),
+    hasLoginForm: !!document.querySelector('input[type="password"]'),
+    hasStoredRefresh: !!localStorage.getItem('refresh_token'),
+    text: (document.body ? document.body.innerText : '').slice(0, 400),
+  });
+})()`;
 
 async function probePage(scope) {
   const r = bskJson(['evaluate', '--scope', scope, '--unverified', PAGE_PROBE], 60000);
   if (!r.ok) return { ok: false, error: r.error };
   try { return { ok: true, data: JSON.parse(r.value.value) }; }
   catch { return { ok: false, error: 'probe parse failed' }; }
+}
+
+function evalJson(scope, expr, timeoutMs = 60000) {
+  const r = bskJson(['evaluate', '--scope', scope, '--unverified', expr], timeoutMs);
+  if (!r.ok) return { ok: false, error: r.error };
+  try { return { ok: true, data: JSON.parse(r.value.value) }; }
+  catch (e) { return { ok: false, error: `evaluate 结果解析失败: ${e.message}` }; }
+}
+
+function currentObservation(scope) {
+  const r = bskJson(['sync', '--scope', scope], 60000);
+  return r.ok ? r.value.observation_id : '';
+}
+
+const STORED_AUTH_EXPR = `(() => {
+  let user = null;
+  try { user = JSON.parse(localStorage.getItem('auth_user') || 'null'); } catch (e) { user = null; }
+  const exp = Number(localStorage.getItem('token_expires_at')) || 0;
+  return JSON.stringify({
+    access_token: localStorage.getItem('auth_token'),
+    refresh_token: localStorage.getItem('refresh_token'),
+    expires_in: exp ? Math.max(0, Math.round((exp - Date.now()) / 1000)) : null,
+    user_id: user && (user.id ?? user.user_id ?? null),
+    username: (user && (user.username || user.nickname)) || null,
+  });
+})()`;
+
+async function readStoredAuth(scope) {
+  return evalJson(scope, STORED_AUTH_EXPR);
+}
+
+async function refreshInPage(scope, refreshToken) {
+  const expr = `(async () => {
+    const resp = await fetch('/api/v1/auth/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: ${JSON.stringify(JSON.stringify({ refresh_token: refreshToken }))} });
+    const text = await resp.text();
+    let data = null; try { data = JSON.parse(text); } catch (e) { data = null; }
+    const d = data && data.data;
+    return JSON.stringify({
+      status: resp.status,
+      access_token: d && d.access_token,
+      refresh_token: d && d.refresh_token || null,
+      expires_in: d && d.expires_in || null,
+      user_id: d && d.user && (d.user.id ?? d.user.user_id ?? null),
+      username: d && d.user && (d.user.username || d.user.nickname) || null,
+    });
+  })()`;
+  const r = await evalJson(scope, expr, 60000);
+  if (!r.ok || !r.data || r.data.status !== 200 || !r.data.access_token) return { ok: false, result: r.data || null, error: r.error || `HTTP ${r.data && r.data.status}` };
+  return { ok: true, data: r.data };
+}
+
+async function fillLoginForm(scope, email, password) {
+  const expr = `(() => {
+    const set = (el, val) => {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+      desc.set.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
+    };
+    const inputs = [...document.querySelectorAll('input')];
+    const emailEl = inputs.find((e) => e.type === 'email')
+      || inputs.find((e) => /邮箱|email/i.test(e.placeholder || '') || /email/i.test(e.name || '') || /email/i.test(e.autocomplete || ''));
+    const pwEl = inputs.find((e) => e.type === 'password')
+      || inputs.find((e) => /密码|password/i.test(e.placeholder || ''));
+    if (!emailEl || !pwEl) return JSON.stringify({ ok: false, inputs: inputs.map((e) => ({ type: e.type, placeholder: e.placeholder })) });
+    set(emailEl, ${JSON.stringify(email)});
+    set(pwEl, ${JSON.stringify(password)});
+    return JSON.stringify({ ok: true });
+  })()`;
+  return evalJson(scope, expr);
+}
+
+async function openTencentCaptcha(scope) {
+  const obs = currentObservation(scope);
+  if (!obs) return { ok: false, error: '无法获取 observation' };
+  const r = bskJson(['click', '#tencent-captcha-dy__robot_id', '--scope', scope, '--observation', obs], 60000);
+  await sleep(1500);
+  return { ok: r.ok, error: r.ok ? '' : r.error };
+}
+
+async function requestTencentHelp(scope, { accountId, email }) {
+  const prompt = `账号 #${accountId}（${email}）需要登录：请在浏览器里完成腾讯滑块验证，然后点击“登录”。完成后页面会进入控制台。`;
+  const criteria = JSON.stringify({ any: [{ url_contains: '/dashboard' }], stable_for_ms: 1000 });
+  const r = bsk(['request-help', '--scope', scope, '--prompt', prompt,
+    '--target', '#tencent-captcha-dy__robot_id', '--completion-criteria', criteria,
+    '--timeout', `${TENCENT_WAIT}s`], (TENCENT_WAIT + 30) * 1000);
+  const text = `${r.stdout || ''}\n${r.stderr || ''}`.trim();
+  if (/outcome=timed_out/.test(text)) return { ok: false, error: `等待人工完成超时（${TENCENT_WAIT}s）` };
+  return { ok: r.status === 0, error: text.slice(0, 400) };
+}
+
+async function clickLoginButton(scope) {
+  const expr = `(() => {
+    const b = [...document.querySelectorAll('button')].find((x) => /登录|sign in|login/i.test(x.textContent || '') && !x.disabled);
+    if (!b) return JSON.stringify({ ok: false, reason: '没有可点击的登录按钮' });
+    b.click();
+    return JSON.stringify({ ok: true, text: (b.textContent || '').trim() });
+  })()`;
+  return evalJson(scope, expr);
+}
+
+async function loginWithTencent({ email, password, scope, accountId, siteUrl }) {
+  // 浏览器里可能还留着上一次登录的会话：先用 refresh 验证，能复用就不碰验证码。
+  const stored = await readStoredAuth(scope);
+  if (stored.ok && stored.data.refresh_token) {
+    const refreshed = await refreshInPage(scope, stored.data.refresh_token);
+    if (refreshed.ok) return { ok: true, result: refreshed.data, provider: 'tencent', reused: true };
+  }
+
+  const filled = await fillLoginForm(scope, email, password);
+  if (!filled.ok || !filled.data.ok) {
+    return { ok: false, stage: 'tencent', error: `填写登录表单失败: ${filled.error || JSON.stringify(filled.data)}` };
+  }
+  await openTencentCaptcha(scope);
+
+  if (TENCENT_MODE === 'auto') {
+    const auto = await autoDragTencentCaptcha({ siteUrl, cdpUrl: CDP_URL, overrideDx: TENCENT_DX });
+    if (!auto.ok) return { ok: false, stage: 'tencent', error: auto.error };
+    if (VERBOSE) console.log(`  [cdp] 滑块拖动 ${Math.round(auto.dx)}px，缺口 ${JSON.stringify(auto.hole)}`);
+    // 登录提交与 token 读取都走 CDP：bsk 会话在页面跳转后会结束，容易读不到 localStorage。
+    const submitted = await submitTencentLogin({ siteUrl, cdpUrl: CDP_URL });
+    if (submitted.ok) {
+      return { ok: true, result: submitted.data, provider: 'tencent', reused: false };
+    }
+    return { ok: false, stage: 'tencent', error: submitted.error };
+  } else if (TENCENT_MODE === 'manual') {
+    const help = await requestTencentHelp(scope, { accountId, email });
+    if (!help.ok) return { ok: false, stage: 'tencent', error: `人工协助未完成: ${help.error}` };
+  } else {
+    return { ok: false, stage: 'tencent', error: '站点启用了腾讯滑块验证码：请加 --tencent manual（人工完成）或 --tencent auto --tencent-dx <像素>' };
+  }
+
+  // 滑块通过后立刻提交登录，再轮询 localStorage；不要把等待放在点击之前，
+  // 否则验证码票据/按钮状态可能已经变化，登录请求根本不会发出。
+  let lastClick = null;
+  for (let i = 0; i < 20; i += 1) {
+    const s = await readStoredAuth(scope);
+    if (s.ok && s.data.refresh_token) return { ok: true, result: s.data, provider: 'tencent', reused: false };
+    if (i === 0 || i === 6 || i === 12) {
+      lastClick = await clickLoginButton(scope);
+      if (VERBOSE && lastClick.ok) console.log(`  [tencent] 点击登录: ${JSON.stringify(lastClick.data)}`);
+    }
+    await sleep(1000);
+  }
+  return { ok: false, stage: 'tencent', error: `腾讯滑块流程结束但未读到登录态（点击结果 ${JSON.stringify(lastClick && lastClick.data)}）` };
 }
 
 const WAF_MARKERS = ['Sorry, you have been blocked', 'Attention Required', 'Just a moment', 'Enable JavaScript and cookies'];
@@ -130,7 +310,7 @@ function describeIdentity(cfg, username, reportedUserId) {
   return { siteUserId, storedUserId, idState };
 }
 
-async function loginOnSite({ siteUrl, email, password, scope }) {
+async function loginOnSite({ siteUrl, email, password, scope, accountId }) {
   bsk(['close', '--scope', scope], 30000);
   const opened = bskJson(['open', `${siteUrl.replace(/\/$/, '')}/login`, '--scope', scope, '--timeout-ms', '45000'], 90000);
   if (!opened.ok) return { ok: false, stage: 'open', error: opened.error };
@@ -144,6 +324,7 @@ async function loginOnSite({ siteUrl, email, password, scope }) {
       probe = p.data;
       const blocked = classifyBlock(probe.text || '');
       if (blocked) return { ok: false, stage: 'waf', error: `Cloudflare 拦截: ${blocked}` };
+      if (probe.tencent || probe.tencentEnabled) break;
       if (probe.token) break;
     } else {
       lastProbeError = p.error || '';
@@ -151,6 +332,17 @@ async function loginOnSite({ siteUrl, email, password, scope }) {
     await sleep(1500);
   }
   if (!probe) return { ok: false, stage: 'probe', error: `页面探测失败: ${lastProbeError}` };
+  // 浏览器里已有登录态时直接刷新复用，避免为了拿 token 再创建一次会话。
+  if (probe.hasStoredRefresh) {
+    const stored = await readStoredAuth(scope);
+    if (stored.ok && stored.data.refresh_token) {
+      const refreshed = await refreshInPage(scope, stored.data.refresh_token);
+      if (refreshed.ok) return { ok: true, result: refreshed.data, provider: 'browser-session', reused: true };
+    }
+  }
+  if (probe.tencent || probe.tencentEnabled) {
+    return loginWithTencent({ email, password, scope, accountId, siteUrl });
+  }
   const token = probe.token || '';
 
   const payload = { email, password, turnstile_token: token };
@@ -159,12 +351,16 @@ async function loginOnSite({ siteUrl, email, password, scope }) {
   if (!r.ok) return { ok: false, stage: 'login', error: r.error };
   let result;
   try { result = JSON.parse(r.value.value); } catch { return { ok: false, stage: 'login', error: 'login 结果解析失败' }; }
-  if (result.status === 200 && result.access_token) return { ok: true, result, turnstile: !!token };
+  if (result.status === 200 && result.access_token) return { ok: true, result, provider: 'turnstile', turnstile: !!token };
   return { ok: false, stage: 'login', error: `HTTP ${result.status} ${result.message || ''}`.trim(), result };
 }
 
 async function main() {
   if (!TOKEN) { console.error('缺少 metapi AUTH_TOKEN（--token 或 METAPI_AUTH_TOKEN）'); process.exit(2); }
+  if (!['skip', 'manual', 'auto'].includes(TENCENT_MODE)) {
+    console.error(`无效的 --tencent ${TENCENT_MODE}（可选 skip / manual / auto）`);
+    process.exit(2);
+  }
   const list = await api('/api/accounts');
   if (list.status !== 200) { console.error(`读取账号失败: HTTP ${list.status}`); process.exit(2); }
   const accounts = list.data.accounts || [];
@@ -192,7 +388,7 @@ async function main() {
     if (!password) { results.push({ ...base, ok: false, stage: 'credential', error: '缺少密码（无 autoRelogin 且未提供 --creds）' }); console.log(`#${account.id} 跳过：缺少密码`); continue; }
     const scope = `bal-${account.id}`;
     process.stdout.write(`#${account.id} ${account.site?.name} ... `);
-    const login = await loginOnSite({ siteUrl: account.site.url, email, password, scope });
+    const login = await loginOnSite({ siteUrl: account.site.url, email, password, scope, accountId: account.id });
     bsk(['close', '--scope', scope], 30000);
     if (!login.ok) {
       results.push({ ...base, ok: false, stage: login.stage, error: login.error });
