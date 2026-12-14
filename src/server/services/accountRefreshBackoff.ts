@@ -1,4 +1,5 @@
 import { parseRecordOrEmpty } from '../shared/values.js';
+import { parseTimestampOrIsoDateTime } from '../shared/dateTime.js';
 import { mergeAccountExtraConfig } from './accountExtraConfig.js';
 
 /** 余额刷新失败的退避梯度：5 分钟 → 15 分钟 → 1 小时 → 6 小时 → 24 小时。 */
@@ -64,8 +65,9 @@ export function isBalanceRefreshIntervalElapsed(
 ): boolean {
   if (minIntervalMs <= 0) return true;
   if (!lastBalanceRefresh) return true;
-  const lastMs = Date.parse(lastBalanceRefresh);
-  if (!Number.isFinite(lastMs)) return true;
+  const normalized = parseTimestampOrIsoDateTime(lastBalanceRefresh);
+  if (!normalized) return true;
+  const lastMs = Date.parse(normalized);
   if (lastMs > nowMs) return false;
   return nowMs - lastMs >= minIntervalMs;
 }
