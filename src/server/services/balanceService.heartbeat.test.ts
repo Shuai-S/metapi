@@ -168,4 +168,31 @@ describe('balance refresh heartbeat', () => {
     expect(current?.lastBalanceRefresh).toBeNull();
     expect(JSON.parse(current!.extraConfig!)).toMatchObject({ note: 'keep' });
   });
+
+  it('跳过刚刷新过的账号，避免 cron 比最小间隔更密时重复打上游', async () => {
+    const site = await db.insert(schema.sites).values({
+      name: 'fresh-heartbeat-site',
+      url: 'https://fresh-heartbeat.example.com',
+      platform: 'new-api',
+      status: 'active',
+    }).returning().get();
+    const refreshedAt = new Date().toISOString();
+    const fresh = await db.insert(schema.accounts).values({
+      siteId: site.id,
+      username: 'fresh-heartbeat-user',
+      accessToken: 'fresh-session',
+      credentialMode: 'session',
+      status: 'active',
+      lastBalanceRefresh: refreshedAt,
+      extraConfig: JSON.stringify({ note: 'fresh' }),
+    }).returning().get();
+
+    await balanceService.refreshAllBalances();
+
+    expect(await readHeartbeatRow()).toBeTruthy();
+    const current = await db.select().from(schema.accounts).where(eq(schema.accounts.id, fresh.id)).get();
+    expect(current?.lastBalanceRefresh).toBe(refreshedAt);
+    // 没有发起刷新，失败退避也不会被写入。
+    expect(JSON.parse(current!.extraConfig!)).toEqual({ note: 'fresh' });
+  });
 });

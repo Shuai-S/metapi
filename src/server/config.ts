@@ -89,6 +89,8 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
       : 'cron' as const,
     checkinIntervalHours: Math.min(24, Math.max(1, Math.trunc(parseNumber(env.CHECKIN_INTERVAL_HOURS, 6)))),
     balanceRefreshCron: env.BALANCE_REFRESH_CRON || '0 * * * *',
+    // 批量余额刷新的最小间隔：cron 可以更密，但同一账号不会被反复打上游。
+    balanceRefreshMinIntervalMinutes: Math.max(0, Math.trunc(parseNumber(env.BALANCE_REFRESH_MIN_INTERVAL_MINUTES, 15))),
     logCleanupCron: env.LOG_CLEANUP_CRON || '0 6 * * *',
     logCleanupConfigured: false,
     logCleanupUsageLogsEnabled: parseBoolean(env.LOG_CLEANUP_USAGE_LOGS_ENABLED, false),

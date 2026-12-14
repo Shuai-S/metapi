@@ -2,10 +2,12 @@ import { fetch } from 'undici';
 import { mapWithConcurrency, sleep } from '../shared/async.js';
 import { errorMessage } from '../shared/errors.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
+import { config } from '../config.js';
 import { blockedRecovery, canRetryBlockedAuthRecovery } from './authRecoveryService.js';
 import { AccountUpdateConflictError, withAccountIdentityTransaction } from './accountIdentityTransaction.js';
 import {
   clearAccountRefreshBackoff,
+  isBalanceRefreshIntervalElapsed,
   isAccountRefreshBackoffDue,
   nextAccountRefreshBackoff,
   readAccountRefreshBackoff,
@@ -500,9 +502,12 @@ export async function refreshAllBalances() {
   // 心跳取本轮开始时刻：本轮落库的 lastBalanceRefresh 都 >= 它，长轮次里的早期刷新不会被判成未知。
   const passStartedAt = new Date().toISOString();
   const nowMs = Date.now();
+  const minIntervalMs = Math.max(0, config.balanceRefreshMinIntervalMinutes) * 60_000;
   const rows = (await db.select().from(schema.accounts).all()).filter((account) => {
     // 过期账号交给专门的续期调度器；余额轮询只覆盖仍可用的会话。
     if (account.status !== 'active') return false;
+    // cron 可以配得比账号级最小间隔更密，这里按账号自己的上次成功时间做闸门。
+    if (!isBalanceRefreshIntervalElapsed(account.lastBalanceRefresh, nowMs, minIntervalMs)) return false;
     const retry = readAccountRefreshBackoff(account.extraConfig, 'balanceRefreshRetry');
     return isAccountRefreshBackoffDue(retry, nowMs);
   });

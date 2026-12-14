@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BALANCE_REFRESH_BACKOFF_DELAYS_MS,
   clearAccountRefreshBackoff,
+  isBalanceRefreshIntervalElapsed,
   isAccountRefreshBackoffDue,
   nextAccountRefreshBackoff,
   readAccountRefreshBackoff,
@@ -53,5 +54,15 @@ describe('account refresh backoff', () => {
   it('ignores malformed backoff records', () => {
     expect(readAccountRefreshBackoff(JSON.stringify({ balanceRefreshRetry: { failures: 0 } }), 'balanceRefreshRetry')).toBeNull();
     expect(readAccountRefreshBackoff('not-json', 'balanceRefreshRetry')).toBeNull();
+  });
+
+  it('gates the batch refresh by the account-level minimum interval', () => {
+    const last = new Date(now - 10 * minute).toISOString();
+    expect(isBalanceRefreshIntervalElapsed(last, now, 15 * minute)).toBe(false);
+    expect(isBalanceRefreshIntervalElapsed(new Date(now - 15 * minute).toISOString(), now, 15 * minute)).toBe(true);
+    expect(isBalanceRefreshIntervalElapsed(null, now, 15 * minute)).toBe(true);
+    expect(isBalanceRefreshIntervalElapsed('not-a-date', now, 15 * minute)).toBe(true);
+    expect(isBalanceRefreshIntervalElapsed(new Date(now + minute).toISOString(), now, 15 * minute)).toBe(false);
+    expect(isBalanceRefreshIntervalElapsed(last, now, 0)).toBe(true);
   });
 });

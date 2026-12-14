@@ -53,6 +53,23 @@ export function isAccountRefreshBackoffDue(
   return !Number.isFinite(retryAt) || retryAt <= nowMs;
 }
 
+/**
+ * 批量余额刷新是否已经过了账号级最小间隔。
+ * 未知/非法的历史时间按「该刷新」处理，未来时间按「刚刷新过」跳过，避免时钟漂移导致连打上游。
+ */
+export function isBalanceRefreshIntervalElapsed(
+  lastBalanceRefresh: string | null | undefined,
+  nowMs = Date.now(),
+  minIntervalMs = 0,
+): boolean {
+  if (minIntervalMs <= 0) return true;
+  if (!lastBalanceRefresh) return true;
+  const lastMs = Date.parse(lastBalanceRefresh);
+  if (!Number.isFinite(lastMs)) return true;
+  if (lastMs > nowMs) return false;
+  return nowMs - lastMs >= minIntervalMs;
+}
+
 export function nextAccountRefreshBackoff(
   previous: AccountRefreshBackoffState | null,
   error: string,
