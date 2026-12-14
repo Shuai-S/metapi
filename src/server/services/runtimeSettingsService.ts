@@ -8,6 +8,7 @@ import { stopProxyLogRetentionService } from './proxyLogRetentionService.js';
 import { startModelAvailabilityProbeScheduler, stopModelAvailabilityProbeScheduler } from './modelAvailabilityProbeService.js';
 import { startAccountGroupModelRefreshScheduler } from './accountGroupModelRefreshScheduler.js';
 import { startAccountTokenGroupRefreshScheduler } from './accountTokenGroupRefreshScheduler.js';
+import { startAccountTokenSyncScheduler } from './accountTokenSyncScheduler.js';
 import { startBackgroundTask, waitForBackgroundTaskCompletion } from './backgroundTaskService.js';
 import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
 import { getRuntimeSettingsView, getPersistedRuntimeSettingsView, prepareRuntimeSettings, prepareImportedRuntimeSettings, type RuntimeEffect, type RuntimeSettingChange } from './runtimeSettingRegistry.js';
@@ -26,6 +27,7 @@ const effects: Record<RuntimeEffect, () => void | Promise<void>> = {
   catalog: () => {
     startAccountTokenGroupRefreshScheduler();
     startAccountGroupModelRefreshScheduler();
+    startAccountTokenSyncScheduler();
   },
   probe: () => {
     if (config.modelAvailabilityProbeEnabled) { startModelAvailabilityProbeScheduler(); return; }

@@ -137,6 +137,7 @@ function recordModelDiscoveryFailure(
 export class Sub2ApiAdapter extends BasePlatformAdapter {
   readonly platformName = 'sub2api';
   override readonly supportsCheckinPresets = true;
+  override readonly tokenModelProbe: boolean = true;
 
   private roundCurrency(value: number): number {
     return Math.round(value * 1_000_000) / 1_000_000;

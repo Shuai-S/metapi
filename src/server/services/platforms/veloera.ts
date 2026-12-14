@@ -4,6 +4,7 @@ import { checkinOneApi, fetchOneApiModels, parseOneApiBalance } from './oneApiPr
 export class VeloeraAdapter extends BasePlatformAdapter {
   override readonly supportsCheckin: boolean = true;
   readonly platformName = 'veloera';
+  override readonly tokenModelProbe: boolean = true;
 
   async detect(url: string, context?: PlatformDetectionContext): Promise<boolean> {
     try {

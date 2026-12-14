@@ -33,9 +33,14 @@ describe('account token model probe', () => {
     vi.unstubAllGlobals();
   });
 
-  it('only probes platforms without a pricing endpoint', () => {
+  it('follows the platform capability declaration instead of a hard-coded list', () => {
     expect(supportsTokenModelProbe('sub2api')).toBe(true);
-    expect(supportsTokenModelProbe('new-api')).toBe(false);
+    // New API 协议族同样按 API key 暴露模型清单，令牌优先必须一并生效。
+    expect(supportsTokenModelProbe('new-api')).toBe(true);
+    expect(supportsTokenModelProbe('one-api')).toBe(true);
+    expect(supportsTokenModelProbe('veloera')).toBe(true);
+    // 未声明能力的平台保持走定价目录。
+    expect(supportsTokenModelProbe('claude')).toBe(false);
     expect(supportsTokenModelProbe(null)).toBe(false);
   });
 
@@ -69,7 +74,7 @@ describe('account token model probe', () => {
 
   it('skips unsupported platforms without touching the network', async () => {
     const byToken = await probeTokenModelsByTokenId([
-      { tokenId: 14, platform: 'new-api', siteUrl: 'https://alpha.example.com', token: 'sk-alpha' },
+      { tokenId: 14, platform: 'claude', siteUrl: 'https://alpha.example.com', token: 'sk-alpha' },
     ]);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(byToken.size).toBe(0);

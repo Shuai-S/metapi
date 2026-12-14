@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, create } from 'react-test-renderer';
-import { flushMicrotasks } from '../test-utils/renderer.js';
+import { collectText, flushMicrotasks } from '../test-utils/renderer.js';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../components/Toast.js';
 import { TokensPanel } from './accounts/TokensPanel.js';
@@ -113,6 +113,84 @@ describe('token model detail modal', () => {
       expect(apiMock.getAccountTokenModelsPage).toHaveBeenCalledWith(7, { q: 'gpt', page: 1, pageSize: 20 });
     } finally {
       vi.useRealTimers();
+      root?.unmount();
+    }
+  });
+
+  it('keeps the last successful model count for a stale catalog but flags it and explains the failure', async () => {
+    apiMock.getAccountTokensPage.mockResolvedValue({
+      items: [buildRow(7, {
+        modelStatus: 'stale',
+        modelCount: 2,
+        modelErrorMessage: '上游模型目录请求超时',
+      })],
+      total: 1, page: 1, pageSize: 20, hasMore: false,
+    });
+    apiMock.getAccountTokenModelsPage.mockResolvedValue({
+      tokenId: 7, tokenName: 'token-7', tokenGroup: 'vip', groupRatio: 0.8,
+      stale: false, allowlistInvalid: false,
+      modelStatus: 'stale', modelErrorMessage: '上游模型目录请求超时',
+      modelFetchedAt: '2026-12-13T10:00:00.000Z',
+      items: ['claude-3', 'gpt-4o'], total: 2, page: 1, pageSize: 20, hasMore: false,
+    });
+
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => { root = buildRoot(); });
+      await flushMicrotasks();
+
+      const button = root.root.findAll((node) => node.type === 'button' && node.props['data-testid'] === 'token-models-7')[0];
+      expect(collectText(button)).toContain('2 个');
+      expect(collectText(button)).toContain('⚠');
+      expect(button.props.title).toBe('上次成功结果，本次刷新失败：上游模型目录请求超时');
+
+      await act(async () => { button.props.onClick({ stopPropagation: () => {} }); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+      await flushMicrotasks();
+
+      const notice = root.root.findAll((node) => node.props?.['data-testid'] === 'token-model-stale-notice')[0];
+      expect(notice).toBeTruthy();
+      expect(collectText(notice)).toContain('以下为上次成功结果，本次刷新失败：上游模型目录请求超时');
+      expect(JSON.stringify(root.toJSON())).toContain('claude-3');
+    } finally {
+      root?.unmount();
+    }
+  });
+
+  it('shows 0 models and the upstream failure reason when the catalog is unavailable', async () => {
+    apiMock.getAccountTokensPage.mockResolvedValue({
+      items: [buildRow(7, {
+        modelStatus: 'unavailable',
+        modelCount: 0,
+        modelErrorMessage: '上游返回 HTTP 500',
+      })],
+      total: 1, page: 1, pageSize: 20, hasMore: false,
+    });
+    apiMock.getAccountTokenModelsPage.mockResolvedValue({
+      tokenId: 7, tokenName: 'token-7', tokenGroup: 'vip', groupRatio: 0.8,
+      stale: false, allowlistInvalid: false,
+      modelStatus: 'unavailable', modelErrorMessage: '上游返回 HTTP 500',
+      modelFetchedAt: null, items: [], total: 0, page: 1, pageSize: 20, hasMore: false,
+    });
+
+    let root!: WebTestRenderer;
+    try {
+      await act(async () => { root = buildRoot(); });
+      await flushMicrotasks();
+
+      const button = root.root.findAll((node) => node.type === 'button' && node.props['data-testid'] === 'token-models-7')[0];
+      expect(collectText(button).trim()).toBe('0 个');
+      expect(button.props.title).toBe('上游未返回模型：上游返回 HTTP 500');
+
+      await act(async () => { button.props.onClick({ stopPropagation: () => {} }); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+      await flushMicrotasks();
+
+      const text = JSON.stringify(root.toJSON());
+      expect(text).toContain('上游未返回模型：上游返回 HTTP 500');
+      expect(text).not.toContain('该令牌当前没有可用模型');
+      expect(root.root.findAll((node) => node.props?.['data-testid'] === 'token-model-stale-notice')).toHaveLength(0);
+    } finally {
       root?.unmount();
     }
   });

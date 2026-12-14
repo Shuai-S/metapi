@@ -19,6 +19,7 @@ export type GroupModelsModalProps = {
 
 const STATUS_LABELS: Record<string, string> = {
   ready: '已就绪',
+  stale: '上次成功结果（本次刷新失败）',
   failed: '后台拉取失败',
   unsupported: '上游未提供目录',
   pending: '后台拉取中',

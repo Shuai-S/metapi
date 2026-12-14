@@ -17,7 +17,7 @@ import type { ApiTokenGroupInfo } from './platforms/base.js';
  * 站点走慢代理、单个目录要 20 秒，也只影响后台任务，不影响页面。
  */
 
-export const ACCOUNT_GROUP_MODEL_STATUSES = ['ready', 'failed', 'unsupported'] as const;
+export const ACCOUNT_GROUP_MODEL_STATUSES = ['ready', 'stale', 'failed', 'unsupported'] as const;
 export type AccountGroupModelStatus = (typeof ACCOUNT_GROUP_MODEL_STATUSES)[number];
 export type AccountGroupModelSource = 'pricing' | 'probe';
 
@@ -124,6 +124,8 @@ export type AccountGroupModelRefreshSummary = {
   refreshedAccounts: number;
   writtenGroups: number;
   readyGroups: number;
+  /** 本次没问出结果、但保留了上次成功清单的分组数。 */
+  staleGroups: number;
   failedGroups: number;
   unsupportedGroups: number;
   durationMs: number;
@@ -203,7 +205,8 @@ function isRecordFresh(record: AccountGroupModelRecord, now: number, ttlMs: numb
   if (!record.fetchedAt) return false;
   const fetchedAt = Date.parse(record.fetchedAt);
   if (!Number.isFinite(fetchedAt)) return false;
-  const window = record.status === 'failed'
+  // stale 与 failed 一样按失败冷却重试：上游刚拒过，别每轮巡检都再打一次。
+  const window = record.status === 'failed' || record.status === 'stale'
     ? Math.min(ttlMs, ACCOUNT_GROUP_MODEL_FAILURE_RETRY_MS)
     : ttlMs;
   return now - fetchedAt < window;
@@ -282,6 +285,122 @@ async function persistRecords(
     : scope;
   await db.delete(schema.accountGroupModels).where(where).run();
 }
+type GroupModelResolution = Omit<AccountGroupModelRecord, 'accountId' | 'groupValue'>;
+type GroupModelOutcome = Omit<GroupModelResolution, 'fetchedAt'> & { status: Exclude<AccountGroupModelStatus, 'stale'> };
+
+function sortModels(models: readonly string[]): string[] {
+  return [...new Set(models)].sort((left, right) => left.localeCompare(right));
+}
+
+/**
+ * 令牌优先：平台声明了「裸 API key → 模型清单」通道时（`tokenModelProbe`），
+ * 直接拿分组里的一个令牌问上游。令牌本身就是秘钥，答案就是这个 key 真的能调的
+ * 模型集合，比运营侧的定价目录更贴近真实可用集，也不依赖账号会话状态。
+ */
+async function resolveByTokenProbe(
+  row: AccountSiteRow,
+  pending: readonly string[],
+  tokens: readonly TokenGroupRow[],
+): Promise<Map<string, GroupModelOutcome>> {
+  const outcomes = new Map<string, GroupModelOutcome>();
+  const candidates = pending
+    .map((groupValue) => ({ groupValue, token: pickGroupToken([...tokens], groupValue) }))
+    .filter((candidate): candidate is { groupValue: string; token: TokenGroupRow } => candidate.token !== null);
+  const probed = candidates.length > 0
+    ? await probeTokenModelsByTokenId(candidates.map((candidate) => ({
+      tokenId: candidate.token.id,
+      platform: row.sites.platform,
+      siteUrl: row.sites.url,
+      token: candidate.token.token,
+      group: candidate.groupValue,
+    })))
+    : new Map<number, string[] | null>();
+  for (const groupValue of pending) {
+    const candidate = candidates.find((item) => item.groupValue === groupValue);
+    if (!candidate) {
+      outcomes.set(groupValue, {
+        models: [],
+        status: 'failed',
+        source: 'probe',
+        errorMessage: '该分组没有可用令牌，无法探测模型',
+      });
+      continue;
+    }
+    const models = probed.get(candidate.token.id);
+    if (!models || models.length === 0) {
+      outcomes.set(groupValue, {
+        models: [],
+        status: 'failed',
+        source: 'probe',
+        errorMessage: '上游未返回该分组的模型',
+      });
+      continue;
+    }
+    outcomes.set(groupValue, { models: sortModels(models), status: 'ready', source: 'probe', errorMessage: null });
+  }
+  return outcomes;
+}
+
+/**
+ * 定价目录通道：平台没有令牌模型通道（或该通道整体失败）时，用账号凭据 + 已同步
+ * 的 API 令牌拉运营侧目录，再按分组名过滤出该分组的模型。
+ */
+async function resolveByPricingCatalog(
+  row: AccountSiteRow,
+  pending: readonly string[],
+  infoByValue: Map<string, ApiTokenGroupInfo>,
+  tokens: readonly TokenGroupRow[],
+): Promise<Map<string, GroupModelOutcome>> {
+  const outcomes = new Map<string, GroupModelOutcome>();
+  // 候选令牌只取几枚：每枚都是一次上游请求，慢代理下太多只会一起超时。
+  const tokenCandidates = [...new Set(tokens.filter(isTokenUsable).map((token) => token.token.trim()))].slice(0, 3);
+  const catalog = await fetchModelPricingCatalog(buildCatalogInput(row), {
+    timeoutMs: ACCOUNT_GROUP_MODEL_FETCH_TIMEOUT_MS,
+    tokenCandidates,
+  }).catch(() => null);
+  if (!catalog) {
+    for (const groupValue of pending) {
+      outcomes.set(groupValue, {
+        models: [],
+        status: 'unsupported',
+        source: 'pricing',
+        errorMessage: '未获取到上游模型目录',
+      });
+    }
+    return outcomes;
+  }
+  for (const groupValue of pending) {
+    const info = infoByValue.get(groupValue);
+    const models = listAccountTokenGroupModels({
+      groupValue,
+      groupAliases: [info?.name],
+      models: catalog.models,
+    });
+    outcomes.set(groupValue, { models: sortModels(models), status: 'ready', source: 'pricing', errorMessage: null });
+  }
+  return outcomes;
+}
+
+/**
+ * 失败不清零：模型清单是「上次成功」的观测结果，上游一次抖动（403/410/超时/额度不足）
+ * 不该把它抹成 0——那会把「暂时问不到」显示成「这个令牌没有模型」，还丢掉仍然有效的
+ * 历史模型数。所以保留上次清单并标记 stale，把本次失败原因单独记进 error_message。
+ */
+function keepLastKnownModels(
+  outcome: GroupModelOutcome,
+  previous: AccountGroupModelRecord | undefined,
+  fetchedAt: string,
+): GroupModelResolution {
+  const previousModels = previous?.models ?? [];
+  if (outcome.status === 'ready' || previousModels.length === 0) return { ...outcome, fetchedAt };
+  return {
+    models: previousModels,
+    status: 'stale',
+    source: previous!.source,
+    errorMessage: outcome.errorMessage,
+    fetchedAt,
+  };
+}
 
 async function refreshOneAccount(
   row: AccountSiteRow,
@@ -305,97 +424,29 @@ async function refreshOneAccount(
     });
   if (pending.length === 0) return [];
 
-  const records: AccountGroupModelRecord[] = [];
   const fetchedAt = new Date().toISOString();
   const probePlatform = supportsTokenModelProbe(row.sites.platform);
-
-  if (probePlatform) {
-    // sub2api 没有定价接口，只能拿分组里的一个令牌问上游「这个 key 能用哪些模型」。
-    const candidates = pending
-      .map((groupValue) => ({ groupValue, token: pickGroupToken(input.tokens, groupValue) }))
-      .filter((candidate): candidate is { groupValue: string; token: TokenGroupRow } => candidate.token !== null);
-    const probed = candidates.length > 0
-      ? await probeTokenModelsByTokenId(candidates.map((candidate) => ({
-        tokenId: candidate.token.id,
-        platform: row.sites.platform,
-        siteUrl: row.sites.url,
-        token: candidate.token.token,
-        group: candidate.groupValue,
-      })))
-      : new Map<number, string[] | null>();
-    for (const groupValue of pending) {
-      const candidate = candidates.find((item) => item.groupValue === groupValue);
-      if (!candidate) {
-        records.push({
-          accountId: row.accounts.id,
-          groupValue,
-          models: [],
-          status: 'failed',
-          source: 'probe',
-          errorMessage: '该分组没有可用令牌，无法探测模型',
-          fetchedAt,
-        });
-        continue;
-      }
-      const models = probed.get(candidate.token.id);
-      if (!models) {
-        records.push({
-          accountId: row.accounts.id,
-          groupValue,
-          models: [],
-          status: 'failed',
-          source: 'probe',
-          errorMessage: '上游未返回该分组的模型',
-          fetchedAt,
-        });
-        continue;
-      }
-      records.push({
-        accountId: row.accounts.id,
-        groupValue,
-        models: [...new Set(models)].sort((left, right) => left.localeCompare(right)),
-        status: 'ready',
-        source: 'probe',
-        errorMessage: null,
-        fetchedAt,
-      });
+  const outcomes = probePlatform
+    ? await resolveByTokenProbe(row, pending, input.tokens)
+    : await resolveByPricingCatalog(row, pending, infoByValue, input.tokens);
+  // 令牌通道没问出结果的分组再退一步试定价目录：两条通道的失败原因往往不同（
+  // 例如分组里没有令牌、或 key 没开 /v1 权限但运营目录公开可读），能救回来的就不该落成 0 模型。
+  // 目录请求按账号缓存，只要还有分组未 ready 就补一次，只采纳 ready 的结果，保留 probe 的失败原因。
+  if (probePlatform && pending.some((groupValue) => outcomes.get(groupValue)?.status !== 'ready')) {
+    const catalogOutcomes = await resolveByPricingCatalog(row, pending, infoByValue, input.tokens);
+    for (const [groupValue, outcome] of catalogOutcomes) {
+      if (outcome.status === 'ready' && outcomes.get(groupValue)?.status !== 'ready') outcomes.set(groupValue, outcome);
     }
-    return records;
   }
 
-  const catalog = await fetchModelPricingCatalog(buildCatalogInput(row), {
-    timeoutMs: ACCOUNT_GROUP_MODEL_FETCH_TIMEOUT_MS,
-  }).catch(() => null);
-  if (!catalog) {
-    for (const groupValue of pending) {
-      records.push({
-        accountId: row.accounts.id,
-        groupValue,
-        models: [],
-        status: 'unsupported',
-        source: 'pricing',
-        errorMessage: '未获取到上游模型目录',
-        fetchedAt,
-      });
-    }
-    return records;
-  }
-
+  const records: AccountGroupModelRecord[] = [];
   for (const groupValue of pending) {
-    const info = infoByValue.get(groupValue);
-    const models = listAccountTokenGroupModels({
-      groupValue,
-      groupAliases: [info?.name],
-      models: catalog.models,
-    });
+    const outcome = outcomes.get(groupValue);
+    if (!outcome) continue;
     records.push({
       accountId: row.accounts.id,
       groupValue,
-      models: [...new Set(models)].sort((left, right) => left.localeCompare(right)),
-      status: 'ready',
-      source: 'pricing',
-      errorMessage: null,
-      fetchedAt,
+      ...keepLastKnownModels(outcome, input.existing.get(groupValue), fetchedAt),
     });
   }
   return records;
@@ -421,6 +472,7 @@ async function runRefresh(options: {
   let refreshedAccounts = 0;
   let writtenGroups = 0;
   let readyGroups = 0;
+  let staleGroups = 0;
   let failedGroups = 0;
   let unsupportedGroups = 0;
 
@@ -444,6 +496,7 @@ async function runRefresh(options: {
       writtenGroups += records.length;
       for (const record of records) {
         if (record.status === 'ready') readyGroups += 1;
+        else if (record.status === 'stale') staleGroups += 1;
         else if (record.status === 'unsupported') unsupportedGroups += 1;
         else failedGroups += 1;
       }
@@ -460,6 +513,7 @@ async function runRefresh(options: {
     refreshedAccounts,
     writtenGroups,
     readyGroups,
+    staleGroups,
     failedGroups,
     unsupportedGroups,
     durationMs: Date.now() - startedAt,
@@ -513,7 +567,7 @@ export function startAccountGroupModelRefresh(options: {
     .then((summary) => {
       if (summary.writtenGroups > 0) {
         console.log(
-          `[account-group-models] refreshed ${summary.refreshedAccounts}/${summary.scannedAccounts} accounts, ${summary.writtenGroups} groups (ready ${summary.readyGroups}, failed ${summary.failedGroups}, unsupported ${summary.unsupportedGroups}) in ${summary.durationMs}ms`,
+          `[account-group-models] refreshed ${summary.refreshedAccounts}/${summary.scannedAccounts} accounts, ${summary.writtenGroups} groups (ready ${summary.readyGroups}, stale ${summary.staleGroups}, failed ${summary.failedGroups}, unsupported ${summary.unsupportedGroups}) in ${summary.durationMs}ms`,
         );
       }
       return summary;
@@ -525,6 +579,7 @@ export function startAccountGroupModelRefresh(options: {
         refreshedAccounts: 0,
         writtenGroups: 0,
         readyGroups: 0,
+        staleGroups: 0,
         failedGroups: 0,
         unsupportedGroups: 0,
         durationMs: 0,

@@ -356,10 +356,13 @@ async function fetchJson(url: string, options?: UndiciRequestInit, timeoutMs = P
   }
 }
 
-function buildTokenCandidates(input: EstimateProxyCostInput): string[] {
+function buildTokenCandidates(input: EstimateProxyCostInput, extraCandidates?: readonly string[]): string[] {
   const candidates = [
     input.account.accessToken,
     input.account.apiToken,
+    // 调用方可以补上账号下已同步的 API 令牌：很多站点只认 key、不认会话，
+    // 少了这一路候选就只能退化成公开请求。
+    ...(extraCandidates ?? []),
   ].filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
 
   return Array.from(new Set(candidates));
@@ -428,9 +431,13 @@ function syncRoutingReferenceCostCache(
   });
 }
 
-async function fetchPricingData(input: EstimateProxyCostInput, timeoutMs?: number): Promise<PricingData | null> {
+async function fetchPricingData(
+  input: EstimateProxyCostInput,
+  timeoutMs?: number,
+  extraTokenCandidates?: readonly string[],
+): Promise<PricingData | null> {
   const baseUrl = stripTrailingSlashes(input.site.url);
-  const tokenCandidates = buildTokenCandidates(input);
+  const tokenCandidates = buildTokenCandidates(input, extraTokenCandidates);
 
   const fetcher = input.site.platform === 'one-hub' || input.site.platform === 'done-hub'
     ? (baseUrl: string, token?: string) => fetchOneHubPricing(baseUrl, token, timeoutMs)
@@ -456,7 +463,11 @@ async function fetchPricingData(input: EstimateProxyCostInput, timeoutMs?: numbe
   return null;
 }
 
-async function getPricingDataCached(input: EstimateProxyCostInput, timeoutMs?: number): Promise<PricingData | null> {
+async function getPricingDataCached(
+  input: EstimateProxyCostInput,
+  timeoutMs?: number,
+  extraTokenCandidates?: readonly string[],
+): Promise<PricingData | null> {
   const key = getCacheKey(input);
   const now = Date.now();
   const cached = pricingCache.get(key);
@@ -467,7 +478,7 @@ async function getPricingDataCached(input: EstimateProxyCostInput, timeoutMs?: n
     return cached.data;
   }
 
-  const data = await fetchPricingData(input, timeoutMs);
+  const data = await fetchPricingData(input, timeoutMs, extraTokenCandidates);
   const ttlMs = data ? PRICE_CACHE_TTL_MS : PRICE_CACHE_FAILURE_TTL_MS;
   pricingCache.set(key, {
     fetchedAt: now,
@@ -757,13 +768,18 @@ export function getCachedModelPricingCatalog(input: EstimateProxyCostInput): Mod
 export type FetchModelPricingCatalogOptions = {
   /** 单次上游请求超时；默认沿用计费链路的 8 秒。列表类调用可以放宽，避免慢代理下永远拉不到目录。 */
   timeoutMs?: number;
+  /**
+   * 额外参与认证的令牌候选（例如账号下已同步的 API 令牌）。
+   * 与账号自身的 accessToken/apiToken 合并去重后按顺序尝试。
+   */
+  tokenCandidates?: readonly string[];
 };
 
 export async function fetchModelPricingCatalog(
   input: EstimateProxyCostInput,
   options?: FetchModelPricingCatalogOptions,
 ): Promise<ModelPricingCatalog | null> {
-  const pricingData = await getPricingDataCached(input, options?.timeoutMs);
+  const pricingData = await getPricingDataCached(input, options?.timeoutMs, options?.tokenCandidates);
   if (!pricingData) return null;
   return buildModelPricingCatalogFromData(pricingData);
 }

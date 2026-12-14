@@ -55,6 +55,8 @@ export class NewApiAdapter extends BasePlatformAdapter {
   override readonly supportsCheckin: boolean = true;
   readonly platformName: string = 'new-api';
   readonly supportsManagedSessionRefresh: boolean = true;
+  // New API 协议族的 `GET /v1/models` 直接按 API key 返回可用模型，无需会话。
+  override readonly tokenModelProbe: boolean = true;
 
   async refreshSession(
     baseUrl: string,

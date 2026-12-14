@@ -227,6 +227,15 @@ export interface PlatformAdapter {
    */
   readonly supportsManagedSessionRefresh?: boolean;
   /**
+   * True when a bare API key can list the models it may call through an OpenAI
+   * compatible `/v1/models` style route. Model refresh prefers this channel:
+   * the token is the secret, so the answer is the exact set this credential can
+   * call, while a management-side pricing catalog only describes what the site
+   * sells. Adapters whose upstream never answers that route keep the default
+   * (false) so callers fall back to the catalog instead of probing blindly.
+   */
+  readonly tokenModelProbe?: boolean;
+  /**
    * Renew the dashboard access token from a stored session credential. Must
    * return the rotated credential so the caller can persist it; reusing a
    * rotated secret revokes the session on New API compatible sites.
@@ -258,6 +267,8 @@ export abstract class BasePlatformAdapter implements PlatformAdapter {
   abstract readonly platformName: string;
   readonly supportsCheckinPresets: boolean = false;
   readonly supportsCheckin: boolean = false;
+  /** 默认不声明令牌级模型探测：只有明确支持 `Authorization: Bearer <key>` 模型清单的上游才打开。 */
+  readonly tokenModelProbe: boolean = false;
   /**
    * Whether getBalance() observes a real upstream balance. Adapters that can
    * only return emptyBalance() set this to false so callers do not read the

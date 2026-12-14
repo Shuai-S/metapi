@@ -76,6 +76,10 @@ import {
   startAccountGroupModelRefreshScheduler,
   stopAccountGroupModelRefreshScheduler,
 } from './services/accountGroupModelRefreshScheduler.js';
+import {
+  startAccountTokenSyncScheduler,
+  stopAccountTokenSyncScheduler,
+} from './services/accountTokenSyncScheduler.js';
 import { startUpdateCenterPolling, stopUpdateCenterPolling } from './services/updateCenterPollingService.js';
 import {
   startAdminSnapshotWarmScheduler,
@@ -300,6 +304,7 @@ startAccountRecoveryScheduler();
 startManagedSessionRefreshScheduler();
 startAccountTokenGroupRefreshScheduler();
 startAccountGroupModelRefreshScheduler();
+startAccountTokenSyncScheduler();
 startUpdateCenterPolling();
 startUsageAggregationProjectorScheduler();
 startAdminSnapshotWarmScheduler();
@@ -324,6 +329,7 @@ app.addHook('onClose', async () => {
   await stopManagedSessionRefreshScheduler();
   await stopAccountTokenGroupRefreshScheduler();
   await stopAccountGroupModelRefreshScheduler();
+  await stopAccountTokenSyncScheduler();
   await stopOAuthLoopbackCallbackServers();
 });
 

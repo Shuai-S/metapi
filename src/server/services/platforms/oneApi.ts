@@ -14,6 +14,7 @@ import {
 export class OneApiAdapter extends BasePlatformAdapter {
   override readonly supportsCheckin: boolean = true;
   readonly platformName: string = 'one-api';
+  override readonly tokenModelProbe: boolean = true;
 
   async detect(url: string, context?: PlatformDetectionContext): Promise<boolean> {
     try {

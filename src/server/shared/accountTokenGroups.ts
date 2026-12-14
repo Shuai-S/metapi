@@ -23,7 +23,8 @@ export type AccountTokenGroupPageRow = {
   updatedAt: string | null;
   /** 该分组已落库的可用模型数（后台任务写 account_group_models）。 */
   modelCount: number;
-  modelStatus: 'ready' | 'pending' | 'unavailable';
+  /** stale = 本次刷新没问出结果，展示的是上次成功的清单。 */
+  modelStatus: 'ready' | 'stale' | 'pending' | 'unavailable';
   modelFetchedAt: string | null;
 };
 

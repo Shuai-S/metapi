@@ -799,17 +799,20 @@ export type AccountTokenPageRow = ManagementToken & {
   stale: boolean;
   modelCount: number;
   /**
-   * ready=已落库可直接用；pending=后台还没抓到（modelCount 只是暂时为 0，前端显示 …）；
+   * ready=已落库可直接用；stale=本次刷新失败但保留了上次成功的清单；
+   * pending=后台还没抓到（modelCount 只是暂时为 0，前端显示 …）；
    * unavailable=抓过但失败/上游不给目录。
    */
   modelStatus?: AccountTokenModelStatus;
+  /** 本次刷新失败的原因；stale/unavailable 时用来解释模型数从哪来。 */
+  modelErrorMessage?: string | null;
   modelFetchedAt?: string | null;
   modelsPreview: string[];
   allowlistInvalid: boolean;
 };
 
-/** 模型清单的落库状态：ready 有清单，pending 还没抓，unavailable 抓不到。 */
-export type AccountTokenModelStatus = 'ready' | 'pending' | 'unavailable';
+/** 模型清单的落库状态：ready 有清单，stale 是上次成功结果，pending 还没抓，unavailable 抓不到。 */
+export type AccountTokenModelStatus = 'ready' | 'stale' | 'pending' | 'unavailable';
 
 export type AccountTokenPageResult = {
   items: AccountTokenPageRow[];
@@ -861,8 +864,8 @@ export type AccountTokenModelPageResult = {
   hasMore: boolean;
 };
 
-/** 分组模型清单落库状态（与 account_group_models.status 一一对应）。 */
-export type AccountGroupModelRecordStatus = 'ready' | 'failed' | 'unsupported' | 'pending';
+/** 分组模型清单落库状态（与 account_group_models.status 一一对应）。stale=本次刷新失败但保留上次成功清单。 */
+export type AccountGroupModelRecordStatus = 'ready' | 'stale' | 'failed' | 'unsupported' | 'pending';
 
 export type AccountGroupModelsPageResult = {
   accountId: number;
@@ -1365,7 +1368,8 @@ export const api = {
     return {
       accountId,
       groupValue,
-      status: result?.status === 'ready' || result?.status === 'failed' || result?.status === 'unsupported'
+      status: result?.status === 'ready' || result?.status === 'stale'
+        || result?.status === 'failed' || result?.status === 'unsupported'
         ? result.status
         : 'pending',
       source: result?.source === 'pricing' || result?.source === 'probe' ? result.source : null,

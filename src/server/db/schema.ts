@@ -130,7 +130,7 @@ export const accountGroupModels = sqliteTable('account_group_models', {
   models: text('models').notNull().default('[]'), // JSON string[]，按名称排序
   modelCount: integer('model_count').notNull().default(0),
   source: text('source').notNull().default('pricing'), // 'pricing' | 'probe'
-  status: text('status').notNull().default('ready'), // 'ready' | 'failed' | 'unsupported'
+  status: text('status').notNull().default('ready'), // 'ready' | 'stale' | 'failed' | 'unsupported'
   errorMessage: text('error_message'),
   fetchedAt: text('fetched_at'),
   updatedAt: text('updated_at').default(sql`(datetime('now'))`),

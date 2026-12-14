@@ -34,18 +34,20 @@ export async function executeAccountTokenGroupScheduledRefresh(
 ): Promise<AccountTokenGroupScheduledRefreshSummary> {
   const view = await getAccountTokenGroupSnapshotView({ now: input.now });
   const scanned = view.eligibleAccountIds.length;
-  const skipped = scanned - view.staleAccountIds.length;
-  if (view.staleAccountIds.length === 0 || isAccountTokenGroupRefreshRunning()) {
-    return { scanned, refreshed: 0, failed: 0, skipped };
+  // 缺访问凭据的账号只能降级展示已有快照，刷不动，计为 skipped 而不是 failed。
+  const degraded = new Set(view.degradedAccountIds);
+  const refreshable = view.staleAccountIds.filter((accountId) => !degraded.has(accountId));
+  if (refreshable.length === 0 || isAccountTokenGroupRefreshRunning()) {
+    return { scanned, refreshed: 0, failed: 0, skipped: scanned - refreshable.length };
   }
   const result = await startAccountTokenGroupRefresh({
-    accountIds: view.staleAccountIds,
+    accountIds: refreshable,
   });
   return {
     scanned,
     refreshed: result.refreshedAccountIds.length,
     failed: result.failures.length,
-    skipped,
+    skipped: scanned - result.refreshedAccountIds.length - result.failures.length,
   };
 }
 

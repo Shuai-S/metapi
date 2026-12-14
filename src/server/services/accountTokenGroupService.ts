@@ -151,8 +151,11 @@ export async function getAccountTokenGroupPage(
         status: failure && stale ? 'failed' : stale ? 'stale' : 'ready',
         statusMessage: failure && stale ? failure.message : null,
         updatedAt: formattedAt(snapshot.updatedAt),
-        modelCount: record?.status === 'ready' ? record.models.length : 0,
-        modelStatus: record ? (record.status === 'ready' ? 'ready' : 'unavailable') : 'pending',
+        // stale 行的 models 是上次成功的清单，照常计数；failed/unsupported 不再携带旧清单。
+        modelCount: record?.models.length ?? 0,
+        modelStatus: record
+          ? (record.status === 'ready' ? 'ready' : record.status === 'stale' ? 'stale' : 'unavailable')
+          : 'pending',
         modelFetchedAt: record?.fetchedAt ?? null,
       });
     }

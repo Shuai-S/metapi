@@ -4,6 +4,7 @@ import { formInputStyle } from '../../components/formStyles.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../../api.js';
+import type { AccountTokenModelPageResult } from '../../api.js';
 import CenteredModal from '../../components/CenteredModal.js';
 import ResponsiveFormGrid from '../../components/ResponsiveFormGrid.js';
 import ResponsiveBatchActionBar from '../../components/ResponsiveBatchActionBar.js';
@@ -205,6 +206,38 @@ function resolveTokenGroupValue(token: any): string {
   return String(token?.tokenGroup || '').trim();
 }
 
+/** 后端给出的模型清单刷新失败原因；没给原因时返回空串，由调用方退回通用文案。 */
+function resolveModelErrorMessage(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/** 模型数单元格的 tooltip：stale/unavailable 要说清数字从哪来、为什么刷新失败。 */
+function resolveModelCountTitle(token: any): string {
+  const reason = resolveModelErrorMessage(token?.modelErrorMessage);
+  if (token?.modelStatus === 'stale') {
+    return `上次成功结果，本次刷新失败${reason ? `：${reason}` : ''}`;
+  }
+  if (token?.modelStatus === 'unavailable') {
+    return `上游未返回模型${reason ? `：${reason}` : ''}`;
+  }
+  const preview = Array.isArray(token?.modelsPreview) ? token.modelsPreview : [];
+  return preview.length ? `前 ${preview.length} 个：${preview.join('、')}` : '查看该令牌可用模型';
+}
+
+/** stale 时数字照常展示，但加 ⚠ 标记提示「这是上次成功的结果」。 */
+function renderStaleModelMarker(token: any): React.ReactNode {
+  if (token?.modelStatus !== 'stale') return null;
+  return (
+    <span
+      className="badge badge-warning"
+      style={{ fontSize: 10, marginLeft: 6, padding: '1px 4px' }}
+      aria-hidden="true"
+    >
+      ⚠
+    </span>
+  );
+}
+
 /** 首屏后补齐模型数的静默重试间隔（毫秒），与后台目录/探测的等待时间对齐。 */
 const MODEL_COUNT_RETRY_DELAYS = [2500, 5000, 8000] as const;
 
@@ -253,7 +286,7 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
   const [modelDetailPage, setModelDetailPage] = useState(1);
   const [modelDetailPageSize, setModelDetailPageSize] = useState(20);
   const [modelDetailLoading, setModelDetailLoading] = useState(false);
-  const [modelDetail, setModelDetail] = useState<any | null>(null);
+  const [modelDetail, setModelDetail] = useState<AccountTokenModelPageResult | null>(null);
   const [modelRetry, setModelRetry] = useState(0);
   const [form, setForm] = useState(initialCreateForm);
   const [editForm, setEditForm] = useState({
@@ -1046,6 +1079,9 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
     };
   }, [embeddedToolbar, onEmbeddedToolbarChange]);
 
+  // stale/unavailable 时模型详情要说清失败原因，避免把上次成功结果误当成最新清单。
+  const modelDetailError = resolveModelErrorMessage(modelDetail?.modelErrorMessage);
+
   return (
     <>
       <DeleteConfirmModal
@@ -1407,12 +1443,16 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                           type="button"
                           className="btn btn-link btn-link-info"
                           data-testid={`token-models-mobile-${token.id}`}
+                          title={resolveModelCountTitle(token)}
                           onClick={(event) => {
                             event.stopPropagation();
                             openModelDetail(token);
                           }}
                         >
-                          {token.modelStatus === 'pending' ? '…' : `${Number(token.modelCount) || 0} 个`}
+                          {token.modelStatus === 'pending'
+                            ? '…'
+                            : `${token.modelStatus === 'unavailable' ? 0 : Number(token.modelCount) || 0} 个`}
+                          {renderStaleModelMarker(token)}
                         </button>
                       )}
                     />
@@ -1622,13 +1662,16 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                         type="button"
                         className="btn btn-link btn-link-info token-table-action-btn"
                         data-testid={`token-models-${token.id}`}
-                        title={(token.modelsPreview?.length ? `前 ${token.modelsPreview.length} 个：${token.modelsPreview.join('、')}` : '查看该令牌可用模型')}
+                        title={resolveModelCountTitle(token)}
                         onClick={(event) => {
                           event.stopPropagation();
                           openModelDetail(token);
                         }}
                       >
-                        {token.modelStatus === 'pending' ? '…' : `${Number(token.modelCount) || 0} 个`}
+                        {token.modelStatus === 'pending'
+                          ? '…'
+                          : `${token.modelStatus === 'unavailable' ? 0 : Number(token.modelCount) || 0} 个`}
+                        {renderStaleModelMarker(token)}
                       </button>
                     </td>
                     <td>
@@ -1746,6 +1789,11 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
             setModelDetailPage(1);
           }}
         />
+        {modelDetail?.modelStatus === 'stale' ? (
+          <div className="alert alert-warning" data-testid="token-model-stale-notice">
+            以下为上次成功结果，本次刷新失败{modelDetailError ? `：${modelDetailError}` : ''}
+          </div>
+        ) : null}
         {/* 只有模型列表自己滚动：正文不滚、标题/搜索/分页不动，列表再用 maxHeight 限制高度。 */}
         <div style={{ flex: '1 1 auto', minHeight: 0, maxHeight: 'min(50vh, 440px)', overflowY: 'auto', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
           {modelDetailLoading ? (
@@ -1763,7 +1811,9 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
             </ul>
           ) : (
             <div style={{ padding: 24, textAlign: 'center', fontSize: 12, color: 'var(--color-text-muted)' }}>
-              {modelDetailQuery.trim() ? '没有匹配的模型' : '该令牌当前没有可用模型'}
+              {modelDetail?.modelStatus === 'unavailable' && modelDetailError
+                ? `上游未返回模型：${modelDetailError}`
+                : modelDetailQuery.trim() ? '没有匹配的模型' : '该令牌当前没有可用模型'}
             </div>
           ))}
         </div>

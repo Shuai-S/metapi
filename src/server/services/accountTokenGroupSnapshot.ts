@@ -43,6 +43,8 @@ export type AccountTokenGroupRefreshFailure = {
 
 export type AccountTokenGroupRefreshResult = {
   refreshedAccountIds: number[];
+  /** 缺访问凭据被降级（无法拉上游）而跳过的账号，不计入失败。 */
+  skippedAccountIds: number[];
   failures: AccountTokenGroupRefreshFailure[];
   finishedAt: number;
 };
@@ -53,6 +55,8 @@ export type AccountTokenGroupSnapshotView = {
   failures: AccountTokenGroupRefreshFailure[];
   refreshing: boolean;
   staleAccountIds: number[];
+  /** 缺访问凭据、只能降级展示已落库快照的账号，始终 stale。 */
+  degradedAccountIds: number[];
   lastRefreshAt: number | null;
   ttlMs: number;
 };
@@ -79,6 +83,19 @@ const refreshFailures = new Map<number, AccountTokenGroupRefreshFailure>();
 
 function isGroupFetchEligible(account: AccountSiteRow['accounts']): boolean {
   return !isApiKeyConnection(account);
+}
+
+/** 账号是否具备访问上游所需的凭据（session 模式但 accessToken 为空时不算）。 */
+function hasGroupFetchCredential(account: AccountSiteRow['accounts']): boolean {
+  return Boolean((account.accessToken || '').trim());
+}
+
+/** 缺凭据时的降级结果：优先给已落库快照，没有快照则给默认分组，保证分组仍可见。 */
+function resolveStoredGroupDetails(account: AccountSiteRow['accounts']): ApiTokenGroupInfo[] {
+  const stored = getAccountTokenGroupsFromExtraConfig(account.extraConfig);
+  const groups = stored?.groups.length ? normalizeGroupDetails(stored.groups) : [];
+  if (groups.length > 0) return groups;
+  return DEFAULT_GROUP_DETAILS.map((group) => ({ ...group }));
 }
 
 function normalizeGroupDetails(groups: ApiTokenGroupInfo[]): ApiTokenGroupInfo[] {
@@ -136,18 +153,21 @@ async function listAccountSiteRows(scope: SnapshotScope = {}): Promise<AccountSi
     .all();
 }
 
-/** 直接从上游拉取某账号的分组明细，失败时抛 AccountTokenGroupError。 */
+/**
+ * 直接从上游拉取某账号的分组明细，失败时抛 AccountTokenGroupError。
+ * 账号缺访问凭据时降级为已落库快照（或默认分组），不再当成 400 错误。
+ */
 export async function fetchAccountTokenGroupDetails(
   account: AccountSiteRow['accounts'],
   site: AccountSiteRow['sites'],
 ): Promise<ApiTokenGroupInfo[]> {
+  const accessToken = (account.accessToken || '').trim();
+  if (!accessToken) {
+    return resolveStoredGroupDetails(account);
+  }
   const adapter = getAdapter(site.platform);
   if (!adapter) {
     throw new AccountTokenGroupError(`不支持的平台: ${site.platform}`, 400);
-  }
-  const accessToken = (account.accessToken || '').trim();
-  if (!accessToken) {
-    throw new AccountTokenGroupError('账号缺少访问令牌，无法拉取分组', 400);
   }
 
   const platformUserId = resolvePlatformUserId(account.extraConfig, account.username);
@@ -188,14 +208,29 @@ async function persistAccountTokenGroupSnapshot(
   return stored.groups;
 }
 
+type AccountTokenGroupRefreshOutcome = {
+  groups: ApiTokenGroupInfo[];
+  /** true 表示缺访问凭据，本次没有触达上游也没有落库。 */
+  degraded: boolean;
+};
+
+async function refreshAccountTokenGroupSnapshotOutcome(
+  row: AccountSiteRow,
+): Promise<AccountTokenGroupRefreshOutcome> {
+  if (!hasGroupFetchCredential(row.accounts)) {
+    return { groups: resolveStoredGroupDetails(row.accounts), degraded: true };
+  }
+  const groups = await fetchAccountTokenGroupDetails(row.accounts, row.sites);
+  const storedGroups = await persistAccountTokenGroupSnapshot(row.accounts, groups);
+  refreshFailures.delete(row.accounts.id);
+  return { groups: storedGroups, degraded: false };
+}
+
 /** 刷新单个账号的分组快照（拉上游 + 落库），供批量刷新与单账号接口共用。 */
 export async function refreshAccountTokenGroupSnapshot(
   row: AccountSiteRow,
 ): Promise<ApiTokenGroupInfo[]> {
-  const groups = await fetchAccountTokenGroupDetails(row.accounts, row.sites);
-  const storedGroups = await persistAccountTokenGroupSnapshot(row.accounts, groups);
-  refreshFailures.delete(row.accounts.id);
-  return storedGroups;
+  return (await refreshAccountTokenGroupSnapshotOutcome(row)).groups;
 }
 
 /** 按账号 ID 拉取并落库分组快照；账号不存在/不支持时抛 AccountTokenGroupError。 */
@@ -232,6 +267,7 @@ async function runAccountTokenGroupRefresh(options: {
   ));
   const workerCount = Math.min(concurrency, Math.max(queue.length, 1));
   const refreshedAccountIds: number[] = [];
+  const skippedAccountIds: number[] = [];
   const failures: AccountTokenGroupRefreshFailure[] = [];
   const workers = Array.from({ length: workerCount }, async () => {
     while (queue.length > 0) {
@@ -239,8 +275,9 @@ async function runAccountTokenGroupRefresh(options: {
       if (!row) continue;
       const accountId = row.accounts.id;
       try {
-        await refreshAccountTokenGroupSnapshot(row);
-        refreshedAccountIds.push(accountId);
+        const outcome = await refreshAccountTokenGroupSnapshotOutcome(row);
+        if (outcome.degraded) skippedAccountIds.push(accountId);
+        else refreshedAccountIds.push(accountId);
       } catch (error: any) {
         const failure: AccountTokenGroupRefreshFailure = {
           accountId,
@@ -254,7 +291,7 @@ async function runAccountTokenGroupRefresh(options: {
   });
   await Promise.all(workers);
   lastRefreshAt = Date.now();
-  return { refreshedAccountIds, failures, finishedAt: lastRefreshAt };
+  return { refreshedAccountIds, skippedAccountIds, failures, finishedAt: lastRefreshAt };
 }
 
 export function isAccountTokenGroupRefreshRunning(): boolean {
@@ -293,10 +330,24 @@ export async function loadAccountTokenGroupSnapshotIndex(options: SnapshotScope 
   const snapshotByAccountId = new Map<number, AccountTokenGroupSnapshot>();
   const failureByAccountId = new Map<number, AccountTokenGroupRefreshFailure>();
   const staleAccountIds = new Set<number>();
+  const degradedAccountIds = new Set<number>();
   for (const { accounts: account } of rows) {
     const stored = getAccountTokenGroupsFromExtraConfig(account.extraConfig);
     if (stored?.groups.length) {
       snapshotByAccountId.set(account.id, { accountId: account.id, groups: stored.groups, updatedAt: stored.updatedAt });
+    }
+    if (!hasGroupFetchCredential(account)) {
+      // 缺访问凭据无法刷新上游：分组仍然可见，但只能按降级快照呈现并始终 stale。
+      degradedAccountIds.add(account.id);
+      if (!snapshotByAccountId.has(account.id)) {
+        snapshotByAccountId.set(account.id, {
+          accountId: account.id,
+          groups: DEFAULT_GROUP_DETAILS.map((group) => ({ ...group })),
+          updatedAt: 0,
+        });
+      }
+      staleAccountIds.add(account.id);
+      continue;
     }
     const failure = refreshFailures.get(account.id);
     if (failure) {
@@ -305,7 +356,15 @@ export async function loadAccountTokenGroupSnapshotIndex(options: SnapshotScope 
     }
     if (!stored?.groups.length || now - stored.updatedAt >= ttlMs) staleAccountIds.add(account.id);
   }
-  return { rows, snapshotByAccountId, failureByAccountId, staleAccountIds, lastRefreshAt, ttlMs };
+  return {
+    rows,
+    snapshotByAccountId,
+    failureByAccountId,
+    staleAccountIds,
+    degradedAccountIds,
+    lastRefreshAt,
+    ttlMs,
+  };
 }
 
 /**
@@ -320,6 +379,7 @@ export async function getAccountTokenGroupSnapshotView(options: SnapshotTiming =
     failures: [...index.failureByAccountId.values()],
     refreshing: isAccountTokenGroupRefreshRunning(),
     staleAccountIds: [...index.staleAccountIds],
+    degradedAccountIds: [...index.degradedAccountIds],
     lastRefreshAt: index.lastRefreshAt,
     ttlMs: index.ttlMs,
   };

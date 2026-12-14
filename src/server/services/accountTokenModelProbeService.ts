@@ -1,4 +1,5 @@
 import { mapWithConcurrency } from '../shared/async.js';
+import { getAdapter } from './platforms/index.js';
 import { withSiteProxyRequestInit } from './siteProxy.js';
 
 /** 逐个令牌探测模型时使用的伪分组：探测结果本身就是该令牌可用的模型集合。 */
@@ -9,13 +10,6 @@ const PROBE_FAILURE_TTL_MS = 60 * 1000;
 const PROBE_TIMEOUT_MS = 12000;
 const PROBE_CONCURRENCY = 6;
 
-/**
- * 只有缺少定价接口的平台才需要逐个令牌探测：sub2api 没有 /api/pricing（404），
- * 但它的 /api/v1/models 会按 key 所属分组返回可用模型，这是唯一能拿到
- * 「该令牌能用哪些模型」的通道。其它平台继续走定价目录，绝不逐行请求。
- */
-const PROBE_PLATFORMS = new Set(['sub2api']);
-
 type ProbeEntry = { expiresAt: number; models: string[] | null };
 
 const probeCache = new Map<string, ProbeEntry>();
@@ -25,8 +19,18 @@ export function clearTokenModelProbeCache(): void {
   probeCache.clear();
 }
 
+/**
+ * 平台是否提供「裸 API key → 可用模型」通道。能力由适配器显式声明
+ * （`PlatformAdapter.tokenModelProbe`），这里只做查询，不再维护平台白名单。
+ *
+ * 令牌本身就是秘钥：声明了该能力的上游会按 key 所属分组返回它真的能调的模型，
+ * 比运营侧的定价目录更接近真实可用集，所以模型刷新优先走这条通道。未声明的平台
+ * 继续走定价目录，绝不逐行请求上游。
+ */
 export function supportsTokenModelProbe(platform: string | null | undefined): boolean {
-  return PROBE_PLATFORMS.has((platform ?? '').trim().toLowerCase());
+  const normalized = (platform ?? '').trim();
+  if (!normalized) return false;
+  return getAdapter(normalized)?.tokenModelProbe === true;
 }
 
 function stripTrailingSlashes(value: string): string {

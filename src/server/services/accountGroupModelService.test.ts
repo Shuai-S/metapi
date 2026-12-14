@@ -58,6 +58,30 @@ describe('account group model page refresh', { timeout: 20_000 }, () => {
     expect(await refreshedAccounts()).toEqual([1, 2, 3, 4]);
   });
 
+  it('keeps the last known models and marks the group stale when a refresh fails', async () => {
+    const fetchedAt = new Date().toISOString();
+    await db.insert(schema.accountGroupModels).values({
+      accountId: 1,
+      siteId: 1,
+      groupValue: 'vip',
+      models: JSON.stringify(['gpt-4o', 'gpt-4o-mini']),
+      modelCount: 2,
+      source: 'probe',
+      status: 'ready',
+      fetchedAt,
+      updatedAt: fetchedAt,
+    }).run();
+    const summary = await service.startAccountGroupModelRefresh({ accountIds: [1], force: true });
+    expect(summary.staleGroups).toBe(1);
+    expect(summary.failedGroups).toBe(0);
+    const [record] = await db.select().from(schema.accountGroupModels).all();
+    expect(record.status).toBe('stale');
+    expect(record.source).toBe('probe');
+    expect(JSON.parse(record.models)).toEqual(['gpt-4o', 'gpt-4o-mini']);
+    expect(record.modelCount).toBe(2);
+    expect(record.errorMessage).toBeTruthy();
+  });
+
   it('cancels the trailing page refresh when the scheduler stops', async () => {
     service.requestAccountGroupModelRefresh([1]);
     await service.waitForAccountGroupModelRefresh();

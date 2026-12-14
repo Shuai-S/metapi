@@ -34,6 +34,11 @@ describe('account tokens sync routes with site status', () => {
   let ensureDefaultTokenForAccount: AccountTokenServiceModule['ensureDefaultTokenForAccount'];
   let resetGroupRefreshState: () => void;
   let waitForGroupRefresh: () => Promise<void>;
+  let executeScheduledTokenSync: (input?: { now?: number; force?: boolean }) => Promise<
+    | { ran: false; reason: 'in_flight' | 'not_due' }
+    | { ran: true; summary: { total: number; synced: number; skipped: number; failed: number } }
+  >;
+  let resetTokenSyncState: () => void;
   let executeScheduledGroupRefresh: () => Promise<{
     scanned: number;
     refreshed: number;
@@ -47,7 +52,7 @@ describe('account tokens sync routes with site status', () => {
     return seedId;
   };
 
-  const seedAccount = async (input: { siteStatus?: 'active' | 'disabled'; accountStatus?: string; accessToken?: string | null; platform?: string }) => {
+  const seedAccount = async (input: { siteStatus?: 'active' | 'disabled'; accountStatus?: string; accessToken?: string | null; platform?: string; credentialMode?: string }) => {
     const id = nextSeed();
     const site = await db.insert(schema.sites).values({
       name: `site-${id}`,
@@ -63,6 +68,7 @@ describe('account tokens sync routes with site status', () => {
       username: `user-${id}`,
       accessToken: input.accessToken ?? `access-token-${id}`,
       status: input.accountStatus ?? 'active',
+      credentialMode: input.credentialMode ?? 'auto',
     }).returning().get();
 
     return { site, account };
@@ -76,12 +82,16 @@ describe('account tokens sync routes with site status', () => {
     const accountTokenServiceModule = await import('../../services/accountTokenService.js');
     const accountTokenGroupServiceModule = await import('../../services/accountTokenGroupService.js');
     const accountTokenGroupSchedulerModule = await import('../../services/accountTokenGroupRefreshScheduler.js');
+    const accountTokenSyncServiceModule = await import('../../services/accountTokenSyncService.js');
+    const accountTokenSyncSchedulerModule = await import('../../services/accountTokenSyncScheduler.js');
     const routesModule = await import('./accountTokens.js');
     maskToken = accountTokenServiceModule.maskToken;
     ensureDefaultTokenForAccount = accountTokenServiceModule.ensureDefaultTokenForAccount;
     resetGroupRefreshState = accountTokenGroupServiceModule.resetAccountTokenGroupRefreshStateForTests;
     waitForGroupRefresh = accountTokenGroupServiceModule.waitForAccountTokenGroupRefresh;
     executeScheduledGroupRefresh = accountTokenGroupSchedulerModule.executeAccountTokenGroupScheduledRefresh;
+    executeScheduledTokenSync = accountTokenSyncSchedulerModule.executeAccountTokenSyncScheduledPass;
+    resetTokenSyncState = accountTokenSyncServiceModule.resetAccountTokenSyncStateForTests;
 
     app = await createRouteApp(routesModule.accountTokensRoutes);
   });
@@ -94,6 +104,7 @@ describe('account tokens sync routes with site status', () => {
     getUserGroupDetailsMock.mockReset();
     deleteApiTokenMock.mockReset();
     resetGroupRefreshState();
+    resetTokenSyncState();
     seedId = 0;
 
     await db.delete(schema.accountTokens).run();
@@ -671,9 +682,16 @@ describe('account tokens sync routes with site status', () => {
     expect(response.json()).toEqual([]);
   });
 
-  it('sync-all skips disabled-site accounts and syncs active-site accounts', async () => {
+  it('excludes disabled-site accounts from the sync-all candidate set and syncs enabled sites', async () => {
     const disabled = await seedAccount({ siteStatus: 'disabled' });
     const active = await seedAccount({ siteStatus: 'active' });
+    const untouched = await db.insert(schema.accountTokens).values({
+      accountId: disabled.account.id,
+      name: 'existing-token',
+      token: 'sk-disabled-site-existing',
+      enabled: false,
+      isDefault: false,
+    }).returning().get();
 
     getApiTokensMock.mockResolvedValue([
       { name: 'default', key: 'sk-synced-token', enabled: true },
@@ -698,23 +716,18 @@ describe('account tokens sync routes with site status', () => {
       results: Array<{ accountId: number; status: string; reason?: string; synced?: boolean }>;
     };
 
+    // 候选集在查询层就排除了禁用站点的账号，所以它们不再以 site_disabled 出现在结果里。
     expect(body.success).toBe(true);
     expect(body.summary).toMatchObject({
-      total: 2,
+      total: 1,
       synced: 1,
-      skipped: 1,
+      skipped: 0,
       failed: 0,
     });
+    expect(body.results.map((item) => item.accountId)).toEqual([active.account.id]);
+    expect(body.results.find((item) => item.accountId === disabled.account.id)).toBeUndefined();
 
-    const skipped = body.results.find((item) => item.accountId === disabled.account.id);
-    const synced = body.results.find((item) => item.accountId === active.account.id);
-
-    expect(skipped).toMatchObject({
-      accountId: disabled.account.id,
-      status: 'skipped',
-      reason: 'site_disabled',
-    });
-    expect(synced).toMatchObject({
+    expect(body.results[0]).toMatchObject({
       accountId: active.account.id,
       status: 'synced',
       synced: true,
@@ -725,8 +738,20 @@ describe('account tokens sync routes with site status', () => {
       .where(and(eq(schema.accountTokens.accountId, active.account.id), eq(schema.accountTokens.isDefault, true)))
       .get();
     expect(syncedDefaultToken?.token).toBe('sk-synced-token');
-  });
 
+    // 禁用站点账号完全没被扫描：它既没有新增令牌，原有令牌也保持原样。
+    const disabledTokens = await db.select()
+      .from(schema.accountTokens)
+      .where(eq(schema.accountTokens.accountId, disabled.account.id))
+      .all();
+    expect(disabledTokens).toHaveLength(1);
+    expect(disabledTokens[0]).toMatchObject({
+      id: untouched.id,
+      token: 'sk-disabled-site-existing',
+      enabled: false,
+      isDefault: false,
+    });
+  });
   it('rejects non-boolean wait when syncing all account tokens', async () => {
     const response = await app.inject({
       method: 'POST',
@@ -1458,5 +1483,150 @@ describe('account tokens sync routes with site status', () => {
     expect(deleteApiTokenMock).not.toHaveBeenCalled();
     const removed = await db.select().from(schema.accountTokens).where(eq(schema.accountTokens.id, token.id)).get();
     expect(removed).toBeUndefined();
+  });
+
+  it('syncs accounts regardless of account status and processes active accounts first', async () => {
+    const expired = await seedAccount({ siteStatus: 'active', accountStatus: 'expired' });
+    const active = await seedAccount({ siteStatus: 'active', accountStatus: 'active' });
+    const disabled = await seedAccount({ siteStatus: 'active', accountStatus: 'disabled' });
+
+    getApiTokensMock.mockResolvedValue([
+      { name: 'default', key: 'sk-status-agnostic-token', enabled: true },
+    ]);
+    getApiTokenMock.mockResolvedValue(null);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/account-tokens/sync-all',
+      payload: { wait: true },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as {
+      summary: { total: number; synced: number; skipped: number; failed: number };
+      results: Array<{ accountId: number; accountStatus: string | null; status: string }>;
+    };
+
+    expect(body.summary).toMatchObject({ total: 3, synced: 3, skipped: 0, failed: 0 });
+    // active 账号排在最前面，其余账号按原顺序补齐。
+    expect(body.results[0]).toMatchObject({ accountId: active.account.id, status: 'synced' });
+    expect(body.results.map((item) => item.accountId).sort((left, right) => left - right))
+      .toEqual([expired.account.id, active.account.id, disabled.account.id].sort((left, right) => left - right));
+
+    for (const account of [expired.account, active.account, disabled.account]) {
+      const token = await db.select()
+        .from(schema.accountTokens)
+        .where(and(eq(schema.accountTokens.accountId, account.id), eq(schema.accountTokens.isDefault, true)))
+        .get();
+      expect(token?.token).toBe('sk-status-agnostic-token');
+    }
+  });
+
+  it('degrades accounts without access credentials instead of failing the group snapshot pipeline', async () => {
+    const { account } = await seedAccount({ siteStatus: 'active', accessToken: '', credentialMode: 'session' });
+    getUserGroupDetailsMock.mockResolvedValue([{ value: 'vip', name: 'VIP' }]);
+
+    const response = await app.inject({ method: 'GET', url: '/api/account-tokens/groups' });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      success: true,
+      eligibleAccountIds: [account.id],
+      degradedAccountIds: [account.id],
+      staleAccountIds: [account.id],
+      failures: [],
+      snapshots: [{ accountId: account.id, groups: [{ value: 'default', name: 'default' }] }],
+    });
+    expect(getUserGroupDetailsMock).not.toHaveBeenCalled();
+    expect(getUserGroupsMock).not.toHaveBeenCalled();
+  });
+
+  it('serves the persisted snapshot for a credential-less account instead of returning 400', async () => {
+    const { account } = await seedAccount({ siteStatus: 'active', accessToken: '', credentialMode: 'session' });
+    await db.update(schema.accounts).set({
+      extraConfig: mergeAccountExtraConfig(null, {
+        accountTokenGroups: {
+          groups: [{ value: 'vip', name: 'VIP', rateMultiplier: 2 }],
+          updatedAt: Date.now(),
+        },
+      }),
+    }).where(eq(schema.accounts.id, account.id)).run();
+
+    const response = await app.inject({ method: 'GET', url: `/api/account-tokens/groups/${account.id}` });
+
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toMatchObject({
+      success: true,
+      groups: ['vip'],
+      groupOptions: [{ value: 'vip', name: 'VIP', rateMultiplier: 2 }],
+    });
+    expect(getUserGroupDetailsMock).not.toHaveBeenCalled();
+    expect(getUserGroupsMock).not.toHaveBeenCalled();
+  });
+
+  it('counts credential-less accounts as skipped, not failed, during group refresh', async () => {
+    const healthy = await seedAccount({ siteStatus: 'active' });
+    const degraded = await seedAccount({ siteStatus: 'active', accessToken: '', credentialMode: 'session' });
+    getUserGroupDetailsMock.mockResolvedValue([{ value: 'default', name: 'default' }]);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/account-tokens/groups/refresh',
+      payload: { wait: true },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      success: true,
+      queued: false,
+      refreshed: 1,
+      skipped: 1,
+      failed: 0,
+      failures: [],
+    });
+    expect(getUserGroupDetailsMock).toHaveBeenCalledTimes(1);
+
+    const listResponse = await app.inject({ method: 'GET', url: '/api/account-tokens/groups' });
+    const list = listResponse.json() as {
+      degradedAccountIds: number[];
+      snapshots: Array<{ accountId: number; groups: Array<{ value: string; name?: string }> }>;
+    };
+    expect(list.degradedAccountIds).toEqual([degraded.account.id]);
+    expect(list.snapshots.map((item) => item.accountId).sort((left, right) => left - right))
+      .toEqual([healthy.account.id, degraded.account.id].sort((left, right) => left - right));
+    for (const accountId of [healthy.account.id, degraded.account.id]) {
+      const snapshot = list.snapshots.find((item) => item.accountId === accountId);
+      expect(snapshot?.groups.map((group) => group.value)).toEqual(['default']);
+    }
+  });
+
+  it('skips credential-less accounts in the scheduled group refresh', async () => {
+    await seedAccount({ siteStatus: 'active' });
+    await seedAccount({ siteStatus: 'active', accessToken: '', credentialMode: 'session' });
+    getUserGroupDetailsMock.mockResolvedValue([{ value: 'default', name: 'default' }]);
+
+    const summary = await executeScheduledGroupRefresh();
+
+    expect(summary).toMatchObject({ scanned: 2, refreshed: 1, failed: 0, skipped: 1 });
+    expect(getUserGroupDetailsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs the scheduled token sync once per interval and never in parallel', async () => {
+    await seedAccount({ siteStatus: 'active' });
+    getApiTokensMock.mockResolvedValue([{ name: 'default', key: 'sk-scheduled-token', enabled: true }]);
+
+    const inFlight = executeScheduledTokenSync({ force: true });
+    const concurrent = await executeScheduledTokenSync({ force: true });
+    expect(concurrent).toEqual({ ran: false, reason: 'in_flight' });
+
+    await expect(inFlight).resolves.toMatchObject({
+      ran: true,
+      summary: { total: 1, synced: 1, skipped: 0, failed: 0 },
+    });
+    expect(getApiTokensMock).toHaveBeenCalledTimes(1);
+
+    const notDue = await executeScheduledTokenSync();
+    expect(notDue).toEqual({ ran: false, reason: 'not_due' });
+    expect(getApiTokensMock).toHaveBeenCalledTimes(1);
   });
 });

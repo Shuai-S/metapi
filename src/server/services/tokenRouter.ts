@@ -3,6 +3,7 @@ import { asFiniteNumber } from '../shared/numbers.js';
 import { isRecord } from '../shared/values.js';
 import { isExplicitGroupRoute } from './routeGroupSources.js';
 import { isSiteDisabled } from '../shared/siteStatus.js';
+import { isExplicitTokenChannel, resolveAccountStatusEligibilityReason } from '../shared/channelEligibility.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import { captureProxySourceSnapshot, type ProxySourceSnapshot } from './proxySourceSnapshot.js';
 import { getCurrentRequestLifecycle, getRequestTerminationCause } from '../proxy-core/logicalRequestLifecycle.js';
@@ -1724,10 +1725,6 @@ function updateStableFirstObservationProgress(
   }, selectionState);
 }
 
-function isExplicitTokenChannel(candidate: RouteChannelCandidate): boolean {
-  return typeof candidate.channel.tokenId === 'number' && candidate.channel.tokenId > 0;
-}
-
 export class TokenRouter {
   constructor(private readonly stableState = liveStableFirstSelectionState) {}
 
@@ -3380,13 +3377,11 @@ export class TokenRouter {
       return reasonParts;
     }
 
-    if (isExplicitTokenChannel(candidate)) {
-      if (candidate.account.status === 'disabled') {
-        reasonParts.push(`账号状态=${candidate.account.status}`);
-      }
-    } else if (candidate.account.status !== 'active') {
-      reasonParts.push(`账号状态=${candidate.account.status}`);
-    }
+    const accountStatusReason = resolveAccountStatusEligibilityReason({
+      accountStatus: candidate.account.status,
+      explicitTokenChannel: isExplicitTokenChannel(candidate.channel),
+    });
+    if (accountStatusReason) reasonParts.push(accountStatusReason);
     const recovery = blockedRecovery(candidate.account.extraConfig);
     if (recovery?.state === 'action_required') {
       reasonParts.push(`账号认证=${recovery.reason}`);

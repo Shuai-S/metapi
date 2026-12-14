@@ -757,7 +757,8 @@ function resolveRecordAvailableModels(
   record: AccountGroupModelRecord | null,
   allowlist: string | null | undefined,
 ): string[] {
-  if (!record || record.status !== 'ready' || record.models.length === 0) return [];
+  // stale 保留的是上次成功的清单，仍然可以展示该令牌可用的模型。
+  if (!record || (record.status !== 'ready' && record.status !== 'stale') || record.models.length === 0) return [];
   return resolveAccountTokenAvailableModels({
     allowlist,
     groupValue: record.groupValue,
@@ -793,9 +794,10 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
     const allowlistPolicy = parseAccountTokenModelAllowlist(tokenMeta.modelAllowlist);
     const record = findGroupModelRecord(recordsByAccount.get(accountId), tokenGroup, groupInfo);
     const availableModels = resolveRecordAvailableModels(record, tokenMeta.modelAllowlist);
-    // pending = 该分组还没刷新过；unavailable = 上游没给出模型（无目录 / 探测被拒 / 无可用令牌）。
-    const modelStatus: 'ready' | 'pending' | 'unavailable' = record
-      ? (record.status === 'ready' ? 'ready' : 'unavailable')
+    // pending = 该分组还没刷新过；stale = 本次没问出结果、展示上次成功的清单；
+    // unavailable = 从没成功过（无目录 / 探测被拒 / 无可用令牌）。
+    const modelStatus: 'ready' | 'stale' | 'pending' | 'unavailable' = record
+      ? (record.status === 'ready' ? 'ready' : record.status === 'stale' ? 'stale' : 'unavailable')
       : 'pending';
 
     return {
@@ -811,6 +813,7 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
       modelCount: availableModels.length,
       modelsPreview: availableModels.slice(0, ACCOUNT_TOKEN_PAGE_MODELS_PREVIEW_LIMIT),
       modelStatus,
+      modelErrorMessage: record?.errorMessage ?? null,
       modelFetchedAt: record?.fetchedAt ?? null,
       valueStatus: resolveAccountTokenValueStatus(row.account_tokens),
       tokenMasked: maskToken(token, row.sites.platform),
@@ -920,7 +923,9 @@ export async function listAccountTokenModelsPage(tokenId: number, input: Account
     groupRatio: groupInfo?.rateMultiplier ?? null,
     stale: snapshotView.staleAccountIds.includes(row.accounts.id) || groups.length === 0,
     allowlistInvalid: allowlistPolicy.invalid,
-    modelStatus: record ? (record.status === 'ready' ? 'ready' : 'unavailable') : 'pending',
+    modelStatus: record
+      ? (record.status === 'ready' ? 'ready' : record.status === 'stale' ? 'stale' : 'unavailable')
+      : 'pending',
     modelFetchedAt: record?.fetchedAt ?? null,
     modelErrorMessage: record?.errorMessage ?? null,
     items,
