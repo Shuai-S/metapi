@@ -149,6 +149,8 @@ export const accountTokens = sqliteTable('account_tokens', {
   accountIdIdx: index('account_tokens_account_id_idx').on(table.accountId),
   accountEnabledIdx: index('account_tokens_account_enabled_idx').on(table.accountId, table.enabled),
   accountGroupRefIdx: index('account_tokens_account_group_ref_idx').on(table.accountId, table.groupRefId),
+  // MySQL 要求外键列上有以该列打头的索引，否则会隐式建一个同名索引，导致 schema parity 只在此方言漂移。
+  groupRefIdx: index('account_tokens_group_ref_idx').on(table.groupRefId),
   bindingStatusIdx: index('account_tokens_binding_status_idx').on(table.bindingStatus),
   enabledIdx: index('account_tokens_enabled_idx').on(table.enabled),
 }));

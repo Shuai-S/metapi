@@ -166,6 +166,21 @@ function buildForeignKeyClause(dialect: SqlDialect, foreignKey: SchemaContractFo
   return `FOREIGN KEY (${sourceColumns}) REFERENCES ${quoteIdentifier(dialect, foreignKey.referencedTable)}(${targetColumns})${onDelete}`;
 }
 
+function foreignKeyIdentity(foreignKey: SchemaContractForeignKey): string {
+  return [
+    foreignKey.table,
+    foreignKey.columns.join(','),
+    foreignKey.referencedTable,
+    foreignKey.referencedColumns.join(','),
+  ].join('|');
+}
+
+// SQLite 不支持给已存在的表追加外键（只能整表重建），因此仅 MySQL/Postgres 生成 ALTER 语句。
+function buildAddForeignKeyStatement(dialect: SqlDialect, foreignKey: SchemaContractForeignKey): string {
+  const constraintName = `fk_${foreignKey.table}_${foreignKey.columns.join('_')}`;
+  return `ALTER TABLE ${quoteIdentifier(dialect, foreignKey.table)} ADD CONSTRAINT ${quoteIdentifier(dialect, constraintName)} ${buildForeignKeyClause(dialect, foreignKey)}`;
+}
+
 function sortTableNamesForCreation(contract: SchemaContract): string[] {
   const ordered: string[] = [];
   const visited = new Set<string>();
@@ -422,6 +437,7 @@ export function generateUpgradeSql(
     .map((tableName) => buildCreateTableStatement(dialect, tableName, currentContract));
 
   const addColumnStatements: string[] = [];
+  const addedColumnKeys = new Set<string>();
   for (const tableName of currentTableNames) {
     if (!previousTableNames.has(tableName)) {
       continue;
@@ -433,6 +449,7 @@ export function generateUpgradeSql(
       if (previousColumns[columnName]) {
         continue;
       }
+      addedColumnKeys.add(`${tableName}.${columnName}`);
       addColumnStatements.push(buildAddColumnStatement(dialect, currentContract, tableName, columnName, column));
     }
   }
@@ -453,7 +470,30 @@ export function generateUpgradeSql(
     .sort((left, right) => left.name.localeCompare(right.name, 'en'))
     .map((index) => buildIndexStatement(dialect, index, currentContract, options));
 
-  const statements = [...addedTableStatements, ...addColumnStatements, ...uniqueStatements, ...indexStatements];
+  // 外键必须排在索引之后：MySQL 会在缺少可用索引时自动建一个隐式索引，导致 schema parity 漂移。
+  const previousForeignKeyIdentities = new Set(previousContract.foreignKeys.map(foreignKeyIdentity));
+  const foreignKeyStatements = dialect === 'sqlite'
+    ? []
+    : currentContract.foreignKeys
+      .filter((foreignKey) => previousTableNames.has(foreignKey.table))
+      .filter((foreignKey) => !previousForeignKeyIdentities.has(foreignKeyIdentity(foreignKey)))
+      // Postgres/sqlite 的单列外键随 ADD COLUMN 一起内联声明，再追加 ALTER 会重复建同名约束。
+      .filter((foreignKey) => !(
+        dialect !== 'mysql'
+        && foreignKey.columns.length === 1
+        && addedColumnKeys.has(`${foreignKey.table}.${foreignKey.columns[0]}`)
+      ))
+      .slice()
+      .sort((left, right) => foreignKeyIdentity(left).localeCompare(foreignKeyIdentity(right), 'en'))
+      .map((foreignKey) => buildAddForeignKeyStatement(dialect, foreignKey));
+
+  const statements = [
+    ...addedTableStatements,
+    ...addColumnStatements,
+    ...uniqueStatements,
+    ...indexStatements,
+    ...foreignKeyStatements,
+  ];
   if (statements.length === 0) {
     return `-- no schema changes detected for ${dialect}\n`;
   }

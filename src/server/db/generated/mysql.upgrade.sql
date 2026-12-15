@@ -25,7 +25,9 @@ CREATE INDEX `account_token_groups_account_status_idx` ON `account_token_groups`
 CREATE INDEX `account_token_groups_provision_state_idx` ON `account_token_groups` (`account_id`, `provision_state`(191));
 CREATE INDEX `account_tokens_account_group_ref_idx` ON `account_tokens` (`account_id`, `group_ref_id`);
 CREATE INDEX `account_tokens_binding_status_idx` ON `account_tokens` (`binding_status`(191));
+CREATE INDEX `account_tokens_group_ref_idx` ON `account_tokens` (`group_ref_id`);
 CREATE INDEX `accounts_credential_mode_idx` ON `accounts` (`credential_mode`(191));
 CREATE INDEX `insight_day_usage_day_access_idx` ON `insight_day_usage` (`local_day`(191), `access_type`(191));
 CREATE INDEX `proxy_logs_access_created_at_idx` ON `proxy_logs` (`access_type_snapshot`(191), `created_at`);
 CREATE INDEX `resource_identity_operations_resource_idx` ON `resource_identity_operations` (`resource_type`(191), `resource_id`);
+ALTER TABLE `account_tokens` ADD CONSTRAINT `fk_account_tokens_group_ref_id` FOREIGN KEY (`group_ref_id`) REFERENCES `account_token_groups`(`id`) ON DELETE NO ACTION;

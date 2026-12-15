@@ -1,0 +1,1 @@
+CREATE INDEX `account_tokens_group_ref_idx` ON `account_tokens` (`group_ref_id`);

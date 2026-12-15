@@ -25,6 +25,7 @@ CREATE INDEX "account_token_groups_account_status_idx" ON "account_token_groups"
 CREATE INDEX "account_token_groups_provision_state_idx" ON "account_token_groups" ("account_id", "provision_state");
 CREATE INDEX "account_tokens_account_group_ref_idx" ON "account_tokens" ("account_id", "group_ref_id");
 CREATE INDEX "account_tokens_binding_status_idx" ON "account_tokens" ("binding_status");
+CREATE INDEX "account_tokens_group_ref_idx" ON "account_tokens" ("group_ref_id");
 CREATE INDEX "accounts_credential_mode_idx" ON "accounts" ("credential_mode");
 CREATE INDEX "insight_day_usage_day_access_idx" ON "insight_day_usage" ("local_day", "access_type");
 CREATE INDEX "proxy_logs_access_created_at_idx" ON "proxy_logs" ("access_type_snapshot", "created_at");

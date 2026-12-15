@@ -207,7 +207,7 @@ describe('schema artifact generator', () => {
     expect(() => generateDialectArtifacts(current, previous)).toThrow(/non-additive schema diff/i);
   });
 
-  it('inlines single-column foreign keys when a column is added to an existing sqlite table', () => {
+  it('keeps single-column foreign keys when a column is added to an existing table', () => {
     const previousContract: SchemaContract = {
       tables: {
         account_tokens: {
@@ -264,6 +264,16 @@ describe('schema artifact generator', () => {
 
     const mysqlUpgrade = generateUpgradeSql('mysql', currentContract, previousContract);
     expect(mysqlUpgrade).toContain('ALTER TABLE `account_tokens` ADD COLUMN `group_ref_id` INT;');
-    expect(mysqlUpgrade).not.toContain('REFERENCES');
+    // MySQL 忽略 ADD COLUMN 里的内联 REFERENCES，必须单独补外键约束，否则升级库缺外键且 parity 漂移。
+    expect(mysqlUpgrade).toContain(
+      'ALTER TABLE `account_tokens` ADD CONSTRAINT `fk_account_tokens_group_ref_id` FOREIGN KEY (`group_ref_id`) REFERENCES `account_token_groups`(`id`)',
+    );
+
+    const postgresUpgrade = generateUpgradeSql('postgres', currentContract, previousContract);
+    expect(postgresUpgrade).toContain(
+      'ALTER TABLE "account_tokens" ADD COLUMN "group_ref_id" INTEGER REFERENCES "account_token_groups"("id")',
+    );
+    // PostgreSQL 已在 ADD COLUMN 内联外键，不能再追加同名约束。
+    expect(postgresUpgrade).not.toContain('ADD CONSTRAINT');
   });
 });

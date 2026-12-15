@@ -3095,6 +3095,14 @@
       "unique": false
     },
     {
+      "name": "account_tokens_group_ref_idx",
+      "table": "account_tokens",
+      "columns": [
+        "group_ref_id"
+      ],
+      "unique": false
+    },
+    {
       "name": "accounts_credential_mode_idx",
       "table": "accounts",
       "columns": [

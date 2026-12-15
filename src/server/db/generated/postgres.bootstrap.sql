@@ -63,6 +63,7 @@ CREATE INDEX "account_tokens_account_group_ref_idx" ON "account_tokens" ("accoun
 CREATE INDEX "account_tokens_account_id_idx" ON "account_tokens" ("account_id");
 CREATE INDEX "account_tokens_binding_status_idx" ON "account_tokens" ("binding_status");
 CREATE INDEX "account_tokens_enabled_idx" ON "account_tokens" ("enabled");
+CREATE INDEX "account_tokens_group_ref_idx" ON "account_tokens" ("group_ref_id");
 CREATE INDEX "accounts_credential_mode_idx" ON "accounts" ("credential_mode");
 CREATE INDEX "accounts_oauth_identity_idx" ON "accounts" ("oauth_provider", "oauth_account_key", "oauth_project_id");
 CREATE INDEX "accounts_oauth_provider_idx" ON "accounts" ("oauth_provider");
