@@ -262,6 +262,8 @@ export default function OwnSiteResources() {
     <div
       style={{
         display: inline ? 'flex' : 'grid',
+        // .toolbar 是 flex 容器，内层筛选条必须撑满，否则会被压成内容宽度、把状态筛选挤到下一行。
+        width: inline ? '100%' : undefined,
         flexWrap: inline ? 'wrap' : undefined,
         gap: 'var(--space-3)',
         alignItems: inline ? 'flex-end' : undefined,
