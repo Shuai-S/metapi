@@ -39,7 +39,7 @@ const SiteAnnouncements = lazy(() => import('./pages/SiteAnnouncements.js'));
 const CustomerBalances = lazy(() => import('./pages/CustomerBalances.js'));
 const Features = lazy(() => import('./pages/Features.js'));
 const OwnSites = lazy(() => import('./pages/ownSites/OwnSites.js'));
-const OwnSiteChannels = lazy(() => import('./pages/ownSites/OwnSiteChannels.js'));
+const OwnSiteResources = lazy(() => import('./pages/ownSites/OwnSiteChannels.js'));
 
 type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -482,7 +482,7 @@ export const SIDEBAR_GROUPS: SidebarGroup[] = [
         icon: <svg className="sidebar-item-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M3 21h18M5 21V8l7-4 7 4v13M9 21v-6h6v6" /></svg>,
         children: [
           { to: '/own-sites', label: '自营站点' },
-          { to: '/own-sites/channels', label: '本站渠道' },
+          { to: '/own-sites/resources', label: '本站资源' },
           { to: '/own-sites/balances', label: '客户余额' },
         ],
       },
@@ -967,7 +967,7 @@ function AppShell({ session }: { session: AuthSession }) {
                 <Route path="/sites" element={<Sites />} />
                 <Route path="/site-announcements" element={<SiteAnnouncements />} />
                 <Route path="/own-sites" element={<OwnSites />} />
-                <Route path="/own-sites/channels" element={<OwnSiteChannels />} />
+                <Route path="/own-sites/resources" element={<OwnSiteResources />} />
                 <Route path="/own-sites/balances" element={<CustomerBalances />} />
                 <Route path="/accounts" element={<Accounts />} />
                 <Route path="/accounts/tokens" element={<Accounts />} />

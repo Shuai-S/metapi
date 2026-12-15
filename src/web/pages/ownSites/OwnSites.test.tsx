@@ -4,11 +4,12 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { buttonByText, renderPage } from '../../test-utils/renderer.js';
 import OwnSites from './OwnSites.js';
 
-const { getSites, putCredential, deleteCredential, syncSite } = vi.hoisted(() => ({
+const { getSites, putCredential, deleteCredential, syncSite, verifyCredential } = vi.hoisted(() => ({
   getSites: vi.fn(),
   putCredential: vi.fn(),
   deleteCredential: vi.fn(),
   syncSite: vi.fn(),
+  verifyCredential: vi.fn(),
 }));
 
 vi.mock('../../api.js', () => ({
@@ -16,6 +17,7 @@ vi.mock('../../api.js', () => ({
     getSiteChannelSites: getSites,
     putSiteChannelCredential: putCredential,
     deleteSiteChannelCredential: deleteCredential,
+    verifySiteChannelCredential: verifyCredential,
     syncSiteChannelSite: syncSite,
   },
 }));
@@ -29,6 +31,8 @@ const sites = [
     credential: {
       authKind: 'new-api-pat',
       secretMasked: 'pat-****',
+      capabilities: { accountsRead: null, usersRead: true, channelsRead: true },
+      capabilityCheckedAt: '2026-12-15T08:00:00Z',
       status: 'verified',
       lastVerifiedAt: '2026-12-15T08:00:00Z',
       lastError: null,
@@ -47,6 +51,8 @@ const sites = [
     credential: {
       authKind: 'sub2api-admin-key',
       secretMasked: 'adm-****',
+      capabilities: { accountsRead: true, usersRead: true, channelsRead: false },
+      capabilityCheckedAt: '2026-12-15T08:10:00Z',
       status: 'verified',
       lastVerifiedAt: null,
       lastError: null,
@@ -96,9 +102,10 @@ beforeEach(() => {
     missing: 2,
     links: { linked: 4, suggested: 2, orphaned: 1 },
   });
+  verifyCredential.mockResolvedValue({});
 });
 
-it('桌面表格展示凭据状态与 sub2api 全文权限标记', async () => {
+it('桌面表格展示凭据状态与实测权限徽章', async () => {
   const page = await renderPage(<OwnSites />, '/own-sites');
   expect(page.querySelector('table')).not.toBeNull();
   const text = page.textContent ?? '';
@@ -106,9 +113,11 @@ it('桌面表格展示凭据状态与 sub2api 全文权限标记', async () => {
   expect(text).toContain('子站');
   expect(text).toContain('已验证');
   expect(text).toContain('未配置');
-  expect(text).toContain('全文权限');
+  expect(text).toContain('权限充足');
+  expect(text).toContain('权限受限');
+  expect(text).not.toContain('全文权限');
   // 权限长句与错误信息进 title，避免把表格列撑宽。
-  const hint = page.querySelector('[title*="full-access admin key"]');
+  const hint = page.querySelector('[title*="账号读取"]');
   expect(hint).not.toBeNull();
   expect(text).toContain('—');
 });
@@ -130,7 +139,7 @@ it('配置凭据弹窗提交凭据类型与密钥', async () => {
   await act(async () => {
     optionWithText(trigger?.parentElement as HTMLElement, 'sub2api admin key').click();
   });
-  expect(dialog?.textContent).toContain('全文权限 key');
+  expect(dialog?.textContent).toContain('权限由服务端实测');
   const secret = dialog?.querySelector<HTMLInputElement>('input[type="password"]');
   expect(secret).toBeTruthy();
   await act(async () => setInputValue(secret as HTMLInputElement, 'admin-key-123'));
@@ -189,5 +198,5 @@ it('手机端使用卡片展示站点', async () => {
   const page = await renderPage(<OwnSites />, '/own-sites');
   expect(page.querySelector('table')).toBeNull();
   expect(page.querySelectorAll('.mobile-card')).toHaveLength(3);
-  expect(page.textContent).toContain('全文权限');
+  expect(page.textContent).toContain('权限受限');
 });

@@ -300,11 +300,10 @@ function serializeForeignKey(foreignKey: SchemaContractForeignKey): string {
 // sites 唯一约束由 (platform, url) 改为 (role, platform, url)，因此旧索引必须被删除：
 // 自营站点与上游站点同平台同 URL 是合法场景，旧约束会直接拦下。
 // 迁移重放因此需要 trim 旧的重复站点数据，见 migrate.ts 的 deduplicateLegacySitesForUniqueIndex。
-interface DestructiveSchemaException {
-  kind: 'index' | 'unique';
-  name: string;
-  designRef: string;
-}
+type DestructiveSchemaException =
+  | { kind: 'index' | 'unique'; name: string; designRef: string }
+  // 列从 NOT NULL 放宽为 nullable：SQLite 由 drizzle 迁移整表重建，MySQL/Postgres 需要显式 DDL。
+  | { kind: 'column'; table: string; column: string; change: 'nullable'; designRef: string };
 
 const destructiveSchemaExceptions: readonly DestructiveSchemaException[] = [
   {
@@ -317,11 +316,35 @@ const destructiveSchemaExceptions: readonly DestructiveSchemaException[] = [
     name: 'sites_platform_url_unique',
     designRef: 'docs/plans/2026-12-15-upstream-rename-and-site-channels.md D11 (§5.3)',
   },
+  // 本站资源快照同时容纳 new-api 渠道与 sub2api 账号，两套 external_id 是不同自增空间，
+  // 旧 (site_id, external_id) 唯一约束会互相覆盖；改为 (site_id, entity_kind, external_id)。
+  {
+    kind: 'index',
+    name: 'site_channels_site_external_unique',
+    designRef: 'docs/plans/2026-12-15-own-sites-optimization.md D19/D20 (§4.3)',
+  },
+  {
+    kind: 'unique',
+    name: 'site_channels_site_external_unique',
+    designRef: 'docs/plans/2026-12-15-own-sites-optimization.md D19/D20 (§4.3)',
+  },
+  // 客户余额快照改按站点归属（P3/D23）：新快照只写 site_id，site_account_id 允许为空。
+  // 历史快照保留原归属，旧账密表不再有写入口，因此不需要改外键的级联语义。
+  {
+    kind: 'column',
+    table: 'customer_balance_snapshots',
+    column: 'site_account_id',
+    change: 'nullable',
+    designRef: 'docs/plans/2026-12-15-own-sites-optimization.md D23 (§5.3)',
+  },
 ];
 
-const destructiveSchemaExceptionViolations = new Set(
-  destructiveSchemaExceptions.map((exception) => `removed ${exception.kind} ${exception.name}`),
-);
+const destructiveSchemaExceptionViolations = new Set(destructiveSchemaExceptions.map((exception) => {
+  if (exception.kind === 'column') {
+    return `changed column ${exception.table}.${exception.column}`;
+  }
+  return `removed ${exception.kind} ${exception.name}`;
+}));
 
 // 例外允许的删除必须在升级 SQL 里真的落成 DROP，否则老库升级后旧唯一约束还在，
 // 「同一 URL 不同 role」依旧会被拦下。sqlite 交给 drizzle 迁移文件，这里不重复输出。
@@ -342,6 +365,25 @@ function buildDestructiveSchemaStatements(
   const emittedNames = new Set<string>();
 
   for (const exception of destructiveSchemaExceptions) {
+    if (exception.kind === 'column') {
+      const currentTable = currentContract.tables[exception.table];
+      const previousColumn = previousContract.tables[exception.table]?.columns?.[exception.column];
+      const currentColumn = currentTable?.columns?.[exception.column];
+      if (!previousColumn || !currentColumn || previousColumn.notNull === currentColumn.notNull) {
+        continue;
+      }
+      if (dialect === 'mysql') {
+        statements.push(
+          `ALTER TABLE ${quoteIdentifier('mysql', exception.table)} MODIFY COLUMN ${buildColumnDefinition('mysql', exception.column, currentColumn)}`,
+        );
+      } else {
+        statements.push(
+          `ALTER TABLE ${quoteIdentifier('postgres', exception.table)} ALTER COLUMN ${quoteIdentifier('postgres', exception.column)} DROP NOT NULL`,
+        );
+      }
+      continue;
+    }
+
     if (currentSchemaObjectNames.has(exception.name) || emittedNames.has(exception.name)) {
       continue;
     }

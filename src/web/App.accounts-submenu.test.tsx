@@ -93,7 +93,7 @@ const CONNECT_CHILDREN: Array<{ href: string; label: string }> = [
 
 const OWN_SITE_CHILDREN: Array<{ href: string; label: string }> = [
   { href: '/own-sites', label: '自营站点' },
-  { href: '/own-sites/channels', label: '本站渠道' },
+  { href: '/own-sites/resources', label: '本站资源' },
   { href: '/own-sites/balances', label: '客户余额' },
 ];
 
@@ -153,7 +153,7 @@ describe('侧栏单一真源', () => {
     expect(resolveSidebarChildren('/own-sites')?.map((child) => child.to)).toEqual(
       OWN_SITE_CHILDREN.map((child) => child.href),
     );
-    expect(resolveSidebarChildren('/own-sites/channels')?.map((child) => child.to)).toEqual(
+    expect(resolveSidebarChildren('/own-sites/resources')?.map((child) => child.to)).toEqual(
       OWN_SITE_CHILDREN.map((child) => child.href),
     );
     expect(resolveSidebarChildren('/own-sites/balances')?.map((child) => child.to)).toEqual(

@@ -40,6 +40,17 @@ export type SiteChannelRowView = {
   modelCount: number;
   keyMasked: string | null;
   billingMode: string | null;
+  platform: string | null;
+  accountType: string | null;
+  schedulable: boolean | null;
+  concurrency: number | null;
+  priority: number | null;
+  rateMultiplier: number | null;
+  cooldownUntil: string | null;
+  lastUsedAt: string | null;
+  modelsError: string | null;
+  modelsFetchedAt: string | null;
+  modelsFailedRounds: number;
   syncState: string;
   missingRounds: number;
   lastSeenAt: string | null;
@@ -151,6 +162,17 @@ function toChannelRowView(channel: ChannelRow, links: SiteChannelLinkView[]): Si
     modelCount: Number(channel.modelCount ?? 0),
     keyMasked: channel.keyMasked ?? null,
     billingMode: channel.billingMode ?? null,
+    platform: channel.platform ?? null,
+    accountType: channel.accountType ?? null,
+    schedulable: channel.schedulable ?? null,
+    concurrency: channel.concurrency ?? null,
+    priority: channel.priority ?? null,
+    rateMultiplier: channel.rateMultiplier ?? null,
+    cooldownUntil: channel.cooldownUntil ?? null,
+    lastUsedAt: channel.lastUsedAt ?? null,
+    modelsError: channel.modelsError ?? null,
+    modelsFetchedAt: channel.modelsFetchedAt ?? null,
+    modelsFailedRounds: Number(channel.modelsFailedRounds ?? 0),
     syncState: String(channel.syncState),
     missingRounds: Number(channel.missingRounds ?? 0),
     lastSeenAt: channel.lastSeenAt ?? null,

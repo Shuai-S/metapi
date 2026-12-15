@@ -4,21 +4,30 @@ import { errorMessage } from '../shared/errors.js';
 import { asNonEmptyString, isRecord, parseJsonSafe } from '../shared/values.js';
 import { withSiteRecordProxyRequestInit, type SiteProxyConfigLike } from './siteProxy.js';
 
-/** 本站渠道实体类型：new-api 是「渠道」，sub2api 是「账号类型」。 */
-export type SiteChannelEntityKind = 'channel' | 'account-type';
-export type SiteChannelSnapshotStatus = 'enabled' | 'disabled' | 'auto-disabled';
+/** 本站资源实体类型：new-api 是「渠道」，sub2api 是「账号」。 */
+export type SiteChannelEntityKind = 'channel' | 'account';
+export type SiteChannelSnapshotStatus = 'enabled' | 'disabled' | 'auto-disabled' | 'error' | 'expired';
 
-/** 上游渠道快照：两个平台解析后统一成这一个结构，落库侧不再写平台分支。 */
+/** 上游资源快照：两个平台解析后统一成这一个结构，落库侧不再写平台分支。 */
 export type SiteChannelSnapshot = {
   externalId: string;
   entityKind: SiteChannelEntityKind;
   name: string;
   status: SiteChannelSnapshotStatus;
   groups: string[];
-  models: string[];
+  /** null 表示本轮不更新模型清单（sub2api 账号模型按需逐账号拉取），落库时保留旧值。 */
+  models: string[] | null;
   keyMasked: string | null;
   billingMode: string | null;
   pricing: unknown;
+  platform: string | null;
+  accountType: string | null;
+  schedulable: boolean | null;
+  concurrency: number | null;
+  priority: number | null;
+  rateMultiplier: number | null;
+  cooldownUntil: string | null;
+  lastUsedAt: string | null;
   raw: unknown;
   upstreamUpdatedAt: string | null;
 };
@@ -57,7 +66,47 @@ export type SiteChannelFetchLike = (
   init?: UndiciRequestInit,
 ) => Promise<SiteChannelFetchResponse>;
 
-export type SiteChannelUpstreamErrorKind = 'unauthorized' | 'unreachable' | 'http' | 'malformed';
+export type SiteChannelUpstreamErrorKind =
+  | 'unauthorized'
+  | 'insufficient_permission'
+  | 'unreachable'
+  | 'http'
+  | 'malformed';
+
+/** 凭据实测能力：null 表示该平台不适用或未探测；布尔值表示上游实际允许/拒绝（403）。 */
+export type SiteCredentialCapabilities = {
+  accountsRead: boolean | null;
+  usersRead: boolean | null;
+  channelsRead: boolean | null;
+};
+
+export const EMPTY_SITE_CREDENTIAL_CAPABILITIES: SiteCredentialCapabilities = {
+  accountsRead: null,
+  usersRead: null,
+  channelsRead: null,
+};
+
+function nullableCapability(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+/** 解析落库的 capabilities JSON：字段缺失或类型不对一律当 null（未探测）。 */
+export function parseSiteCredentialCapabilities(payload: unknown): SiteCredentialCapabilities {
+  let value: unknown = payload;
+  if (typeof payload === 'string') {
+    try {
+      value = JSON.parse(payload);
+    } catch {
+      return { ...EMPTY_SITE_CREDENTIAL_CAPABILITIES };
+    }
+  }
+  if (!isRecord(value)) return { ...EMPTY_SITE_CREDENTIAL_CAPABILITIES };
+  return {
+    accountsRead: nullableCapability(value.accountsRead),
+    usersRead: nullableCapability(value.usersRead),
+    channelsRead: nullableCapability(value.channelsRead),
+  };
+}
 
 /** 上游失败：401/403 与网络失败必须分开，提示用户换密钥还是查代理。 */
 export class SiteChannelUpstreamError extends Error {
@@ -92,6 +141,10 @@ export type SiteChannelAdminAdapter = {
   listChannels(context: SiteChannelAdminContext): Promise<SiteChannelListResult>;
   /** 只读：验证凭据是否可用（只看第一页）。 */
   verifyCredential(context: SiteChannelAdminContext): Promise<void>;
+  /** 只读：逐能力探测（accounts/users/channels），403 记 false，401 直接抛 unauthorized。 */
+  probeCapabilities?(context: SiteChannelAdminContext): Promise<SiteCredentialCapabilities>;
+  /** 只读：逐实体拉模型清单；只有平台支持时才实现（new-api 列表已自带 models）。 */
+  fetchEntityModels?(context: SiteChannelAdminContext, externalId: string): Promise<string[]>;
 };
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -114,7 +167,11 @@ function authHeaders(context: SiteChannelAdminContext): Record<string, string> {
   throw new SiteChannelError('CAPABILITY_UNSUPPORTED', '暂不支持的凭据类型：' + context.authKind);
 }
 
-async function fetchUpstreamJson(context: SiteChannelAdminContext, path: string): Promise<unknown> {
+async function fetchUpstreamJson(
+  context: SiteChannelAdminContext,
+  path: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<unknown> {
   const baseUrl = trimBaseUrl(context.site.url);
   if (!baseUrl) {
     throw new SiteChannelError('CAPABILITY_UNSUPPORTED', '站点地址为空，无法访问上游');
@@ -123,7 +180,7 @@ async function fetchUpstreamJson(context: SiteChannelAdminContext, path: string)
   const timeoutMs = Math.max(1_000, Math.trunc(context.timeoutMs ?? REQUEST_TIMEOUT_MS));
   const options: UndiciRequestInit = {
     method: 'GET',
-    headers: { accept: 'application/json', ...authHeaders(context) },
+    headers: { accept: 'application/json', ...authHeaders(context), ...extraHeaders },
     signal: AbortSignal.timeout(timeoutMs),
   };
   const requestInit = withSiteRecordProxyRequestInit(context.site, options);
@@ -139,10 +196,17 @@ async function fetchUpstreamJson(context: SiteChannelAdminContext, path: string)
   } catch (error) {
     throw new SiteChannelUpstreamError('unreachable', '读取上游响应失败：' + errorMessage(error, '网络错误'));
   }
-  if (response.status === 401 || response.status === 403) {
+  if (response.status === 401) {
     throw new SiteChannelUpstreamError(
       'unauthorized',
       '上游拒绝了该凭据（HTTP ' + response.status + '），请确认密钥类型与权限',
+      response.status,
+    );
+  }
+  if (response.status === 403) {
+    throw new SiteChannelUpstreamError(
+      'insufficient_permission',
+      '凭据有效但未被授予该操作权限（HTTP 403）',
       response.status,
     );
   }
@@ -214,6 +278,38 @@ function parseEnvelopeData(payload: unknown, label: string): unknown {
   return payload.data ?? payload;
 }
 
+/** 单个只读探针：403 与明确的「路径/方法不存在」算 false，401 与网络错误继续向上抛。 */
+async function probeRead(
+  context: SiteChannelAdminContext,
+  path: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<boolean> {
+  try {
+    await fetchUpstreamJson(context, path, extraHeaders);
+    return true;
+  } catch (error) {
+    if (error instanceof SiteChannelUpstreamError) {
+      if (error.kind === 'insufficient_permission') return false;
+      if (error.kind === 'http' && [400, 404, 405, 422].includes(Number(error.httpStatus ?? 0))) {
+        return false;
+      }
+    }
+    throw error;
+  }
+}
+
+function newApiUserHeaders(adminUserId: string | null): Record<string, string> {
+  if (!adminUserId) return {};
+  return {
+    'New-Api-User': adminUserId,
+    'Veloera-User': adminUserId,
+    'voapi-user': adminUserId,
+    'User-id': adminUserId,
+    'Rix-Api-User': adminUserId,
+    'neo-api-user': adminUserId,
+  };
+}
+
 function extractItems(payload: unknown, label: string): { items: unknown[]; total: number | null } {
   const data = parseEnvelopeData(payload, label);
   if (Array.isArray(data)) return { items: data, total: data.length };
@@ -254,6 +350,14 @@ export function normalizeNewApiChannel(item: unknown): SiteChannelSnapshot {
     keyMasked: null,
     billingMode: null,
     pricing: null,
+    platform: null,
+    accountType: null,
+    schedulable: null,
+    concurrency: null,
+    priority: null,
+    rateMultiplier: null,
+    cooldownUntil: null,
+    lastUsedAt: null,
     raw: sortJsonValue(item),
     upstreamUpdatedAt: null,
   };
@@ -263,72 +367,84 @@ export function parseNewApiChannelPage(payload: unknown): { items: unknown[]; to
   return extractItems(payload, 'new-api');
 }
 
-function sub2ApiStatus(raw: unknown): SiteChannelSnapshotStatus {
+function sub2ApiAccountStatus(raw: unknown): SiteChannelSnapshotStatus {
   const text = String(raw ?? '').trim().toLowerCase();
   if (text === 'active' || text === 'enabled') return 'enabled';
   if (text === 'auto-disabled' || text === 'auto_disabled') return 'auto-disabled';
+  if (text === 'error') return 'error';
+  if (text === 'expired') return 'expired';
   return 'disabled';
 }
 
-function sub2ApiPricing(item: Record<string, unknown>): unknown {
-  const entries = Array.isArray(item.model_pricing) ? item.model_pricing : [];
-  if (entries.length === 0) return null;
-  const normalized = entries.filter(isRecord).map((entry) => ({
-    platform: asNonEmptyString(entry.platform) || null,
-    models: normalizedModels(splitList(entry.models)),
-    billingMode: asNonEmptyString(entry.billing_mode) || null,
-    inputPrice: Number.isFinite(Number(entry.input_price)) ? Number(entry.input_price) : null,
-    outputPrice: Number.isFinite(Number(entry.output_price)) ? Number(entry.output_price) : null,
-    cacheWritePrice: Number.isFinite(Number(entry.cache_write_price)) ? Number(entry.cache_write_price) : null,
-    cacheReadPrice: Number.isFinite(Number(entry.cache_read_price)) ? Number(entry.cache_read_price) : null,
-    perRequestPrice: Number.isFinite(Number(entry.per_request_price)) ? Number(entry.per_request_price) : null,
-  }));
-  return normalized.length > 0 ? normalized : null;
+function nullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
-function sub2ApiModels(item: Record<string, unknown>): string[] {
-  const pricing = sub2ApiPricing(item);
-  const fromPricing = Array.isArray(pricing)
-    ? pricing.flatMap((entry) => (isRecord(entry) ? splitList(entry.models) : []))
-    : [];
-  if (fromPricing.length > 0) return normalizedModels(fromPricing);
-  const mapping = isRecord(item.model_mapping) ? item.model_mapping : {};
-  const mapped: string[] = [];
-  for (const platformMap of Object.values(mapping)) {
-    if (!isRecord(platformMap)) continue;
-    for (const target of Object.values(platformMap)) {
-      const text = String(target ?? '').trim();
-      if (text) mapped.push(text);
-    }
-  }
-  return normalizedModels(mapped);
+function nullableBoolean(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
 }
 
-export function normalizeSub2ApiChannel(item: unknown): SiteChannelSnapshot {
+/** 冷却到期时间：优先临时不可调度，其次过载保护；rate_limited_at 只是起点，不能当到期时间。 */
+function sub2ApiCooldownUntil(item: Record<string, unknown>): string | null {
+  return asNonEmptyString(item.temp_unschedulable_until)
+    || asNonEmptyString(item.overload_until)
+    || null;
+}
+
+export function normalizeSub2ApiAccount(item: unknown): SiteChannelSnapshot {
   if (!isRecord(item)) {
-    throw new SiteChannelUpstreamError('malformed', 'sub2api 渠道条目不是对象');
+    throw new SiteChannelUpstreamError('malformed', 'sub2api 账号条目不是对象');
   }
   const externalId = String(item.id ?? '').trim();
   if (!externalId) {
-    throw new SiteChannelUpstreamError('malformed', 'sub2api 渠道条目缺少 id');
+    throw new SiteChannelUpstreamError('malformed', 'sub2api 账号条目缺少 id');
   }
   return {
     externalId,
-    entityKind: 'account-type',
-    name: asNonEmptyString(item.name) || '渠道 ' + externalId,
-    status: sub2ApiStatus(item.status),
+    entityKind: 'account',
+    name: asNonEmptyString(item.name) || '账号 ' + externalId,
+    status: sub2ApiAccountStatus(item.status),
     groups: splitList(item.group_ids),
-    models: sub2ApiModels(item),
+    models: null,
     keyMasked: null,
-    billingMode: asNonEmptyString(item.billing_model_source) || null,
-    pricing: sub2ApiPricing(item),
+    billingMode: null,
+    pricing: null,
+    platform: asNonEmptyString(item.platform) || null,
+    accountType: asNonEmptyString(item.type) || null,
+    schedulable: nullableBoolean(item.schedulable),
+    concurrency: nullableNumber(item.concurrency),
+    priority: nullableNumber(item.priority),
+    rateMultiplier: nullableNumber(item.rate_multiplier),
+    cooldownUntil: sub2ApiCooldownUntil(item),
+    lastUsedAt: asNonEmptyString(item.last_used_at) || null,
     raw: sortJsonValue(item),
     upstreamUpdatedAt: asNonEmptyString(item.updated_at) || null,
   };
 }
 
-export function parseSub2ApiChannelPage(payload: unknown): { items: unknown[]; total: number | null } {
-  return extractItems(payload, 'sub2api');
+export function parseSub2ApiAccountPage(payload: unknown): { items: unknown[]; total: number | null } {
+  return extractItems(payload, 'sub2api 账号');
+}
+
+/** sub2api 账号模型接口 data 是模型对象数组（通常是 {id, type, display_name}）。 */
+export function parseSub2ApiAccountModels(payload: unknown): string[] {
+  const data = parseEnvelopeData(payload, 'sub2api 账号模型');
+  const items = Array.isArray(data)
+    ? data
+    : (isRecord(data) && Array.isArray(data.models) ? data.models as unknown[] : []);
+  const models: string[] = [];
+  for (const item of items) {
+    if (typeof item === 'string') {
+      models.push(item);
+      continue;
+    }
+    if (!isRecord(item)) continue;
+    const id = asNonEmptyString(item.id) || asNonEmptyString(item.model) || asNonEmptyString(item.name);
+    if (id) models.push(id);
+  }
+  return normalizedModels(models);
 }
 
 function createNewApiAdapter(): SiteChannelAdminAdapter {
@@ -355,32 +471,75 @@ function createNewApiAdapter(): SiteChannelAdminAdapter {
       const payload = await fetchUpstreamJson(context, '/api/channel/?p=1&page_size=1');
       parseNewApiChannelPage(payload);
     },
+    async probeCapabilities(context) {
+      let adminUserId: string | null = null;
+      try {
+        const selfPayload = await fetchUpstreamJson(context, '/api/user/self');
+        const self = parseEnvelopeData(selfPayload, 'new-api 当前用户');
+        if (isRecord(self)) {
+          // new-api 的 /api/user/self 用数字 id；旧版本可能是字符串，两种都接受。
+          adminUserId = typeof self.id === 'number'
+            ? String(self.id)
+            : asNonEmptyString(self.id) || null;
+          const role = Number(self.role);
+          if (Number.isFinite(role) && role < 10) {
+            throw new SiteChannelError('CREDENTIAL_NOT_ADMIN', '该 New API 凭据对应的账号不是管理员', 403);
+          }
+        }
+      } catch (error) {
+        if (error instanceof SiteChannelUpstreamError && error.kind === 'unauthorized') throw error;
+        if (error instanceof SiteChannelError) throw error;
+        // 其它失败不阻断整体探测：users 探针需要 New-Api-User，拿不到 id 时保持 null。
+        adminUserId = null;
+      }
+      const channelsRead = await probeRead(context, '/api/channel/?p=1&page_size=1');
+      const usersRead = adminUserId
+        ? await probeRead(context, '/api/user/?p=1&page_size=1', newApiUserHeaders(adminUserId))
+        : null;
+      return { accountsRead: null, usersRead, channelsRead };
+    },
   };
 }
 
 function createSub2ApiAdapter(): SiteChannelAdminAdapter {
   return {
     platform: 'sub2api',
-    entityKind: 'account-type',
+    entityKind: 'account',
     async listChannels(context) {
       const channels: SiteChannelSnapshot[] = [];
       let total: number | null = null;
       for (let page = 1; page <= MAX_PAGES; page += 1) {
         const payload = await fetchUpstreamJson(
           context,
-          '/api/v1/admin/channels?page=' + page + '&page_size=' + PAGE_SIZE,
+          '/api/v1/admin/accounts?page=' + page + '&page_size=' + PAGE_SIZE + '&lite=1',
         );
-        const parsed = parseSub2ApiChannelPage(payload);
+        const parsed = parseSub2ApiAccountPage(payload);
         if (parsed.total !== null) total = parsed.total;
-        for (const item of parsed.items) channels.push(normalizeSub2ApiChannel(item));
+        for (const item of parsed.items) channels.push(normalizeSub2ApiAccount(item));
         if (parsed.items.length < PAGE_SIZE) break;
         if (total !== null && channels.length >= total) break;
       }
-      return { entityKind: 'account-type', channels, total: total ?? channels.length };
+      return { entityKind: 'account', channels, total: total ?? channels.length };
     },
     async verifyCredential(context) {
-      const payload = await fetchUpstreamJson(context, '/api/v1/admin/channels?page=1&page_size=1');
-      parseSub2ApiChannelPage(payload);
+      const payload = await fetchUpstreamJson(context, '/api/v1/admin/accounts?page=1&page_size=1&lite=1');
+      parseSub2ApiAccountPage(payload);
+    },
+    async probeCapabilities(context) {
+      const accountsRead = await probeRead(context, '/api/v1/admin/accounts?page=1&page_size=1&lite=1');
+      const usersRead = await probeRead(
+        context,
+        '/api/v1/admin/users?page=1&page_size=1&include_subscriptions=false&sort_by=created_at&sort_order=desc',
+      );
+      const channelsRead = await probeRead(context, '/api/v1/admin/channels?page=1&page_size=1');
+      return { accountsRead, usersRead, channelsRead };
+    },
+    async fetchEntityModels(context, externalId) {
+      const payload = await fetchUpstreamJson(
+        { ...context, timeoutMs: Math.min(context.timeoutMs ?? 10_000, 10_000) },
+        '/api/v1/admin/accounts/' + encodeURIComponent(externalId) + '/models',
+      );
+      return parseSub2ApiAccountModels(payload);
     },
   };
 }

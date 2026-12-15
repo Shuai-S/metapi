@@ -22,7 +22,7 @@ const AUTH_KIND_OPTIONS = [
   {
     value: 'sub2api-admin-key',
     label: 'sub2api admin key',
-    description: '站点为 sub2api 时使用，仅支持全文权限 admin key。',
+    description: '站点为 sub2api 时使用；保存后实测账号、用户与渠道的只读权限。',
   },
 ];
 
@@ -43,8 +43,6 @@ export default function CredentialModal({ site, saving, onClose, onSubmit, onReq
     if (!trimmed) return;
     onSubmit({ authKind, secret: trimmed });
   };
-
-  const fullAccess = authKind === 'sub2api-admin-key';
 
   return (
     <CenteredModal
@@ -82,11 +80,11 @@ export default function CredentialModal({ site, saving, onClose, onSubmit, onReq
             aria-label={tr('凭据类型')}
           />
         </div>
-        {fullAccess ? (
-          <div className="alert alert-error">
-            <strong>{tr('全文权限 key')}</strong>
+        {authKind === 'sub2api-admin-key' ? (
+          <div className="alert alert-info">
+            <strong>{tr('权限由服务端实测')}</strong>
             <div style={{ marginTop: 'var(--space-1)' }}>
-              {tr('上游未提供细粒度渠道权限，只能用 full-access admin key。该 key 可读写整个 sub2api 实例，请妥善保管。')}
+              {tr('保存后会自动探测账号、用户与渠道的只读权限；读不到的项会显示「权限受限」。')}
             </div>
           </div>
         ) : null}

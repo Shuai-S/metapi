@@ -822,6 +822,46 @@
         }
       }
     },
+    "customer_balance_site_states": {
+      "columns": {
+        "id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": true
+        },
+        "site_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "last_synced_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "last_error": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "consecutive_failures": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "updated_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        }
+      }
+    },
     "customer_balance_snapshot_users": {
       "columns": {
         "id": {
@@ -926,7 +966,7 @@
         },
         "site_account_id": {
           "logicalType": "integer",
-          "notNull": true,
+          "notNull": false,
           "defaultValue": null,
           "primaryKey": false
         },
@@ -2485,6 +2525,18 @@
           "notNull": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
+        },
+        "capabilities": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "capability_checked_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
         }
       }
     },
@@ -2854,6 +2906,78 @@
           "logicalType": "datetime",
           "notNull": false,
           "defaultValue": "datetime('now')",
+          "primaryKey": false
+        },
+        "platform": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "account_type": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "schedulable": {
+          "logicalType": "integer",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "concurrency": {
+          "logicalType": "integer",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "priority": {
+          "logicalType": "integer",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "rate_multiplier": {
+          "logicalType": "real",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "cooldown_until": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "last_used_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "models_fetched_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "models_attempted_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "models_error": {
+          "logicalType": "json",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "models_failed_rounds": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
           "primaryKey": false
         }
       }
@@ -3580,6 +3704,22 @@
       "unique": true
     },
     {
+      "name": "customer_balance_site_states_last_synced_at_idx",
+      "table": "customer_balance_site_states",
+      "columns": [
+        "last_synced_at"
+      ],
+      "unique": false
+    },
+    {
+      "name": "customer_balance_site_states_site_unique",
+      "table": "customer_balance_site_states",
+      "columns": [
+        "site_id"
+      ],
+      "unique": true
+    },
+    {
       "name": "customer_balance_snapshot_users_snapshot_balance_idx",
       "table": "customer_balance_snapshot_users",
       "columns": [
@@ -4162,10 +4302,11 @@
       "unique": false
     },
     {
-      "name": "site_channels_site_external_unique",
+      "name": "site_channels_site_entity_external_unique",
       "table": "site_channels",
       "columns": [
         "site_id",
+        "entity_kind",
         "external_id"
       ],
       "unique": true
@@ -4355,6 +4496,13 @@
       ]
     },
     {
+      "name": "customer_balance_site_states_site_unique",
+      "table": "customer_balance_site_states",
+      "columns": [
+        "site_id"
+      ]
+    },
+    {
       "name": "customer_balance_snapshot_users_snapshot_user_unique",
       "table": "customer_balance_snapshot_users",
       "columns": [
@@ -4474,10 +4622,11 @@
       ]
     },
     {
-      "name": "site_channels_site_external_unique",
+      "name": "site_channels_site_entity_external_unique",
       "table": "site_channels",
       "columns": [
         "site_id",
+        "entity_kind",
         "external_id"
       ]
     },
@@ -4603,6 +4752,17 @@
     },
     {
       "table": "customer_balance_site_accounts",
+      "columns": [
+        "site_id"
+      ],
+      "referencedTable": "sites",
+      "referencedColumns": [
+        "id"
+      ],
+      "onDelete": "CASCADE"
+    },
+    {
+      "table": "customer_balance_site_states",
       "columns": [
         "site_id"
       ],

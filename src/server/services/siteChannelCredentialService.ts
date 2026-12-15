@@ -5,11 +5,14 @@ import { errorMessage } from '../shared/errors.js';
 import { maskSecret } from '../shared/values.js';
 import { decryptSecret, encryptSecret } from './accountCredentialService.js';
 import {
+  EMPTY_SITE_CREDENTIAL_CAPABILITIES,
   SiteChannelError,
   SiteChannelUpstreamError,
+  parseSiteCredentialCapabilities,
   resolveSiteChannelAdminAdapter,
   type SiteChannelAdminAdapter,
   type SiteChannelAdminSite,
+  type SiteCredentialCapabilities,
 } from './siteChannelAdminAdapter.js';
 
 export type SiteChannelCredentialStatus = 'verified' | 'unverified' | 'invalid';
@@ -18,6 +21,8 @@ export type SiteChannelCredentialView = {
   authKind: string;
   secretMasked: string;
   scopes: string | null;
+  capabilities: SiteCredentialCapabilities;
+  capabilityCheckedAt: string | null;
   status: SiteChannelCredentialStatus;
   lastVerifiedAt: string | null;
   lastError: string | null;
@@ -68,6 +73,10 @@ function toCredentialView(row: CredentialRow): SiteChannelCredentialView {
     authKind: String(row.authKind),
     secretMasked: String(row.secretMasked),
     scopes: row.scopes ?? null,
+    capabilities: row.capabilities
+      ? parseSiteCredentialCapabilities(row.capabilities)
+      : { ...EMPTY_SITE_CREDENTIAL_CAPABILITIES },
+    capabilityCheckedAt: row.capabilityCheckedAt ?? null,
     status: (row.status as SiteChannelCredentialStatus) ?? 'unverified',
     lastVerifiedAt: row.lastVerifiedAt ?? null,
     lastError: row.lastError ?? null,
@@ -134,7 +143,13 @@ async function writeCredentialRow(input: {
 
 async function updateCredentialState(
   siteId: number,
-  input: { status: SiteChannelCredentialStatus; lastError: string | null; verifiedAt?: string | null },
+  input: {
+    status: SiteChannelCredentialStatus;
+    lastError: string | null;
+    verifiedAt?: string | null;
+    capabilities?: SiteCredentialCapabilities | null;
+    capabilityCheckedAt?: string | null;
+  },
 ): Promise<void> {
   await db
     .update(schema.siteAdminCredentials)
@@ -142,21 +157,33 @@ async function updateCredentialState(
       status: input.status,
       lastError: input.lastError,
       ...(input.verifiedAt !== undefined ? { lastVerifiedAt: input.verifiedAt } : {}),
+      ...(input.capabilities !== undefined
+        ? { capabilities: input.capabilities ? JSON.stringify(input.capabilities) : null }
+        : {}),
+      ...(input.capabilityCheckedAt !== undefined
+        ? { capabilityCheckedAt: input.capabilityCheckedAt }
+        : {}),
       updatedAt: nowIso(),
     })
     .where(eq(schema.siteAdminCredentials.siteId, siteId))
     .run();
 }
 
-/** 用已存凭据跑一次只读校验：历史成功不被网络失败降级，401/403 直接标 invalid。 */
+/** 用已存凭据跑一次只读校验：401 标 invalid；403 只记能力 false；网络失败不降级已 verified 的凭据。 */
 export async function verifySiteCredential(siteId: number): Promise<SiteChannelCredentialView> {
   const session = await requireSiteChannelAdminSession(siteId);
+  let capabilities: SiteCredentialCapabilities | null = null;
   try {
-    await session.adapter.verifyCredential({
+    const context = {
       site: session.site,
       authKind: session.authKind,
       secret: session.secret,
-    });
+    };
+    if (session.adapter.probeCapabilities) {
+      capabilities = await session.adapter.probeCapabilities(context);
+    } else {
+      await session.adapter.verifyCredential(context);
+    }
   } catch (error) {
     const message = errorMessage(error, '凭据校验失败');
     const isUnauthorized = error instanceof SiteChannelUpstreamError && error.kind === 'unauthorized';
@@ -165,6 +192,8 @@ export async function verifySiteCredential(siteId: number): Promise<SiteChannelC
     await updateCredentialState(siteId, {
       status: isUnauthorized ? 'invalid' : (downgrade ? 'unverified' : 'verified'),
       lastError: message,
+      ...(capabilities ? { capabilities } : {}),
+      capabilityCheckedAt: nowIso(),
     });
     if (isUnauthorized) {
       throw new SiteChannelError('CREDENTIAL_INVALID', message, 409);
@@ -173,7 +202,18 @@ export async function verifySiteCredential(siteId: number): Promise<SiteChannelC
     if (!row) throw new SiteChannelError('CREDENTIAL_MISSING', '站点尚未配置管理凭据', 409);
     return toCredentialView(row);
   }
-  await updateCredentialState(siteId, { status: 'verified', lastError: null, verifiedAt: nowIso() });
+  const anyCapabilityAllowed = capabilities
+    ? Object.values(capabilities).some((value) => value === true)
+    : true;
+  await updateCredentialState(siteId, {
+    status: anyCapabilityAllowed ? 'verified' : 'unverified',
+    lastError: anyCapabilityAllowed
+      ? null
+      : '凭据可用，但未探测到任何已授权的只读能力（accounts/users/channels 均被拒绝）',
+    verifiedAt: anyCapabilityAllowed ? nowIso() : undefined,
+    capabilities,
+    capabilityCheckedAt: nowIso(),
+  });
   const row = await getSiteCredentialRow(siteId);
   if (!row) throw new SiteChannelError('CREDENTIAL_MISSING', '站点尚未配置管理凭据', 409);
   return toCredentialView(row);
@@ -206,7 +246,8 @@ export async function saveSiteCredential(
       400,
     );
   }
-  const scopes = adapter.platform === 'sub2api' ? 'full-access' : null;
+  // 不再按平台写死 full-access：权限以 probeCapabilities 实测结果为准（D22）。
+  const scopes = null;
   let secretCipher = '';
   try {
     secretCipher = encryptSecret(secret);

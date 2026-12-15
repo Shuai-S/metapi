@@ -5,20 +5,26 @@ import { buttonByText, renderPage, resizeViewport } from '../test-utils/renderer
 import CustomerBalances from './CustomerBalances.js';
 
 const { snapshot, sync } = vi.hoisted(() => ({ snapshot: vi.fn(), sync: vi.fn() }));
-const summary = { id: 10, totalUsers: 2, totalBalance: 5, activeUsers: 1, lowBalanceUsers: 1 };
+const summary = { id: 10, siteId: 1, totalUsers: 2, totalBalance: 5, activeUsers: 1, lowBalanceUsers: 1 };
 const users = [
   { id: 1, upstreamUserId: '100', username: 'Ada', groupName: 'basic', status: 'active', balance: -1, used: 2, quota: 1 },
   { id: 2, upstreamUserId: '101', username: 'Lin', groupName: 'pro', status: 'disabled', balance: 6, used: 7, quota: 13 },
 ];
 vi.mock('../api.js', () => ({
   api: {
-    getCustomerBalanceSites: async () => ({ sites: [] }),
-    getCustomerBalanceAccounts: async () => ({
-      accounts: [{ id: 1, siteName: 'Hub', latestSnapshot: summary }],
+    getCustomerBalanceSites: async () => ({
+      sites: [{
+        siteId: 1,
+        siteName: 'Hub',
+        siteUrl: 'https://hub.example.com',
+        platform: 'new-api',
+        credential: { status: 'verified', capabilities: { usersRead: true } },
+        latestSnapshot: summary,
+      }],
     }),
     getCustomerBalanceSnapshots: async () => ({ snapshots: [summary] }),
     getCustomerBalanceSnapshot: snapshot,
-    syncCustomerBalanceAccount: sync,
+    syncCustomerBalanceSite: sync,
   },
 }));
 

@@ -35,6 +35,10 @@ export type SiteChannelLinkCandidate = {
   name: string;
   rateMultiplier: number | null;
   models: string[];
+  /** 上游账号的 OAuth 平台（只有账号型上游分组才有）。 */
+  accountPlatform: string | null;
+  /** 上游账号凭据模式：auto/session/apikey。 */
+  accountCredentialMode: string | null;
 };
 
 type PriceRef = { input: number | null; output: number | null };
@@ -320,6 +324,112 @@ function buildReferencePriceMap(
   return map;
 }
 
+const PLATFORM_ALIASES: Record<string, string> = {
+  anthropic: 'claude',
+  'claude-code': 'claude',
+  'claude_code': 'claude',
+  gpt: 'openai',
+  codex: 'openai',
+  google: 'gemini',
+  'gemini-cli': 'gemini',
+  'gemini_cli': 'gemini',
+};
+
+function platformKey(value: unknown): string {
+  const text = String(value ?? '').trim().toLowerCase();
+  if (!text) return '';
+  return PLATFORM_ALIASES[text] ?? text;
+}
+
+function accountTypeKey(value: unknown): string {
+  const text = String(value ?? '').trim().toLowerCase();
+  if (!text) return '';
+  if (text.includes('apikey') || text.includes('api_key') || text.includes('api-key')) return 'apikey';
+  if (text.includes('oauth') || text.includes('session') || text.includes('setup')) return 'oauth';
+  return text;
+}
+
+function credentialModeToAccountType(value: unknown): string {
+  const text = String(value ?? '').trim().toLowerCase();
+  if (text === 'apikey') return 'apikey';
+  if (text === 'session') return 'oauth';
+  return '';
+}
+
+/** 账号型资源（sub2api）：分组名 55 / 模型 Jaccard 25·18·8 / 平台 15 / 类型 10。 */
+function scoreAccountCandidate(
+  channel: ChannelRow,
+  candidate: SiteChannelLinkCandidate,
+): ScoredCandidate {
+  const matchedBy: string[] = [];
+  const evidence: Record<string, unknown> = {};
+  let score = 0;
+
+  const name = nameScore(String(channel.name ?? ''), candidate.name || candidate.groupValue, candidate.siteName);
+  if (name.score > 0) {
+    const weighted = name.strategy === 'exact' ? 55 : 30;
+    score += weighted;
+    matchedBy.push('name');
+    evidence.name = { strategy: name.strategy, score: weighted, account: name.channel, group: name.group };
+  }
+
+  const groupModels = new Set(candidate.models.map(modelKey).filter(Boolean));
+  const models = accountModelScore(channelModels(channel), groupModels);
+  if (models.score > 0) {
+    score += models.score;
+    matchedBy.push('models');
+    evidence.models = {
+      jaccard: Number(models.jaccard.toFixed(4)),
+      matched: models.matched.slice(0, 20),
+      matchedCount: models.matched.length,
+      groupModelCount: groupModels.size,
+    };
+  }
+
+  const channelPlatform = platformKey(channel.platform);
+  const candidatePlatform = platformKey(candidate.accountPlatform);
+  if (channelPlatform && candidatePlatform && channelPlatform === candidatePlatform) {
+    score += 15;
+    matchedBy.push('platform');
+    evidence.platform = { value: channelPlatform };
+  }
+
+  const channelType = accountTypeKey(channel.accountType);
+  const candidateType = accountTypeKey(credentialModeToAccountType(candidate.accountCredentialMode));
+  if (channelType && candidateType && channelType === candidateType) {
+    score += 10;
+    matchedBy.push('type');
+    evidence.type = { value: channelType };
+  }
+
+  evidence.score = score;
+  evidence.matchedBy = matchedBy;
+  return { candidate, score, matchedBy: matchedBy.join('+'), evidence };
+}
+
+function accountModelScore(
+  channelModelList: string[],
+  groupModels: Set<string>,
+): { score: number; jaccard: number; matched: string[] } {
+  const channelSet = new Set<string>();
+  for (const item of channelModelList) {
+    const key = modelKey(item);
+    if (key) channelSet.add(key);
+  }
+  if (!channelSet.size || !groupModels.size) return { score: 0, jaccard: 0, matched: [] };
+  const matched: string[] = [];
+  for (const model of channelSet) {
+    if (groupModels.has(model)) matched.push(model);
+  }
+  const union = new Set<string>([...channelSet, ...groupModels]);
+  const jaccard = union.size ? matched.length / union.size : 0;
+  let score = 0;
+  if (jaccard >= 0.9) score = 25;
+  else if (jaccard >= 0.6) score = 18;
+  else if (matched.length > 0) score = 8;
+  return { score, jaccard, matched };
+}
+
 function scoreCandidate(
   channel: ChannelRow,
   ownSiteUrl: string,
@@ -327,6 +437,9 @@ function scoreCandidate(
   referencePrices: Map<string, PriceRef>,
   derivedBaselines: Map<string, PriceRef>,
 ): ScoredCandidate {
+  if (String(channel.entityKind) === 'account') {
+    return scoreAccountCandidate(channel, candidate);
+  }
   const matchedBy: string[] = [];
   const evidence: Record<string, unknown> = {};
   let score = 0;
@@ -415,9 +528,12 @@ async function loadCandidates(): Promise<{
       rateMultiplier: schema.accountTokenGroups.rateMultiplier,
       siteName: schema.sites.name,
       siteUrl: schema.sites.url,
+      accountPlatform: schema.accounts.oauthProvider,
+      accountCredentialMode: schema.accounts.credentialMode,
     })
     .from(schema.accountTokenGroups)
     .innerJoin(schema.sites, eq(schema.sites.id, schema.accountTokenGroups.siteId))
+    .innerJoin(schema.accounts, eq(schema.accounts.id, schema.accountTokenGroups.accountId))
     .where(and(eq(schema.sites.role, 'upstream'), eq(schema.accountTokenGroups.status, 'active')))
     .all();
 
@@ -464,6 +580,8 @@ async function loadCandidates(): Promise<{
       name: String(row.name ?? ''),
       rateMultiplier: toFiniteNumber(row.rateMultiplier),
       models: groupModelMap.get(key) ?? [],
+      accountPlatform: row.accountPlatform ? String(row.accountPlatform) : null,
+      accountCredentialMode: row.accountCredentialMode ? String(row.accountCredentialMode) : null,
     });
   }
   return { activeGroupIds, candidatesByKey, aliasToKey };

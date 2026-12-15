@@ -42,7 +42,7 @@ function JsonBlock({ label, value }: { label: string; value: unknown }) {
   );
 }
 
-/** 渠道详情与关联管理：raw/pricing 只读展示，关联动作回写后由页面刷新列表。 */
+/** 资源（渠道/账号）详情与关联管理：raw/pricing 只读展示，关联动作回写后由页面刷新列表。 */
 export default function ChannelDetailModal({ siteId, channel, loading, onClose, onChanged }: ChannelDetailModalProps) {
   const toast = useToast();
   const [busyLinkId, setBusyLinkId] = useState<number | null>(null);
@@ -120,7 +120,7 @@ export default function ChannelDetailModal({ siteId, channel, loading, onClose, 
     <CenteredModal
       open={channel != null}
       onClose={onClose}
-      title={channel ? channel.name : tr('渠道详情')}
+      title={channel ? channel.name : tr('资源详情')}
       maxWidth={820}
       footer={(
         <div style={{ display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-2)' }}>
@@ -144,11 +144,30 @@ export default function ChannelDetailModal({ siteId, channel, loading, onClose, 
             <Field label={tr('计费模式')} value={channel.billingMode || '-'} />
             <Field label={tr('最近出现')} value={channel.lastSeenAt ? new Date(channel.lastSeenAt).toLocaleString() : '-'} />
             <Field label={tr('分组')} value={channel.groups.length > 0 ? channel.groups.join('、') : '-'} />
+            {channel.entityKind === 'account' ? (
+              <>
+                <Field label={tr('平台')} value={channel.platform || '-'} />
+                <Field label={tr('账号类型')} value={channel.accountType || '-'} />
+                <Field label={tr('并发')} value={channel.concurrency ?? '-'} />
+                <Field label={tr('优先级')} value={channel.priority ?? '-'} />
+                <Field label={tr('倍率')} value={channel.rateMultiplier != null ? channel.rateMultiplier + '×' : '-'} />
+                <Field label={tr('可调度')} value={channel.schedulable == null ? '-' : channel.schedulable ? tr('是') : tr('否')} />
+                <Field label={tr('冷却到期')} value={channel.cooldownUntil ? new Date(channel.cooldownUntil).toLocaleString() : '-'} />
+                <Field label={tr('最近使用')} value={channel.lastUsedAt ? new Date(channel.lastUsedAt).toLocaleString() : '-'} />
+                <Field label={tr('模型更新时间')} value={channel.modelsFetchedAt ? new Date(channel.modelsFetchedAt).toLocaleString() : '-'} />
+              </>
+            ) : null}
           </div>
+
+          {channel.entityKind === 'account' && channel.modelsError ? (
+            <div className="alert alert-warning">
+              {tr('账号模型拉取失败：') + channel.modelsError}
+            </div>
+          ) : null}
 
           {channel.syncState === 'missing' ? (
             <div className="alert alert-warning">
-              {tr('上游已删除：该渠道连续缺失') + ' ' + (channel.missingRounds || 0) + ' ' + tr('轮同步，仅保留本地快照。')}
+              {tr('上游已删除：该资源连续缺失') + ' ' + (channel.missingRounds || 0) + ' ' + tr('轮同步，仅保留本地快照。')}
             </div>
           ) : null}
 

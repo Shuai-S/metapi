@@ -81,7 +81,14 @@ import {
   startAccountTokenSyncScheduler,
   stopAccountTokenSyncScheduler,
 } from './services/accountTokenSyncScheduler.js';
-import { startSiteChannelSyncScheduler } from './services/siteChannelSyncScheduler.js';
+import {
+  startSiteChannelSyncScheduler,
+  stopSiteChannelSyncScheduler,
+} from './services/siteChannelSyncScheduler.js';
+import {
+  startCustomerBalanceSyncScheduler,
+  stopCustomerBalanceSyncScheduler,
+} from './services/customerBalanceSyncScheduler.js';
 import {
   backfillAccountTokenGroupCatalog,
   rebindAllAccountTokens,
@@ -319,6 +326,7 @@ backfillAccountTokenGroupCatalog()
 startAccountGroupModelRefreshScheduler();
 startAccountTokenSyncScheduler();
 startSiteChannelSyncScheduler();
+startCustomerBalanceSyncScheduler();
 startUpdateCenterPolling();
 startUsageAggregationProjectorScheduler();
 startAdminSnapshotWarmScheduler();
@@ -344,6 +352,8 @@ app.addHook('onClose', async () => {
   await stopAccountTokenGroupRefreshScheduler();
   await stopAccountGroupModelRefreshScheduler();
   await stopAccountTokenSyncScheduler();
+  await stopSiteChannelSyncScheduler();
+  await stopCustomerBalanceSyncScheduler();
   await stopOAuthLoopbackCallbackServers();
 });
 

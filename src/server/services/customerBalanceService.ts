@@ -1,48 +1,36 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { desc, eq, inArray } from 'drizzle-orm';
 import type { RequestInit as UndiciRequestInit } from 'undici';
 import { db, schema } from '../db/index.js';
 import { requireInsertedRowId } from '../db/insertHelpers.js';
-import {
-  decryptAccountPassword,
-  encryptAccountPassword,
-} from './accountCredentialService.js';
-import { getAdapter } from './platforms/index.js';
+import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
+import { errorMessage } from '../shared/errors.js';
+import { asTrimmedString, isRecord } from '../shared/values.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import { withSiteRecordProxyRequestInit } from './siteProxy.js';
-import { normalizePlatformAlias } from '../../shared/platformIdentity.js';
-import { isTokenExpiredError } from './alertRules.js';
-import { asTrimmedString } from '../shared/values.js';
+import {
+  SiteChannelError,
+  SiteChannelUpstreamError,
+} from './siteChannelAdminAdapter.js';
+import {
+  getOwnSiteOrThrow,
+  getSiteCredentialView,
+  markSiteCredentialInvalid,
+  markSiteCredentialVerified,
+  requireSiteChannelAdminSession,
+  type SiteChannelCredentialView,
+} from './siteChannelCredentialService.js';
 
 const LOW_BALANCE_THRESHOLD = 1;
 const MAX_SYNC_PAGES = 200;
 const MAX_PAGE_SIZE = 100;
+const REQUEST_TIMEOUT_MS = 15_000;
 
 type SiteRow = typeof schema.sites.$inferSelect;
-type SiteAccountRow = typeof schema.customerBalanceSiteAccounts.$inferSelect;
-
-class CustomerBalanceUpstreamError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
-    this.name = 'CustomerBalanceUpstreamError';
-  }
-}
-
-export type CustomerBalanceSiteAccountSummary = {
-  id: number;
-  siteId: number;
-  siteName: string;
-  siteUrl: string;
-  platform: string;
-  username: string;
-  lastSyncedAt: string | null;
-  lastError: string | null;
-  updatedAt: string | null;
-  latestSnapshot: CustomerBalanceSnapshotSummary | null;
-};
+type SiteStateRow = typeof schema.customerBalanceSiteStates.$inferSelect;
 
 export type CustomerBalanceSnapshotSummary = {
   id: number;
-  siteAccountId: number;
+  siteAccountId: number | null;
   siteId: number;
   platform: string;
   totalUsers: number;
@@ -52,6 +40,20 @@ export type CustomerBalanceSnapshotSummary = {
   negativeBalanceUsers: number;
   zeroBalanceUsers: number;
   createdAt: string | null;
+};
+
+/** 自营站点的客户余额视图：凭据来自 site_admin_credentials，不再有独立站点账号。 */
+export type CustomerBalanceSiteSummary = {
+  siteId: number;
+  siteName: string;
+  siteUrl: string;
+  platform: string;
+  siteStatus: string | null;
+  credential: SiteChannelCredentialView | null;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  consecutiveFailures: number;
+  latestSnapshot: CustomerBalanceSnapshotSummary | null;
 };
 
 export type CustomerBalanceUserRow = {
@@ -80,6 +82,8 @@ type PaginatedUsers = {
   total: number | null;
   hasMore: boolean;
 };
+
+type FetchHeaders = Record<string, string>;
 
 function normalizePlatform(platform: string | null | undefined): string {
   return normalizePlatformAlias(platform || '');
@@ -125,69 +129,77 @@ function parseTimestamp(value: unknown): string | null {
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : raw;
 }
 
-function normalizeCredentialToken(token: string): string {
-  return token.replace(/^Bearer\s+/i, '').trim();
+function trimBaseUrl(url: string): string {
+  return String(url || '').trim().replace(/\/+$/, '');
 }
 
-function normalizeHeaders(headers?: UndiciRequestInit['headers']): Record<string, string> {
-  const output: Record<string, string> = {};
-  if (!headers) return output;
-  if (Array.isArray(headers)) {
-    for (const [key, value] of headers) {
-      output[String(key)] = String(value);
-    }
-    return output;
-  }
-  const iterable = headers as { forEach?: (callback: (value: string, key: string) => void) => void };
-  if (typeof iterable.forEach === 'function') {
-    iterable.forEach((value, key) => {
-      output[String(key)] = String(value);
-    });
-    return output;
-  }
-  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
-    if (value === undefined || value === null) continue;
-    output[key] = String(value);
-  }
-  return output;
-}
-
-async function fetchJsonForSite<T>(
+async function fetchJson(
   site: SiteRow,
-  url: string,
-  options?: UndiciRequestInit,
-): Promise<T> {
+  path: string,
+  headers: FetchHeaders,
+): Promise<unknown> {
+  const baseUrl = trimBaseUrl(site.url);
+  if (!baseUrl) throw new SiteChannelError('SITE_URL_MISSING', '站点地址为空，无法同步客户余额', 400);
   const { fetch } = await import('undici');
-  const headers = {
-    'Content-Type': 'application/json',
-    ...normalizeHeaders(options?.headers),
+  const options: UndiciRequestInit = {
+    method: 'GET',
+    headers: { accept: 'application/json', 'content-type': 'application/json', ...headers },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   };
-  const response = await fetch(url, withSiteRecordProxyRequestInit(site, {
-    ...options,
-    body: options?.body ?? undefined,
-    headers,
-  }));
-  const text = await response.text();
+  let response;
+  try {
+    response = await fetch(baseUrl + path, withSiteRecordProxyRequestInit(site, options));
+  } catch (error) {
+    throw new SiteChannelUpstreamError(
+      'unreachable',
+      '无法访问上游站点：' + errorMessage(error, '网络错误'),
+    );
+  }
+  let text = '';
+  try {
+    text = await response.text();
+  } catch (error) {
+    throw new SiteChannelUpstreamError(
+      'unreachable',
+      '读取上游响应失败：' + errorMessage(error, '网络错误'),
+    );
+  }
+  if (response.status === 401) {
+    throw new SiteChannelUpstreamError('unauthorized', '上游拒绝了该凭据（HTTP 401），请重新配置自营站点凭据', 401);
+  }
+  if (response.status === 403) {
+    throw new SiteChannelUpstreamError(
+      'insufficient_permission',
+      '凭据有效但未被授予用户列表权限（HTTP 403）',
+      403,
+    );
+  }
   let payload: unknown = null;
-  if (text) {
+  if (text.trim()) {
     try {
       payload = JSON.parse(text);
     } catch {
-      payload = text;
+      payload = null;
     }
   }
   if (!response.ok) {
-    const message = typeof payload === 'object' && payload
-      ? asTrimmedScalarString((payload as { message?: unknown }).message)
-        || asTrimmedScalarString((payload as { error?: unknown }).error)
+    const message = isRecord(payload)
+      ? (asTrimmedScalarString(payload.message) || asTrimmedScalarString(payload.error))
       : '';
-    throw new CustomerBalanceUpstreamError(message || `HTTP ${response.status}`, response.status);
+    throw new SiteChannelUpstreamError(
+      'http',
+      message || '上游返回 HTTP ' + response.status,
+      response.status,
+    );
   }
-  return payload as T;
+  if (!text.trim()) throw new SiteChannelUpstreamError('malformed', '上游返回空响应体');
+  if (!isRecord(payload)) throw new SiteChannelUpstreamError('malformed', '上游响应不是 JSON 对象');
+  const failure = extractEnvelopeError(payload);
+  if (failure) throw new SiteChannelUpstreamError('http', failure);
+  return payload;
 }
 
-function unwrapEnvelope(payload: any): any {
-  if (!payload || typeof payload !== 'object') return payload;
+function unwrapEnvelope(payload: Record<string, unknown>): unknown {
   if (payload.success === true && Object.prototype.hasOwnProperty.call(payload, 'data')) {
     return payload.data;
   }
@@ -197,34 +209,44 @@ function unwrapEnvelope(payload: any): any {
   return payload;
 }
 
-function extractEnvelopeError(payload: any): string | null {
-  if (!payload || typeof payload !== 'object') return null;
+function extractEnvelopeError(payload: Record<string, unknown>): string | null {
   if (payload.success === false) {
     return asTrimmedScalarString(payload.message) || asTrimmedScalarString(payload.error) || '上游返回失败';
   }
   if (typeof payload.code === 'number' && payload.code !== 0) {
-    return asTrimmedScalarString(payload.message) || asTrimmedScalarString(payload.error) || `上游返回错误码 ${payload.code}`;
+    return asTrimmedScalarString(payload.message)
+      || asTrimmedScalarString(payload.error)
+      || '上游返回错误码 ' + payload.code;
   }
   return null;
 }
 
-function extractItemsAndTotal(payload: any): {
-  items: unknown[];
-  total: number | null;
-} {
-  const data = unwrapEnvelope(payload);
+function envelopeData(payload: unknown, label: string): unknown {
+  if (!isRecord(payload)) throw new SiteChannelUpstreamError('malformed', label + '响应不是对象');
+  const failure = extractEnvelopeError(payload);
+  if (failure) throw new SiteChannelUpstreamError('http', failure);
+  return unwrapEnvelope(payload);
+}
+
+function extractItemsAndTotal(payload: unknown): { items: unknown[]; total: number | null } {
+  const data = envelopeData(payload, '客户列表');
+  const record = isRecord(data) ? data : null;
   const candidates = [
-    data?.items,
-    data?.data?.items,
-    data?.users,
-    data?.data?.users,
-    data?.list,
-    data?.data?.list,
-    Array.isArray(data?.data) ? data.data : undefined,
+    record?.items,
+    record?.users,
+    record?.list,
+    isRecord(record?.data) ? record.data.items : undefined,
+    isRecord(record?.data) ? record.data.users : undefined,
+    isRecord(record?.data) ? record.data.list : undefined,
+    Array.isArray(record?.data) ? record.data : undefined,
     Array.isArray(data) ? data : undefined,
   ];
   const items = candidates.find((candidate) => Array.isArray(candidate)) as unknown[] | undefined;
-  const total = parseNumber(data?.total ?? data?.data?.total ?? payload?.total ?? payload?.data?.total);
+  const total = parseNumber(
+    record?.total
+      ?? (isRecord(record?.data) ? record.data.total : undefined)
+      ?? (isRecord(payload) ? payload.total : undefined),
+  );
   return {
     items: items || [],
     total: total != null && total >= 0 ? Math.trunc(total) : null,
@@ -263,52 +285,50 @@ function isActiveStatus(status: string | null): boolean {
 }
 
 function parseNewApiUser(raw: unknown): UpstreamCustomerUser | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const item = raw as Record<string, unknown>;
-  const id = asTrimmedScalarString(item.id) || asTrimmedScalarString(item.user_id);
+  if (!isRecord(raw)) return null;
+  const id = asTrimmedScalarString(raw.id) || asTrimmedScalarString(raw.user_id);
   if (!id) return null;
-  const balance = convertQuotaUnit(item.quota ?? item.remain_quota ?? item.balance);
-  const used = convertQuotaUnit(item.used_quota);
+  const balance = convertQuotaUnit(raw.quota ?? raw.remain_quota ?? raw.balance);
+  const used = convertQuotaUnit(raw.used_quota);
   const quota = roundMetric(balance + used);
   return {
     upstreamUserId: id,
-    username: asTrimmedScalarString(item.username) || null,
-    email: asTrimmedScalarString(item.email) || null,
-    displayName: asTrimmedScalarString(item.display_name) || null,
-    role: extractRole(item.role),
-    status: extractStatus(item.status),
+    username: asTrimmedScalarString(raw.username) || null,
+    email: asTrimmedScalarString(raw.email) || null,
+    displayName: asTrimmedScalarString(raw.display_name) || null,
+    role: extractRole(raw.role),
+    status: extractStatus(raw.status),
     balance,
     used,
     quota,
-    groupName: asTrimmedScalarString(item.group) || asTrimmedScalarString(item.group_name) || null,
-    createdAt: parseTimestamp(item.created_at),
-    lastActiveAt: parseTimestamp(item.last_login_at ?? item.last_active_at ?? item.last_used_at),
-    rawPayload: item,
+    groupName: asTrimmedScalarString(raw.group) || asTrimmedScalarString(raw.group_name) || null,
+    createdAt: parseTimestamp(raw.created_at),
+    lastActiveAt: parseTimestamp(raw.last_login_at ?? raw.last_active_at ?? raw.last_used_at),
+    rawPayload: raw,
   };
 }
 
 function parseSub2ApiUser(raw: unknown): UpstreamCustomerUser | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const item = raw as Record<string, unknown>;
-  const id = asTrimmedScalarString(item.id) || asTrimmedScalarString(item.user_id);
+  if (!isRecord(raw)) return null;
+  const id = asTrimmedScalarString(raw.id) || asTrimmedScalarString(raw.user_id);
   if (!id) return null;
-  const balance = roundMetric(Math.max(0, parseNumber(item.balance) ?? parseNumber(item.quota) ?? 0));
-  const used = roundMetric(Math.max(0, parseNumber(item.used) ?? parseNumber(item.used_balance) ?? 0));
-  const quota = roundMetric(Math.max(balance + used, parseNumber(item.total_balance) ?? 0));
+  const balance = roundMetric(Math.max(0, parseNumber(raw.balance) ?? parseNumber(raw.quota) ?? 0));
+  const used = roundMetric(Math.max(0, parseNumber(raw.used) ?? parseNumber(raw.used_balance) ?? 0));
+  const quota = roundMetric(Math.max(balance + used, parseNumber(raw.total_balance) ?? 0));
   return {
     upstreamUserId: id,
-    username: asTrimmedScalarString(item.username) || null,
-    email: asTrimmedScalarString(item.email) || null,
-    displayName: asTrimmedScalarString(item.display_name) || asTrimmedScalarString(item.nickname) || null,
-    role: extractRole(item.role),
-    status: extractStatus(item.status),
+    username: asTrimmedScalarString(raw.username) || null,
+    email: asTrimmedScalarString(raw.email) || null,
+    displayName: asTrimmedScalarString(raw.display_name) || asTrimmedScalarString(raw.nickname) || null,
+    role: extractRole(raw.role),
+    status: extractStatus(raw.status),
     balance,
     used,
     quota: quota || balance,
-    groupName: asTrimmedScalarString(item.group_name) || asTrimmedScalarString(item.group) || null,
-    createdAt: parseTimestamp(item.created_at),
-    lastActiveAt: parseTimestamp(item.last_active_at ?? item.last_used_at),
-    rawPayload: item,
+    groupName: asTrimmedScalarString(raw.group_name) || asTrimmedScalarString(raw.group) || null,
+    createdAt: parseTimestamp(raw.created_at),
+    lastActiveAt: parseTimestamp(raw.last_active_at ?? raw.last_used_at),
+    rawPayload: raw,
   };
 }
 
@@ -318,7 +338,6 @@ function calculateSummary(users: UpstreamCustomerUser[]) {
   let lowBalanceUsers = 0;
   let negativeBalanceUsers = 0;
   let zeroBalanceUsers = 0;
-
   for (const user of users) {
     if (isActiveStatus(user.status)) activeUsers += 1;
     totalBalance += user.balance;
@@ -326,7 +345,6 @@ function calculateSummary(users: UpstreamCustomerUser[]) {
     if (user.balance === 0) zeroBalanceUsers += 1;
     if (user.balance < LOW_BALANCE_THRESHOLD) lowBalanceUsers += 1;
   }
-
   return {
     totalUsers: users.length,
     activeUsers,
@@ -340,7 +358,7 @@ function calculateSummary(users: UpstreamCustomerUser[]) {
 function formatSnapshotSummary(row: typeof schema.customerBalanceSnapshots.$inferSelect): CustomerBalanceSnapshotSummary {
   return {
     id: row.id,
-    siteAccountId: row.siteAccountId,
+    siteAccountId: row.siteAccountId ?? null,
     siteId: row.siteId,
     platform: row.platform,
     totalUsers: row.totalUsers,
@@ -372,238 +390,49 @@ function formatUserRow(row: typeof schema.customerBalanceSnapshotUsers.$inferSel
   };
 }
 
-async function getLatestSnapshotByAccountIds(accountIds: number[]) {
-  const result = new Map<number, CustomerBalanceSnapshotSummary>();
-  if (accountIds.length === 0) return result;
-  const snapshots = await db.select()
-    .from(schema.customerBalanceSnapshots)
-    .where(inArray(schema.customerBalanceSnapshots.siteAccountId, accountIds))
-    .orderBy(desc(schema.customerBalanceSnapshots.createdAt))
-    .all();
-  for (const snapshot of snapshots) {
-    if (!result.has(snapshot.siteAccountId)) {
-      result.set(snapshot.siteAccountId, formatSnapshotSummary(snapshot));
-    }
-  }
-  return result;
+function authHeadersFor(platform: string, secret: string): FetchHeaders {
+  if (platform === 'new-api') return { authorization: 'Bearer ' + secret };
+  if (platform === 'sub2api') return { 'x-api-key': secret };
+  throw new SiteChannelError('CAPABILITY_UNSUPPORTED', '仅支持 New API 和 Sub2API 站点', 400);
 }
 
-async function loadSiteAndAccount(siteAccountId: number): Promise<{
-  account: SiteAccountRow;
-  site: SiteRow;
-}> {
-  const rows = await db.select()
-    .from(schema.customerBalanceSiteAccounts)
-    .innerJoin(schema.sites, eq(schema.customerBalanceSiteAccounts.siteId, schema.sites.id))
-    .where(eq(schema.customerBalanceSiteAccounts.id, siteAccountId))
-    .all();
-  if (!rows.length) throw new Error('客户余额站点账号不存在');
-  const account = rows[0].customer_balance_site_accounts;
-  const site = rows[0].sites;
-  if (!isSupportedCustomerBalancePlatform(site.platform)) {
-    throw new Error('仅支持 New API 和 Sub2API 站点');
-  }
-  return { account, site };
-}
-
-async function loginSiteAccount(site: SiteRow, account: SiteAccountRow): Promise<{
-  accessToken: string;
-  platformUserId: string | null;
-  tokenExpiresAt: number | null;
-}> {
-  const password = decryptAccountPassword(account.passwordCipher);
-  if (!password) throw new Error('管理员站点账号密码无法解密，请重新保存账号');
-  const adapter = getAdapter(site.platform);
-  if (!adapter) throw new Error('站点平台不支持登录');
-  const result = await adapter.login(site.url, account.username, password);
-  if (!result.success || !result.accessToken) {
-    throw new Error(result.message || '管理员站点账号登录失败');
-  }
+function newApiUserHeaders(adminUserId: string): FetchHeaders {
   return {
-    accessToken: normalizeCredentialToken(result.accessToken),
-    platformUserId: result.platformUserId ? String(result.platformUserId) : null,
-    tokenExpiresAt: typeof result.tokenExpiresAt === 'number'
-      && Number.isFinite(result.tokenExpiresAt)
-      && result.tokenExpiresAt > 0
-      ? Math.trunc(result.tokenExpiresAt)
-      : null,
+    'new-api-user': adminUserId,
+    'Veloera-User': adminUserId,
+    'voapi-user': adminUserId,
+    'User-id': adminUserId,
+    'Rix-Api-User': adminUserId,
+    'neo-api-user': adminUserId,
   };
 }
 
-async function persistSiteAccountLogin(
-  account: SiteAccountRow,
-  loginResult: Awaited<ReturnType<typeof loginSiteAccount>>,
-): Promise<string> {
-  const platformUserId = loginResult.platformUserId || account.platformUserId || null;
-  await db.update(schema.customerBalanceSiteAccounts)
-    .set({
-      accessToken: loginResult.accessToken,
-      platformUserId,
-      tokenExpiresAt: loginResult.tokenExpiresAt,
-      lastError: null,
-      updatedAt: new Date().toISOString(),
-    })
-    .where(eq(schema.customerBalanceSiteAccounts.id, account.id))
-    .run();
-  account.accessToken = loginResult.accessToken;
-  account.platformUserId = platformUserId;
-  account.tokenExpiresAt = loginResult.tokenExpiresAt;
-  return loginResult.accessToken;
-}
-
-async function ensureAccessToken(site: SiteRow, account: SiteAccountRow): Promise<string> {
-  const now = Date.now();
-  const existing = normalizeCredentialToken(account.accessToken || '');
-  const tokenExpiresAt = Number(account.tokenExpiresAt || 0);
-  const needsNewApiUserId = normalizePlatform(site.platform) === 'new-api' && !account.platformUserId;
-  if (existing && !needsNewApiUserId && (!tokenExpiresAt || tokenExpiresAt - now > 60_000)) {
-    return existing;
+async function resolveNewApiAdminUserId(site: SiteRow, secret: string): Promise<string> {
+  const payload = await fetchJson(site, '/api/user/self', authHeadersFor('new-api', secret));
+  const self = envelopeData(payload, 'new-api 当前用户');
+  if (!isRecord(self)) throw new SiteChannelError('CREDENTIAL_INVALID', '无法读取 New API 管理员身份', 409);
+  const role = parseNumber(self.role);
+  if (role != null && role < 10) {
+    throw new SiteChannelError('CREDENTIAL_NOT_ADMIN', '该 New API 凭据对应的账号不是管理员', 403);
   }
-  const loginResult = await loginSiteAccount(site, account);
-  return persistSiteAccountLogin(account, loginResult);
-}
-
-function shouldReloginCustomerBalance(error: unknown): boolean {
-  const status = Number((error as { status?: unknown } | null)?.status || 0);
-  const message = error instanceof Error ? error.message : String(error || '');
-  if (isTokenExpiredError({ status: status || undefined, message })) return true;
-
-  // New API may return this as a successful JSON envelope instead of HTTP 401.
-  const text = message.toLowerCase();
-  return (
-    text.includes('unauthorized')
-    || text.includes('not logged in')
-    || text.includes('not logged')
-    || text.includes('no access token provided')
-    || text.includes('未登录且未提供 access token')
-    || text.includes('new-api-user')
-  );
-}
-
-async function reloginCustomerBalanceSiteAccount(
-  site: SiteRow,
-  account: SiteAccountRow,
-  options?: { resetPlatformUserId?: boolean },
-): Promise<string> {
-  // Do not keep retrying a known-invalid session when the password was changed upstream.
-  await db.update(schema.customerBalanceSiteAccounts)
-    .set({
-      accessToken: null,
-      tokenExpiresAt: null,
-      ...(options?.resetPlatformUserId ? { platformUserId: null } : {}),
-      updatedAt: new Date().toISOString(),
-    })
-    .where(eq(schema.customerBalanceSiteAccounts.id, account.id))
-    .run();
-  account.accessToken = null;
-  account.tokenExpiresAt = null;
-  if (options?.resetPlatformUserId) account.platformUserId = null;
-  const loginResult = await loginSiteAccount(site, account);
-  return persistSiteAccountLogin(account, loginResult);
-}
-
-function isCookieToken(accessToken: string): boolean {
-  return accessToken.includes('=') || accessToken.includes(';') || /^session=/i.test(accessToken);
-}
-
-function authHeaders(accessToken: string): Record<string, string> {
-  const normalized = normalizeCredentialToken(accessToken);
-  if (isCookieToken(normalized)) return { Cookie: normalized };
-  return { Authorization: `Bearer ${normalized}` };
-}
-
-function extractLikelyUserIds(...values: Array<string | null | undefined>): string[] {
-  const ids: string[] = [];
-  const push = (value: unknown) => {
-    const parsed = Number.parseInt(String(value), 10);
-    if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 10_000_000) return;
-    const normalized = String(Math.trunc(parsed));
-    if (!ids.includes(normalized)) ids.push(normalized);
-  };
-
-  for (const value of values) {
-    const raw = String(value || '').trim();
-    if (!raw) continue;
-    for (const match of raw.matchAll(/\b(\d{1,8})\b/g)) {
-      push(match[1]);
-    }
-    for (const sessionMatch of raw.matchAll(/(?:^|;\s*)session=([^;]+)/gi)) {
-      try {
-        const decoded = Buffer.from(sessionMatch[1], 'base64').toString('utf8');
-        for (const match of decoded.matchAll(/\b(\d{1,8})\b/g)) {
-          push(match[1]);
-        }
-      } catch {}
-    }
-  }
-  return ids;
-}
-
-function newApiAdminHeaders(accessToken: string, userId?: string | null): Record<string, string> {
-  const headers: Record<string, string> = authHeaders(accessToken);
-  if (userId) {
-    headers['New-Api-User'] = userId;
-    headers['Veloera-User'] = userId;
-    headers['voapi-user'] = userId;
-    headers['User-id'] = userId;
-    headers['Rix-Api-User'] = userId;
-    headers['neo-api-user'] = userId;
-  }
-  return headers;
-}
-
-function sub2ApiAdminHeaders(accessToken: string): Record<string, string> {
-  return authHeaders(accessToken);
-}
-
-async function resolveNewApiAdminUserId(
-  site: SiteRow,
-  accessToken: string,
-  candidateUserIds: string[] = [],
-): Promise<string | null> {
-  let lastFailure: string | null = null;
-  const candidates = [null, ...candidateUserIds];
-  for (const candidateUserId of candidates) {
-    const payload = await fetchJsonForSite<any>(site, `${site.url}/api/user/self`, {
-      headers: candidateUserId
-        ? newApiAdminHeaders(accessToken, candidateUserId)
-        : authHeaders(accessToken),
-    });
-    const failure = extractEnvelopeError(payload);
-    if (failure) {
-      lastFailure = failure;
-      continue;
-    }
-    const data = unwrapEnvelope(payload);
-    const id = asTrimmedScalarString(data?.id);
-    const role = parseNumber(data?.role);
-    if (role != null && role < 10) {
-      throw new Error('该 New API 账号不是管理员');
-    }
-    return id || candidateUserId || null;
-  }
-  if (lastFailure) throw new Error(lastFailure);
-  return null;
+  const id = asTrimmedScalarString(self.id);
+  if (!id) throw new SiteChannelError('CREDENTIAL_INVALID', 'New API 管理员缺少用户 ID', 409);
+  return id;
 }
 
 async function fetchNewApiUsersPage(input: {
   site: SiteRow;
-  accessToken: string;
-  adminUserId: string | null;
+  secret: string;
+  adminUserId: string;
   page: number;
   pageSize: number;
 }): Promise<PaginatedUsers> {
-  const query = new URLSearchParams({
-    p: String(input.page),
-    page_size: String(input.pageSize),
-  });
-  const payload = await fetchJsonForSite<any>(
+  const query = new URLSearchParams({ p: String(input.page), page_size: String(input.pageSize) });
+  const payload = await fetchJson(
     input.site,
-    `${input.site.url}/api/user/?${query.toString()}`,
-    { headers: newApiAdminHeaders(input.accessToken, input.adminUserId) },
+    '/api/user/?' + query.toString(),
+    { ...authHeadersFor('new-api', input.secret), ...newApiUserHeaders(input.adminUserId) },
   );
-  const failure = extractEnvelopeError(payload);
-  if (failure) throw new Error(failure);
   const { items, total } = extractItemsAndTotal(payload);
   const users = items.map(parseNewApiUser).filter((item): item is UpstreamCustomerUser => !!item);
   return {
@@ -615,7 +444,7 @@ async function fetchNewApiUsersPage(input: {
 
 async function fetchSub2ApiUsersPage(input: {
   site: SiteRow;
-  accessToken: string;
+  secret: string;
   page: number;
   pageSize: number;
 }): Promise<PaginatedUsers> {
@@ -626,13 +455,11 @@ async function fetchSub2ApiUsersPage(input: {
     sort_by: 'created_at',
     sort_order: 'desc',
   });
-  const payload = await fetchJsonForSite<any>(
+  const payload = await fetchJson(
     input.site,
-    `${input.site.url}/api/v1/admin/users?${query.toString()}`,
-    { headers: sub2ApiAdminHeaders(input.accessToken) },
+    '/api/v1/admin/users?' + query.toString(),
+    authHeadersFor('sub2api', input.secret),
   );
-  const failure = extractEnvelopeError(payload);
-  if (failure) throw new Error(failure);
   const { items, total } = extractItemsAndTotal(payload);
   const users = items.map(parseSub2ApiUser).filter((item): item is UpstreamCustomerUser => !!item);
   return {
@@ -642,216 +469,110 @@ async function fetchSub2ApiUsersPage(input: {
   };
 }
 
-async function fetchAllUsers(
-  site: SiteRow,
-  account: SiteAccountRow,
-  accessToken: string,
-): Promise<UpstreamCustomerUser[]> {
-  const platform = normalizePlatform(site.platform);
-  const users: UpstreamCustomerUser[] = [];
+async function fetchAllUsers(site: SiteRow, platform: string, secret: string): Promise<UpstreamCustomerUser[]> {
   const pageSize = MAX_PAGE_SIZE;
-  const adminUserId = platform === 'new-api'
-    ? (account.platformUserId || await resolveNewApiAdminUserId(
-      site,
-      accessToken,
-      extractLikelyUserIds(account.platformUserId, account.username, accessToken),
-    ))
-    : null;
-  if (platform === 'new-api' && adminUserId && adminUserId !== account.platformUserId) {
-    account.platformUserId = adminUserId;
-    await db.update(schema.customerBalanceSiteAccounts)
-      .set({ platformUserId: adminUserId, updatedAt: new Date().toISOString() })
-      .where(eq(schema.customerBalanceSiteAccounts.id, account.id))
-      .run();
-  }
-
+  const adminUserId = platform === 'new-api' ? await resolveNewApiAdminUserId(site, secret) : null;
+  const users: UpstreamCustomerUser[] = [];
   for (let page = 1; page <= MAX_SYNC_PAGES; page += 1) {
     const pageResult = platform === 'new-api'
-      ? await fetchNewApiUsersPage({ site, accessToken, adminUserId, page, pageSize })
-      : await fetchSub2ApiUsersPage({ site, accessToken, page, pageSize });
+      ? await fetchNewApiUsersPage({ site, secret, adminUserId: adminUserId as string, page, pageSize })
+      : await fetchSub2ApiUsersPage({ site, secret, page, pageSize });
     users.push(...pageResult.users);
     if (!pageResult.hasMore) break;
   }
-
   return users;
 }
 
-export async function listCustomerBalanceSiteAccounts(): Promise<CustomerBalanceSiteAccountSummary[]> {
+async function getLatestSnapshotBySiteIds(siteIds: number[]): Promise<Map<number, CustomerBalanceSnapshotSummary>> {
+  const result = new Map<number, CustomerBalanceSnapshotSummary>();
+  if (siteIds.length === 0) return result;
   const rows = await db.select()
-    .from(schema.customerBalanceSiteAccounts)
-    .innerJoin(schema.sites, eq(schema.customerBalanceSiteAccounts.siteId, schema.sites.id))
+    .from(schema.customerBalanceSnapshots)
+    .where(inArray(schema.customerBalanceSnapshots.siteId, siteIds))
+    .orderBy(desc(schema.customerBalanceSnapshots.createdAt))
     .all();
-  const latestSnapshots = await getLatestSnapshotByAccountIds(
-    rows.map((row) => row.customer_balance_site_accounts.id),
-  );
-  return rows.map((row) => {
-    const account = row.customer_balance_site_accounts;
-    const site = row.sites;
-    return {
-      id: account.id,
+  for (const row of rows) {
+    if (!result.has(row.siteId)) result.set(row.siteId, formatSnapshotSummary(row));
+  }
+  return result;
+}
+
+async function readSiteStates(siteIds: number[]): Promise<Map<number, SiteStateRow>> {
+  if (siteIds.length === 0) return new Map<number, SiteStateRow>();
+  const rows = await db.select()
+    .from(schema.customerBalanceSiteStates)
+    .where(inArray(schema.customerBalanceSiteStates.siteId, siteIds))
+    .all();
+  return new Map(rows.map((row) => [row.siteId, row]));
+}
+
+async function writeSiteState(
+  siteId: number,
+  input: { lastSyncedAt?: string | null; lastError: string | null; consecutiveFailures: number },
+): Promise<void> {
+  const stamp = formatUtcSqlDateTime(new Date());
+  const existing = await db.select()
+    .from(schema.customerBalanceSiteStates)
+    .where(eq(schema.customerBalanceSiteStates.siteId, siteId))
+    .get();
+  if (existing) {
+    await db.update(schema.customerBalanceSiteStates)
+      .set({
+        ...(input.lastSyncedAt !== undefined ? { lastSyncedAt: input.lastSyncedAt } : {}),
+        lastError: input.lastError,
+        consecutiveFailures: input.consecutiveFailures,
+        updatedAt: stamp,
+      })
+      .where(eq(schema.customerBalanceSiteStates.siteId, siteId))
+      .run();
+    return;
+  }
+  await db.insert(schema.customerBalanceSiteStates)
+    .values({
+      siteId,
+      lastSyncedAt: input.lastSyncedAt ?? null,
+      lastError: input.lastError,
+      consecutiveFailures: input.consecutiveFailures,
+      updatedAt: stamp,
+    })
+    .run();
+}
+
+/** 站点列表：只列自营站点；凭据状态与最近快照都按 siteId 聚合。 */
+export async function listCustomerBalanceSites(): Promise<CustomerBalanceSiteSummary[]> {
+  const sites = await db.select()
+    .from(schema.sites)
+    .where(eq(schema.sites.role, 'own'))
+    .all();
+  const supported = sites.filter((site) => isSupportedCustomerBalancePlatform(site.platform));
+  const siteIds = supported.map((site) => site.id);
+  const [states, latestSnapshots] = await Promise.all([
+    readSiteStates(siteIds),
+    getLatestSnapshotBySiteIds(siteIds),
+  ]);
+  const summaries: CustomerBalanceSiteSummary[] = [];
+  for (const site of supported) {
+    const state = states.get(site.id);
+    summaries.push({
       siteId: site.id,
       siteName: site.name,
       siteUrl: site.url,
-      platform: site.platform,
-      username: account.username,
-      lastSyncedAt: account.lastSyncedAt,
-      lastError: account.lastError,
-      updatedAt: account.updatedAt,
-      latestSnapshot: latestSnapshots.get(account.id) || null,
-    };
-  });
+      platform: normalizePlatform(site.platform),
+      siteStatus: site.status ?? null,
+      credential: await getSiteCredentialView(site.id),
+      lastSyncedAt: state?.lastSyncedAt ?? null,
+      lastError: state?.lastError ?? null,
+      consecutiveFailures: Number(state?.consecutiveFailures ?? 0),
+      latestSnapshot: latestSnapshots.get(site.id) ?? null,
+    });
+  }
+  return summaries;
 }
 
-export async function upsertCustomerBalanceSiteAccount(input: {
-  siteId: number;
-  username: string;
-  password: string;
-}): Promise<CustomerBalanceSiteAccountSummary> {
-  const site = await db.select()
-    .from(schema.sites)
-    .where(eq(schema.sites.id, input.siteId))
-    .get();
-  if (!site) throw new Error('站点不存在');
-  if (!isSupportedCustomerBalancePlatform(site.platform)) {
-    throw new Error('仅支持 New API 和 Sub2API 站点');
-  }
-  const username = input.username.trim();
-  const password = input.password.trim();
-  if (!username || !password) {
-    throw new Error('管理员站点账号和密码不能为空');
-  }
-  const now = new Date().toISOString();
-  const existing = await db.select()
-    .from(schema.customerBalanceSiteAccounts)
-    .where(eq(schema.customerBalanceSiteAccounts.siteId, site.id))
-    .get();
-
-  if (existing) {
-    await db.update(schema.customerBalanceSiteAccounts)
-      .set({
-        username,
-        passwordCipher: encryptAccountPassword(password),
-        accessToken: null,
-        tokenExpiresAt: null,
-        lastError: null,
-        updatedAt: now,
-      })
-      .where(eq(schema.customerBalanceSiteAccounts.id, existing.id))
-      .run();
-    const updated = (await listCustomerBalanceSiteAccounts()).find((row) => row.id === existing.id);
-    if (!updated) throw new Error('保存客户余额站点账号失败');
-    return updated;
-  }
-
-  const inserted = await db.insert(schema.customerBalanceSiteAccounts)
-    .values({
-      siteId: site.id,
-      username,
-      passwordCipher: encryptAccountPassword(password),
-      updatedAt: now,
-    })
-    .run();
-  const insertedId = requireInsertedRowId(inserted, '保存客户余额站点账号失败');
-  const created = (await listCustomerBalanceSiteAccounts()).find((row) => row.id === insertedId);
-  if (!created) throw new Error('保存客户余额站点账号失败');
-  return created;
-}
-
-export async function deleteCustomerBalanceSiteAccount(siteAccountId: number): Promise<void> {
-  await db.delete(schema.customerBalanceSiteAccounts)
-    .where(eq(schema.customerBalanceSiteAccounts.id, siteAccountId))
-    .run();
-}
-
-export async function syncCustomerBalanceSiteAccount(siteAccountId: number): Promise<{
-  snapshot: CustomerBalanceSnapshotSummary;
-  users: CustomerBalanceUserRow[];
-}> {
-  const { account, site } = await loadSiteAndAccount(siteAccountId);
-  try {
-    let accessToken = await ensureAccessToken(site, account);
-    let users: UpstreamCustomerUser[];
-    try {
-      users = await fetchAllUsers(site, account, accessToken);
-    } catch (error) {
-      if (!shouldReloginCustomerBalance(error)) throw error;
-      const message = error instanceof Error ? error.message.toLowerCase() : '';
-      accessToken = await reloginCustomerBalanceSiteAccount(site, account, {
-        resetPlatformUserId: message.includes('new-api-user'),
-      });
-      users = await fetchAllUsers(site, account, accessToken);
-    }
-    const summary = calculateSummary(users);
-    const now = formatUtcSqlDateTime(new Date());
-    const insertedSnapshot = await db.insert(schema.customerBalanceSnapshots)
-      .values({
-        siteAccountId: account.id,
-        siteId: site.id,
-        platform: normalizePlatform(site.platform),
-        ...summary,
-        rawPayload: JSON.stringify({ totalUsers: users.length }),
-        createdAt: now,
-      })
-      .run();
-    const snapshotId = requireInsertedRowId(insertedSnapshot, '保存客户余额快照失败');
-
-    for (const user of users) {
-      await db.insert(schema.customerBalanceSnapshotUsers)
-        .values({
-          snapshotId,
-          upstreamUserId: user.upstreamUserId,
-          username: user.username,
-          email: user.email,
-          displayName: user.displayName,
-          role: user.role,
-          status: user.status,
-          balance: user.balance,
-          used: user.used,
-          quota: user.quota,
-          groupName: user.groupName,
-          createdAt: user.createdAt,
-          lastActiveAt: user.lastActiveAt,
-          rawPayload: JSON.stringify(user.rawPayload),
-        })
-        .run();
-    }
-
-    await db.update(schema.customerBalanceSiteAccounts)
-      .set({
-        lastSyncedAt: now,
-        lastError: null,
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(schema.customerBalanceSiteAccounts.id, account.id))
-      .run();
-
-    const snapshot = await db.select()
-      .from(schema.customerBalanceSnapshots)
-      .where(eq(schema.customerBalanceSnapshots.id, snapshotId))
-      .get();
-    const snapshotUsers = await getCustomerBalanceSnapshotUsers(snapshotId);
-    return {
-      snapshot: formatSnapshotSummary(snapshot!),
-      users: snapshotUsers,
-    };
-  } catch (error: any) {
-    const message = error?.message || '同步客户余额失败';
-    await db.update(schema.customerBalanceSiteAccounts)
-      .set({
-        lastError: message,
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(schema.customerBalanceSiteAccounts.id, account.id))
-      .run();
-    throw new Error(message);
-  }
-}
-
-export async function getCustomerBalanceSnapshots(siteAccountId?: number): Promise<CustomerBalanceSnapshotSummary[]> {
+export async function getCustomerBalanceSnapshots(siteId?: number): Promise<CustomerBalanceSnapshotSummary[]> {
   const query = db.select().from(schema.customerBalanceSnapshots);
-  const rows = siteAccountId
-    ? await query
-      .where(eq(schema.customerBalanceSnapshots.siteAccountId, siteAccountId))
+  const rows = siteId
+    ? await query.where(eq(schema.customerBalanceSnapshots.siteId, siteId))
       .orderBy(desc(schema.customerBalanceSnapshots.createdAt))
       .all()
     : await query.orderBy(desc(schema.customerBalanceSnapshots.createdAt)).all();
@@ -867,11 +588,9 @@ export async function getCustomerBalanceSnapshotUsers(snapshotId: number, filter
     .from(schema.customerBalanceSnapshotUsers)
     .where(eq(schema.customerBalanceSnapshotUsers.snapshotId, snapshotId))
     .all();
-
   const search = String(filters?.search || '').trim().toLowerCase();
   const status = String(filters?.status || '').trim().toLowerCase();
   const balance = String(filters?.balance || '').trim().toLowerCase();
-
   return baseRows
     .map(formatUserRow)
     .filter((row) => {
@@ -907,48 +626,16 @@ export async function getCustomerBalanceSnapshotDetail(snapshotId: number, filte
     .where(eq(schema.customerBalanceSnapshots.id, snapshotId))
     .get();
   if (!snapshot) return { snapshot: null, users: [] };
-  const users = await getCustomerBalanceSnapshotUsers(snapshotId, filters);
   return {
     snapshot: formatSnapshotSummary(snapshot),
-    users,
+    users: await getCustomerBalanceSnapshotUsers(snapshotId, filters),
   };
 }
 
-export async function resolveCustomerBalanceSiteOptions() {
-  const sites = await db.select()
-    .from(schema.sites)
-    .all();
-  const configuredRows = await db.select({
-    siteId: schema.customerBalanceSiteAccounts.siteId,
-  })
-    .from(schema.customerBalanceSiteAccounts)
-    .all();
-  const configured = new Set(configuredRows.map((row) => row.siteId));
-  return sites
-    .filter((site) => isSupportedCustomerBalancePlatform(site.platform))
-    .map((site) => ({
-      id: site.id,
-      name: site.name,
-      url: site.url,
-      platform: normalizePlatform(site.platform),
-      status: site.status,
-      configured: configured.has(site.id),
-    }));
-}
-
-export async function findCustomerBalanceSnapshotForSiteAccount(siteAccountId: number) {
-  const row = await db.select()
-    .from(schema.customerBalanceSnapshots)
-    .where(eq(schema.customerBalanceSnapshots.siteAccountId, siteAccountId))
-    .orderBy(desc(schema.customerBalanceSnapshots.createdAt))
-    .get();
-  return row ? formatSnapshotSummary(row) : null;
-}
-
-export async function clearCustomerBalanceSnapshots(siteAccountId: number): Promise<void> {
+export async function clearCustomerBalanceSnapshotsBySite(siteId: number): Promise<void> {
   const snapshots = await db.select({ id: schema.customerBalanceSnapshots.id })
     .from(schema.customerBalanceSnapshots)
-    .where(eq(schema.customerBalanceSnapshots.siteAccountId, siteAccountId))
+    .where(eq(schema.customerBalanceSnapshots.siteId, siteId))
     .all();
   if (snapshots.length > 0) {
     await db.delete(schema.customerBalanceSnapshotUsers)
@@ -956,6 +643,131 @@ export async function clearCustomerBalanceSnapshots(siteAccountId: number): Prom
       .run();
   }
   await db.delete(schema.customerBalanceSnapshots)
-    .where(and(eq(schema.customerBalanceSnapshots.siteAccountId, siteAccountId)))
+    .where(eq(schema.customerBalanceSnapshots.siteId, siteId))
     .run();
+}
+
+/** 同步一个自营站点：凭据只来自 site_admin_credentials，不再登录站点账号。 */
+export async function syncCustomerBalanceSite(siteId: number): Promise<{
+  snapshot: CustomerBalanceSnapshotSummary;
+  users: CustomerBalanceUserRow[];
+}> {
+  const site = await getOwnSiteOrThrow(siteId);
+  const platform = normalizePlatform(site.platform);
+  if (!isSupportedCustomerBalancePlatform(platform)) {
+    throw new SiteChannelError('CAPABILITY_UNSUPPORTED', '仅支持 New API 和 Sub2API 站点', 400);
+  }
+  try {
+    const session = await requireSiteChannelAdminSession(siteId);
+    const users = await fetchAllUsers(site, platform, session.secret);
+    const summary = calculateSummary(users);
+    const now = formatUtcSqlDateTime(new Date());
+    const inserted = await db.insert(schema.customerBalanceSnapshots)
+      .values({
+        siteAccountId: null,
+        siteId: site.id,
+        platform,
+        ...summary,
+        rawPayload: JSON.stringify({ totalUsers: users.length, source: 'site-credential' }),
+        createdAt: now,
+      })
+      .run();
+    const snapshotId = requireInsertedRowId(inserted, '保存客户余额快照失败');
+    for (const user of users) {
+      await db.insert(schema.customerBalanceSnapshotUsers)
+        .values({
+          snapshotId,
+          upstreamUserId: user.upstreamUserId,
+          username: user.username,
+          email: user.email,
+          displayName: user.displayName,
+          role: user.role,
+          status: user.status,
+          balance: user.balance,
+          used: user.used,
+          quota: user.quota,
+          groupName: user.groupName,
+          createdAt: user.createdAt,
+          lastActiveAt: user.lastActiveAt,
+          rawPayload: JSON.stringify(user.rawPayload),
+        })
+        .run();
+    }
+    await writeSiteState(site.id, {
+      lastSyncedAt: now,
+      lastError: null,
+      consecutiveFailures: 0,
+    });
+    await markSiteCredentialVerified(site.id);
+    const snapshot = await db.select()
+      .from(schema.customerBalanceSnapshots)
+      .where(eq(schema.customerBalanceSnapshots.id, snapshotId))
+      .get();
+    return {
+      snapshot: formatSnapshotSummary(snapshot!),
+      users: await getCustomerBalanceSnapshotUsers(snapshotId),
+    };
+  } catch (error) {
+    const message = errorMessage(error, '同步客户余额失败');
+    const current = await db.select()
+      .from(schema.customerBalanceSiteStates)
+      .where(eq(schema.customerBalanceSiteStates.siteId, site.id))
+      .get();
+    await writeSiteState(site.id, {
+      lastError: message,
+      consecutiveFailures: Number(current?.consecutiveFailures ?? 0) + 1,
+    });
+    if (error instanceof SiteChannelUpstreamError && error.kind === 'unauthorized') {
+      await markSiteCredentialInvalid(site.id, message);
+    }
+    throw error;
+  }
+}
+
+let syncAllInFlight = false;
+let syncAllLastFinishedAt: number | null = null;
+
+export type CustomerBalanceSyncAllSummary = {
+  sites: number;
+  synced: number;
+  skipped: number;
+  failed: number;
+};
+
+export function isCustomerBalanceSyncRunning(): boolean {
+  return syncAllInFlight;
+}
+
+export function getCustomerBalanceSyncLastFinishedAt(): number | null {
+  return syncAllLastFinishedAt;
+}
+
+/** 全站串行同步：只跑自营 + 平台支持 + 凭据 verified 的站点。 */
+export async function executeCustomerBalanceSyncAll(): Promise<CustomerBalanceSyncAllSummary> {
+  if (syncAllInFlight) return { sites: 0, synced: 0, skipped: 0, failed: 0 };
+  syncAllInFlight = true;
+  const summary: CustomerBalanceSyncAllSummary = { sites: 0, synced: 0, skipped: 0, failed: 0 };
+  try {
+    const sites = (await db.select().from(schema.sites).where(eq(schema.sites.role, 'own')).all())
+      .filter((site) => isSupportedCustomerBalancePlatform(site.platform));
+    summary.sites = sites.length;
+    for (const site of sites) {
+      const credential = await getSiteCredentialView(site.id);
+      if (!credential || credential.status !== 'verified') {
+        summary.skipped += 1;
+        continue;
+      }
+      try {
+        await syncCustomerBalanceSite(site.id);
+        summary.synced += 1;
+      } catch (error) {
+        summary.failed += 1;
+        console.warn('[customer-balance-sync] site ' + site.id + ' failed: ' + errorMessage(error, 'unknown error'));
+      }
+    }
+    return summary;
+  } finally {
+    syncAllInFlight = false;
+    syncAllLastFinishedAt = Date.now();
+  }
 }

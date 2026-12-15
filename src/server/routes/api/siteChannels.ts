@@ -12,6 +12,7 @@ import { SiteChannelError } from '../../services/siteChannelAdminAdapter.js';
 import {
   deleteSiteCredential,
   saveSiteCredential,
+  verifySiteCredential,
 } from '../../services/siteChannelCredentialService.js';
 import { reconcileChannelLinks } from '../../services/siteChannelLinkService.js';
 import {
@@ -103,6 +104,20 @@ export async function siteChannelRoutes(app: FastifyInstance) {
   );
 
   app.post<{ Params: { siteId: string } }>(
+    '/api/site-channels/sites/:siteId/credential/verify',
+    { preHandler: [limitUpstream] },
+    async (request, reply) => {
+      const siteId = parseSiteChannelIdParam(request.params.siteId, '站点 ID');
+      if (!siteId.success) return sendParseError(reply, siteId.error);
+      try {
+        return await verifySiteCredential(siteId.data);
+      } catch (error) {
+        return sendServiceError(reply, error);
+      }
+    },
+  );
+
+  app.post<{ Params: { siteId: string } }>(
     '/api/site-channels/sites/:siteId/sync',
     { preHandler: [limitUpstream] },
     async (request, reply) => {
@@ -114,6 +129,8 @@ export async function siteChannelRoutes(app: FastifyInstance) {
           created: result.created,
           updated: result.updated,
           missing: result.missing,
+          modelsFetched: result.modelsFetched,
+          modelsFailed: result.modelsFailed,
           links: result.links,
         };
       } catch (error) {

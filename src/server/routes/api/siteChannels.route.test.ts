@@ -247,6 +247,23 @@ describe('site channel routes', () => {
     });
     expect(credential.statusCode).toBe(400);
     expect(credential.json()).toMatchObject({ code: 'SITE_NOT_OWN' });
+
+    const verify = await app.inject({
+      method: 'POST',
+      url: '/api/site-channels/sites/' + String(foreign.id) + '/credential/verify',
+    });
+    expect(verify.statusCode).toBe(400);
+    expect(verify.json()).toMatchObject({ code: 'SITE_NOT_OWN' });
+  });
+
+  it('requires a credential before probing permissions', async () => {
+    await database.db.delete(database.schema.siteAdminCredentials).run();
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/site-channels/sites/' + String(ownSiteId) + '/credential/verify',
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'CREDENTIAL_MISSING' });
   });
 
   it('deletes a credential without touching the channel snapshot', async () => {

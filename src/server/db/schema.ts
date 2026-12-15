@@ -686,6 +686,7 @@ export const siteAnnouncements = sqliteTable('site_announcements', {
   readAtIdx: index('site_announcements_read_at_idx').on(table.readAt),
 }));
 
+// 历史站点账密表：P3 起只作存量快照的归属映射保留，不再有写入口、不再存新凭据。
 export const customerBalanceSiteAccounts = sqliteTable('customer_balance_site_accounts', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   siteId: integer('site_id').notNull().references(() => sites.id, { onDelete: 'cascade' }),
@@ -706,7 +707,8 @@ export const customerBalanceSiteAccounts = sqliteTable('customer_balance_site_ac
 
 export const customerBalanceSnapshots = sqliteTable('customer_balance_snapshots', {
   id: integer('id').primaryKey({ autoIncrement: true }),
-  siteAccountId: integer('site_account_id').notNull().references(() => customerBalanceSiteAccounts.id, { onDelete: 'cascade' }),
+  // 历史归属：新快照只写 siteId，siteAccountId 留空。外键级联语义保持不变（旧账密表已无写入口）。
+  siteAccountId: integer('site_account_id').references(() => customerBalanceSiteAccounts.id, { onDelete: 'cascade' }),
   siteId: integer('site_id').notNull().references(() => sites.id, { onDelete: 'cascade' }),
   platform: text('platform').notNull(),
   totalUsers: integer('total_users').notNull().default(0),
@@ -720,6 +722,19 @@ export const customerBalanceSnapshots = sqliteTable('customer_balance_snapshots'
 }, (table) => ({
   siteCreatedIdx: index('customer_balance_snapshots_site_created_at_idx').on(table.siteId, table.createdAt),
   accountCreatedIdx: index('customer_balance_snapshots_account_created_at_idx').on(table.siteAccountId, table.createdAt),
+}));
+
+// 客户余额同步状态：按站点记录最近同步与失败次数（凭据状态仍在 site_admin_credentials）。
+export const customerBalanceSiteStates = sqliteTable('customer_balance_site_states', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  siteId: integer('site_id').notNull().references(() => sites.id, { onDelete: 'cascade' }),
+  lastSyncedAt: text('last_synced_at'),
+  lastError: text('last_error'),
+  consecutiveFailures: integer('consecutive_failures').notNull().default(0),
+  updatedAt: text('updated_at').default(sql`(datetime('now'))`),
+}, (table) => ({
+  siteUnique: uniqueIndex('customer_balance_site_states_site_unique').on(table.siteId),
+  lastSyncedAtIdx: index('customer_balance_site_states_last_synced_at_idx').on(table.lastSyncedAt),
 }));
 
 export const customerBalanceSnapshotUsers = sqliteTable('customer_balance_snapshot_users', {
@@ -768,6 +783,9 @@ export const siteAdminCredentials = sqliteTable('site_admin_credentials', {
   secretCipher: text('secret_cipher').notNull(), // encryptSecret() 输出，绝不明文落库
   secretMasked: text('secret_masked').notNull(), // adm_***a1b2
   scopes: text('scopes'), // new-api PAT 权限域；sub2api 记 'full-access'
+  // 实测能力（JSON）：accountsRead / usersRead / channelsRead；不再按平台写死 full-access。
+  capabilities: text('capabilities'),
+  capabilityCheckedAt: text('capability_checked_at'),
   status: text('status').notNull().default('unverified'), // 'verified' | 'unverified' | 'invalid'
   lastVerifiedAt: text('last_verified_at'),
   lastError: text('last_error'),
@@ -778,20 +796,35 @@ export const siteAdminCredentials = sqliteTable('site_admin_credentials', {
   statusIdx: index('site_admin_credentials_status_idx').on(table.status),
 }));
 
-// 本站渠道快照：上游真值的本地副本，同步只 upsert + 软删（missing），不做物理删除。
+// 本站资源快照：上游真值的本地副本，同步只 upsert + 软删（missing），不做物理删除。
+// 同一站点可能同时存在渠道与账号（entityKind 区分），所以唯一键必须带 entityKind。
 export const siteChannels = sqliteTable('site_channels', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   siteId: integer('site_id').notNull().references(() => sites.id, { onDelete: 'cascade' }),
-  externalId: text('external_id').notNull(), // 上游渠道/账号类型 id（统一转字符串）
-  entityKind: text('entity_kind').notNull(), // 'channel' | 'account-type'
+  externalId: text('external_id').notNull(), // 上游渠道/账号 id（统一转字符串）
+  entityKind: text('entity_kind').notNull(), // 'channel' | 'account'
   name: text('name').notNull(),
-  status: text('status').notNull(), // 'enabled' | 'disabled' | 'auto-disabled'
-  groups: text('groups').notNull().default('[]'), // JSON string[]
+  status: text('status').notNull(), // 'enabled' | 'disabled' | 'auto-disabled' | 'error' | 'expired'
+  groups: text('groups').notNull().default('[]'), // JSON string[]；账号优先存分组名
   models: text('models').notNull().default('[]'), // JSON string[]，按名排序
   modelCount: integer('model_count').notNull().default(0),
   keyMasked: text('key_masked'), // 仅 new-api；上游列表不含明文 key
-  billingMode: text('billing_mode'), // 仅 sub2api
-  pricing: text('pricing'), // JSON：input/output/cache*/multiplier
+  billingMode: text('billing_mode'), // 仅 new-api 渠道口径；账号为 null
+  pricing: text('pricing'), // JSON；仅渠道，账号不保留定价（D19）
+  // 账号维度（new-api 渠道恒 null）
+  platform: text('platform'), // 账号平台：openai / claude / gemini …
+  accountType: text('account_type'), // oauth / apikey / setup-token …
+  schedulable: integer('schedulable', { mode: 'boolean' }),
+  concurrency: integer('concurrency'),
+  priority: integer('priority'),
+  rateMultiplier: real('rate_multiplier'),
+  cooldownUntil: text('cooldown_until'), // 临时不可调度到期时间
+  lastUsedAt: text('last_used_at'),
+  // 逐账号模型清单拉取状态（new-api 渠道恒 null）
+  modelsFetchedAt: text('models_fetched_at'),
+  modelsAttemptedAt: text('models_attempted_at'), // 轮转游标：最小的优先拉
+  modelsError: text('models_error'),
+  modelsFailedRounds: integer('models_failed_rounds').notNull().default(0),
   raw: text('raw'), // 上游原文 JSON，排障用
   upstreamUpdatedAt: text('upstream_updated_at'),
   syncState: text('sync_state').notNull().default('present'), // 'present' | 'missing'
@@ -800,7 +833,11 @@ export const siteChannels = sqliteTable('site_channels', {
   lastSeenAt: text('last_seen_at').notNull().default(sql`(datetime('now'))`),
   updatedAt: text('updated_at').default(sql`(datetime('now'))`),
 }, (table) => ({
-  siteExternalUnique: uniqueIndex('site_channels_site_external_unique').on(table.siteId, table.externalId),
+  siteEntityExternalUnique: uniqueIndex('site_channels_site_entity_external_unique').on(
+    table.siteId,
+    table.entityKind,
+    table.externalId,
+  ),
   siteStateIdx: index('site_channels_site_state_idx').on(table.siteId, table.syncState),
   nameIdx: index('site_channels_name_idx').on(table.name),
 }));

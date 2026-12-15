@@ -25,6 +25,10 @@ export type SiteChannelSyncResult = {
   created: number;
   updated: number;
   missing: number;
+  /** 本轮成功刷新模型的账号数（new-api 渠道列表自带模型，恒为 0）。 */
+  modelsFetched: number;
+  /** 本轮模型刷新失败的账号数。 */
+  modelsFailed: number;
   links: SiteChannelLinkReconcileResult;
   syncedAt: string;
 };
@@ -67,10 +71,18 @@ type SnapshotValues = {
   name: string;
   status: string;
   groups: string[];
-  models: string[];
+  models: string[] | null;
   keyMasked: string | null;
   billingMode: string | null;
   pricing: unknown;
+  platform: string | null;
+  accountType: string | null;
+  schedulable: boolean | null;
+  concurrency: number | null;
+  priority: number | null;
+  rateMultiplier: number | null;
+  cooldownUntil: string | null;
+  lastUsedAt: string | null;
   raw: unknown;
   upstreamUpdatedAt: string | null;
 };
@@ -85,6 +97,14 @@ function toSnapshotValues(snapshot: SiteChannelSnapshot): SnapshotValues {
     keyMasked: snapshot.keyMasked,
     billingMode: snapshot.billingMode,
     pricing: snapshot.pricing ?? null,
+    platform: snapshot.platform ?? null,
+    accountType: snapshot.accountType ?? null,
+    schedulable: snapshot.schedulable ?? null,
+    concurrency: snapshot.concurrency ?? null,
+    priority: snapshot.priority ?? null,
+    rateMultiplier: snapshot.rateMultiplier ?? null,
+    cooldownUntil: snapshot.cooldownUntil ?? null,
+    lastUsedAt: snapshot.lastUsedAt ?? null,
     raw: snapshot.raw ?? null,
     upstreamUpdatedAt: snapshot.upstreamUpdatedAt,
   };
@@ -96,16 +116,57 @@ function rowMatchesSnapshot(row: ChannelRow, values: SnapshotValues): boolean {
     && String(row.name ?? '') === values.name
     && String(row.status ?? '') === values.status
     && sameJson(parseJsonValue(row.groups), values.groups)
-    && sameJson(parseJsonValue(row.models), values.models)
+    && (values.models === null || sameJson(parseJsonValue(row.models), values.models))
     && (row.keyMasked ?? null) === values.keyMasked
     && (row.billingMode ?? null) === values.billingMode
     && sameJson(parseJsonValue(row.pricing), values.pricing)
+    && (row.platform ?? null) === values.platform
+    && (row.accountType ?? null) === values.accountType
+    && (row.schedulable ?? null) === values.schedulable
+    && (row.concurrency ?? null) === values.concurrency
+    && (row.priority ?? null) === values.priority
+    && (row.rateMultiplier ?? null) === values.rateMultiplier
+    && (row.cooldownUntil ?? null) === values.cooldownUntil
+    && (row.lastUsedAt ?? null) === values.lastUsedAt
     && sameJson(parseJsonValue(row.raw), values.raw)
     && (row.upstreamUpdatedAt ?? null) === values.upstreamUpdatedAt
   );
 }
 
-/** 落库口径：upsert by (siteId, externalId)，本轮未出现的置 missing、missingRounds++，绝不物理删除。 */
+function snapshotKey(entityKind: string, externalId: string): string {
+  return entityKind + '::' + externalId;
+}
+
+/** sub2api 账号的 group_ids 是数字；优先映射成本地分组名，映射不到保留原值。 */
+async function enrichSub2ApiGroupLabels(
+  siteId: number,
+  snapshots: SiteChannelSnapshot[],
+): Promise<SiteChannelSnapshot[]> {
+  if (snapshots.length === 0) return snapshots;
+  const groupRows = await db
+    .select({
+      upstreamGroupId: schema.accountTokenGroups.upstreamGroupId,
+      name: schema.accountTokenGroups.name,
+      groupValue: schema.accountTokenGroups.groupValue,
+    })
+    .from(schema.accountTokenGroups)
+    .where(eq(schema.accountTokenGroups.siteId, siteId))
+    .all();
+  const labels = new Map<string, string>();
+  for (const row of groupRows) {
+    const upstreamId = String(row.upstreamGroupId ?? '').trim();
+    if (!upstreamId) continue;
+    const label = String(row.name ?? '').trim() || String(row.groupValue ?? '').trim();
+    if (label && !labels.has(upstreamId)) labels.set(upstreamId, label);
+  }
+  if (labels.size === 0) return snapshots;
+  return snapshots.map((snapshot) => ({
+    ...snapshot,
+    groups: snapshot.groups.map((group) => labels.get(group) ?? group),
+  }));
+}
+
+/** 落库口径：upsert by (siteId, entityKind, externalId)，本轮未出现的置 missing、missingRounds++，绝不物理删除。 */
 async function persistSnapshot(
   siteId: number,
   snapshots: SiteChannelSnapshot[],
@@ -115,8 +176,10 @@ async function persistSnapshot(
     .from(schema.siteChannels)
     .where(eq(schema.siteChannels.siteId, siteId))
     .all();
-  const existingByExternalId = new Map<string, ChannelRow>();
-  for (const row of existing) existingByExternalId.set(String(row.externalId), row);
+  const existingByKey = new Map<string, ChannelRow>();
+  for (const row of existing) {
+    existingByKey.set(snapshotKey(String(row.entityKind), String(row.externalId)), row);
+  }
 
   const stamp = nowIso();
   const seen = new Set<string>();
@@ -125,11 +188,13 @@ async function persistSnapshot(
 
   for (const snapshot of snapshots) {
     const externalId = String(snapshot.externalId ?? '').trim();
-    if (!externalId || seen.has(externalId)) continue;
-    seen.add(externalId);
+    const key = snapshotKey(String(snapshot.entityKind), externalId);
+    if (!externalId || seen.has(key)) continue;
+    seen.add(key);
     const values = toSnapshotValues(snapshot);
-    const row = existingByExternalId.get(externalId);
+    const row = existingByKey.get(key);
     if (!row) {
+      const insertedModels = values.models ?? [];
       await db
         .insert(schema.siteChannels)
         .values({
@@ -139,11 +204,19 @@ async function persistSnapshot(
           name: values.name,
           status: values.status,
           groups: jsonText(values.groups),
-          models: jsonText(values.models),
-          modelCount: values.models.length,
+          models: jsonText(insertedModels),
+          modelCount: insertedModels.length,
           keyMasked: values.keyMasked,
           billingMode: values.billingMode,
           pricing: jsonText(values.pricing),
+          platform: values.platform,
+          accountType: values.accountType,
+          schedulable: values.schedulable,
+          concurrency: values.concurrency,
+          priority: values.priority,
+          rateMultiplier: values.rateMultiplier,
+          cooldownUntil: values.cooldownUntil,
+          lastUsedAt: values.lastUsedAt,
           raw: jsonText(values.raw),
           upstreamUpdatedAt: values.upstreamUpdatedAt,
           syncState: 'present',
@@ -166,11 +239,23 @@ async function persistSnapshot(
               name: values.name,
               status: values.status,
               groups: jsonText(values.groups),
-              models: jsonText(values.models),
-              modelCount: values.models.length,
+              ...(values.models !== null
+                ? {
+                    models: jsonText(values.models),
+                    modelCount: values.models.length,
+                  }
+                : {}),
               keyMasked: values.keyMasked,
               billingMode: values.billingMode,
               pricing: jsonText(values.pricing),
+              platform: values.platform,
+              accountType: values.accountType,
+              schedulable: values.schedulable,
+              concurrency: values.concurrency,
+              priority: values.priority,
+              rateMultiplier: values.rateMultiplier,
+              cooldownUntil: values.cooldownUntil,
+              lastUsedAt: values.lastUsedAt,
               raw: jsonText(values.raw),
               upstreamUpdatedAt: values.upstreamUpdatedAt,
             }
@@ -187,7 +272,7 @@ async function persistSnapshot(
 
   let missing = 0;
   for (const row of existing) {
-    if (seen.has(String(row.externalId))) continue;
+    if (seen.has(snapshotKey(String(row.entityKind), String(row.externalId)))) continue;
     missing += 1;
     await db
       .update(schema.siteChannels)
@@ -200,6 +285,110 @@ async function persistSnapshot(
       .run();
   }
   return { created, updated, missing };
+}
+
+type SiteChannelAdminSession = Awaited<ReturnType<typeof requireSiteChannelAdminSession>>;
+
+const ACCOUNT_MODEL_CONCURRENCY = 3;
+const ACCOUNT_MODEL_TIMEOUT_MS = 10_000;
+const ACCOUNT_MODEL_BUDGET_MS = 120_000;
+/** 每轮最多刷新这么多账号，按 models_attempted_at 最旧优先轮转，避免大站点一次打满上游。 */
+const ACCOUNT_MODEL_MAX_PER_ROUND = 200;
+
+function attemptedAtMs(value: string | null | undefined): number {
+  const parsed = Date.parse(String(value ?? ''));
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * 逐账号拉模型清单：并发 3、单请求 10s、整轮预算 120s、每轮最多 200 个账号按最久未尝试轮转。
+ * 失败不清空已有 models，只写 models_error 与 models_failed_rounds；连续 3 轮失败由 UI 标 stale。
+ */
+async function refreshAccountModels(
+  siteId: number,
+  session: SiteChannelAdminSession,
+  fetchImpl?: SiteChannelFetchLike,
+): Promise<{ fetched: number; failed: number }> {
+  const adapter = session.adapter;
+  if (adapter.entityKind !== 'account' || !adapter.fetchEntityModels) {
+    return { fetched: 0, failed: 0 };
+  }
+  const rows = await db
+    .select()
+    .from(schema.siteChannels)
+    .where(and(
+      eq(schema.siteChannels.siteId, siteId),
+      eq(schema.siteChannels.entityKind, 'account'),
+      eq(schema.siteChannels.syncState, 'present'),
+    ))
+    .all();
+  const pending = rows
+    .sort((left, right) => (
+      attemptedAtMs(left.modelsAttemptedAt) - attemptedAtMs(right.modelsAttemptedAt) || Number(left.id) - Number(right.id)
+    ))
+    .slice(0, ACCOUNT_MODEL_MAX_PER_ROUND);
+  if (pending.length === 0) return { fetched: 0, failed: 0 };
+
+  const deadline = Date.now() + ACCOUNT_MODEL_BUDGET_MS;
+  let cursor = 0;
+  let fetched = 0;
+  let failed = 0;
+
+  const worker = async (): Promise<void> => {
+    while (true) {
+      if (Date.now() >= deadline) return;
+      const index = cursor;
+      cursor += 1;
+      if (index >= pending.length) return;
+      const row = pending[index];
+      const attemptStamp = nowIso();
+      await db
+        .update(schema.siteChannels)
+        .set({ modelsAttemptedAt: attemptStamp })
+        .where(eq(schema.siteChannels.id, row.id))
+        .run();
+      try {
+        const models = await adapter.fetchEntityModels!(
+          {
+            site: session.site,
+            authKind: session.authKind,
+            secret: session.secret,
+            fetchImpl,
+            timeoutMs: ACCOUNT_MODEL_TIMEOUT_MS,
+          },
+          String(row.externalId),
+        );
+        await db
+          .update(schema.siteChannels)
+          .set({
+            models: jsonText(models),
+            modelCount: models.length,
+            modelsFetchedAt: attemptStamp,
+            modelsError: null,
+            modelsFailedRounds: 0,
+            updatedAt: attemptStamp,
+          })
+          .where(eq(schema.siteChannels.id, row.id))
+          .run();
+        fetched += 1;
+      } catch (error) {
+        const rounds = Number(row.modelsFailedRounds ?? 0) + 1;
+        await db
+          .update(schema.siteChannels)
+          .set({
+            modelsError: errorMessage(error, '拉取账号模型失败').slice(0, 300),
+            modelsFailedRounds: rounds,
+            updatedAt: attemptStamp,
+          })
+          .where(eq(schema.siteChannels.id, row.id))
+          .run();
+        failed += 1;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: ACCOUNT_MODEL_CONCURRENCY }, () => worker()));
+  return { fetched, failed };
 }
 
 function toSyncError(siteId: number, error: unknown): SiteChannelError {
@@ -236,9 +425,20 @@ async function syncSiteChannelsInternal(
     throw toSyncError(siteId, error);
   }
   await markSiteCredentialVerified(siteId);
-  const counts = await persistSnapshot(siteId, list.channels);
+  const channels = list.entityKind === 'account'
+    ? await enrichSub2ApiGroupLabels(siteId, list.channels)
+    : list.channels;
+  const counts = await persistSnapshot(siteId, channels);
+  const models = await refreshAccountModels(siteId, session, options.fetchImpl);
   const links = await reconcileChannelLinks(siteId);
-  return { siteId, ...counts, links, syncedAt: nowIso() };
+  return {
+    siteId,
+    ...counts,
+    modelsFetched: models.fetched,
+    modelsFailed: models.failed,
+    links,
+    syncedAt: nowIso(),
+  };
 }
 
 const siteSyncChains = new Map<number, Promise<unknown>>();

@@ -2063,40 +2063,19 @@ export const api = {
   // Customer balances
   getCustomerBalanceSites: (requestOptions: ApiRequestOptions = {}) =>
     request("/api/customer-balances/sites", requestOptions),
-  getCustomerBalanceAccounts: (requestOptions: ApiRequestOptions = {}) =>
-    request("/api/customer-balances/accounts", requestOptions),
-  saveCustomerBalanceAccount: (
-    data: {
-      siteId: number;
-      username: string;
-      password: string;
-    },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request("/api/customer-balances/accounts", {
-      ...requestOptions,
-      method: "POST",
-      body: JSON.stringify(data),
-      timeoutMs: requestOptions.timeoutMs ?? 45_000,
-    }),
-  deleteCustomerBalanceAccount: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/customer-balances/accounts/${id}`, {
-      ...requestOptions,
-      method: "DELETE",
-    }),
-  syncCustomerBalanceAccount: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/customer-balances/accounts/${id}/sync`, {
+  syncCustomerBalanceSite: (siteId: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/customer-balances/sites/${siteId}/sync`, {
       ...requestOptions,
       method: "POST",
       timeoutMs: requestOptions.timeoutMs ?? 180_000,
     }),
   getCustomerBalanceSnapshots: (
-    siteAccountId?: number,
+    siteId?: number,
     requestOptions: ApiRequestOptions = {},
   ) =>
     request(
       `/api/customer-balances/snapshots${buildQueryString(
-        siteAccountId ? { siteAccountId } : undefined,
+        siteId ? { siteId } : undefined,
       )}`,
       requestOptions,
     ),
@@ -2109,8 +2088,8 @@ export const api = {
       `/api/customer-balances/snapshots/${id}${buildQueryString(params)}`,
       requestOptions,
     ),
-  clearCustomerBalanceSnapshots: (id: number, requestOptions: ApiRequestOptions = {}) =>
-    request(`/api/customer-balances/accounts/${id}/snapshots`, {
+  clearCustomerBalanceSnapshots: (siteId: number, requestOptions: ApiRequestOptions = {}) =>
+    request(`/api/customer-balances/sites/${siteId}/snapshots`, {
       ...requestOptions,
       method: "DELETE",
     }),
@@ -2615,6 +2594,11 @@ export const api = {
       ...requestOptions,
       method: 'DELETE',
     }),
+  verifySiteChannelCredential: (siteId: number, requestOptions: ApiRequestOptions = {}) =>
+    request<SiteChannelCredential>(`/api/site-channels/sites/${siteId}/credential/verify`, {
+      ...requestOptions,
+      method: 'POST',
+    }),
   syncSiteChannelSite: (siteId: number, requestOptions: ApiRequestOptions = {}) =>
     request<SiteChannelSyncResult>(`/api/site-channels/sites/${siteId}/sync`, {
       ...requestOptions,
@@ -2664,9 +2648,17 @@ export const api = {
 
 export type SiteChannelAuthKind = 'new-api-pat' | 'sub2api-admin-key';
 
+export type SiteCredentialCapabilities = {
+  accountsRead: boolean | null;
+  usersRead: boolean | null;
+  channelsRead: boolean | null;
+};
+
 export type SiteChannelCredential = {
   authKind: SiteChannelAuthKind | string;
   secretMasked: string;
+  capabilities?: SiteCredentialCapabilities;
+  capabilityCheckedAt?: string | null;
   status: 'verified' | 'unverified' | 'invalid' | string;
   lastVerifiedAt?: string | null;
   lastError?: string | null;
@@ -2699,7 +2691,7 @@ export type SiteChannelLink = {
   confidence: number;
 };
 
-export type SiteChannelEntityKind = 'channel' | 'account-type';
+export type SiteChannelEntityKind = 'channel' | 'account';
 
 export type SiteChannelRow = {
   id: number;
@@ -2712,6 +2704,17 @@ export type SiteChannelRow = {
   modelCount: number;
   keyMasked?: string | null;
   billingMode?: string | null;
+  platform?: string | null;
+  accountType?: string | null;
+  schedulable?: boolean | null;
+  concurrency?: number | null;
+  priority?: number | null;
+  rateMultiplier?: number | null;
+  cooldownUntil?: string | null;
+  lastUsedAt?: string | null;
+  modelsError?: string | null;
+  modelsFetchedAt?: string | null;
+  modelsFailedRounds?: number;
   syncState: 'present' | 'missing' | string;
   missingRounds: number;
   lastSeenAt?: string | null;
@@ -2736,6 +2739,8 @@ export type SiteChannelSyncResult = {
   created: number;
   updated: number;
   missing: number;
+  modelsFetched: number;
+  modelsFailed: number;
   links: { linked: number; suggested: number; orphaned: number };
 };
 

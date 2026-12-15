@@ -7,9 +7,10 @@ import CustomerBalances from './CustomerBalances.js';
 const { apiMock, toastMock } = vi.hoisted(() => ({
   apiMock: {
     getCustomerBalanceSites: vi.fn(),
-    getCustomerBalanceAccounts: vi.fn(),
     getCustomerBalanceSnapshots: vi.fn(),
     getCustomerBalanceSnapshot: vi.fn(),
+    syncCustomerBalanceSite: vi.fn(),
+    clearCustomerBalanceSnapshots: vi.fn(),
   },
   toastMock: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
@@ -107,15 +108,13 @@ describe('CustomerBalances sorting', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    apiMock.getCustomerBalanceSites.mockResolvedValue({ sites: [] });
-    apiMock.getCustomerBalanceAccounts.mockResolvedValue({
-      accounts: [{
-        id: 1,
+    apiMock.getCustomerBalanceSites.mockResolvedValue({
+      sites: [{
         siteId: 1,
         siteName: '自家hub企业站点',
         siteUrl: 'https://hub.nexarel.com',
         platform: 'new-api',
-        username: 'mango',
+        credential: { status: 'verified', capabilities: { usersRead: true } },
         lastSyncedAt: '2026-12-12T19:56:28.000Z',
         latestSnapshot: SNAPSHOT,
       }],

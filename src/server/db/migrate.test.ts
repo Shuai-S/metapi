@@ -587,9 +587,14 @@ describe('sqlite migrate bootstrap', () => {
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
     // 设计稿 D11：老库停在 0041 的状态——既没有 sites_platform_url_unique（0013 未应用），
-    // 也没有 role 列与 sites_role_platform_url_unique（0042 未应用）。重复站点只能插进这种旧库。
+    // 也没有 role 列与 sites_role_platform_url_unique（0042 未应用）。0043 会 DROP 0042 才创建的
+    // site_channels 旧唯一索引，所以同样必须留给迁移器按序应用；0044 依赖 0042 建的表与列，
+    // 也必须排除。重复站点只能插进这种旧库。
     const appliedEntries = journalEntries.filter(
-      (entry) => entry.tag !== '0013_oauth_multi_provider' && entry.tag !== '0042_purple_wildside',
+      (entry) => entry.tag !== '0013_oauth_multi_provider'
+        && entry.tag !== '0042_purple_wildside'
+        && entry.tag !== '0043_organic_iron_lad'
+        && entry.tag !== '0044_furry_the_hood',
     );
 
     for (const entry of appliedEntries) {

@@ -12,7 +12,21 @@ import { useIsMobile } from '../../components/useIsMobile.js';
 import { formFieldLabelStyle } from '../../components/formStyles.js';
 import { tr } from '../../i18n.js';
 import ChannelDetailModal from './components/ChannelDetailModal.js';
-import { channelStatusLabel, entityKindLabel, formatSyncTime, linkBadgeClass, linkMatchLabel } from './components/siteChannelLabels.js';
+import {
+  channelStatusLabel,
+  cooldownLabel,
+  entityKindLabel,
+  formatSyncTime,
+  linkBadgeClass,
+  linkMatchLabel,
+} from './components/siteChannelLabels.js';
+
+/** 资源类型跟着站点平台走：new-api 同步渠道，sub2api 同步账号（D21）。 */
+type ResourceKind = 'channel' | 'account';
+
+function resourceKindOf(platform: string | null | undefined): ResourceKind {
+  return String(platform ?? '').trim().toLowerCase() === 'sub2api' ? 'account' : 'channel';
+}
 
 /** 关联 badge 组：建议用待确认色，孤立用告警色，自动/手工用信息/成功色。 */
 function LinkBadges({ links }: { links: SiteChannelRow['links'] }) {
@@ -32,17 +46,22 @@ function LinkBadges({ links }: { links: SiteChannelRow['links'] }) {
   );
 }
 
-function channelStatusBadgeClass(status: string): string {
+function statusBadgeClass(status: string): string {
   if (status === 'enabled' || status === 'active') return 'badge badge-success';
   if (status === 'disabled') return 'badge badge-muted';
+  if (status === 'error') return 'badge badge-error';
   return 'badge badge-warning';
 }
 
-export default function OwnSiteChannels() {
+export default function OwnSiteResources() {
   const isMobile = useIsMobile();
   const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialSiteId = Number(searchParams.get('siteId'));
+  const initialKind = searchParams.get('kind');
+  const [resourceKind, setResourceKind] = useState<ResourceKind>(
+    initialKind === 'account' ? 'account' : 'channel',
+  );
   const [siteId, setSiteId] = useState<number | null>(
     Number.isFinite(initialSiteId) && initialSiteId > 0 ? initialSiteId : null,
   );
@@ -72,10 +91,11 @@ export default function OwnSiteChannels() {
         if (controller.signal.aborted) return;
         const list = Array.isArray(payload) ? payload : [];
         setSites(list);
-        setSiteId((current) => {
-          if (current != null && list.some((item) => item.siteId === current)) return current;
-          return list[0]?.siteId ?? null;
-        });
+        // 旧链接只带 siteId：按站点平台推断该显示渠道还是账号。
+        if (initialKind !== 'account' && initialKind !== 'channel') {
+          const target = list.find((item) => item.siteId === initialSiteId);
+          if (target?.platform === 'sub2api') setResourceKind('account');
+        }
       })
       .catch((err) => {
         if (controller.signal.aborted || isAbortError(err)) return;
@@ -87,15 +107,29 @@ export default function OwnSiteChannels() {
     return () => controller.abort();
   }, [sitesToken]);
 
+  const visibleSites = sites.filter((item) => resourceKindOf(item.platform) === resourceKind);
+  const channelSiteCount = sites.filter((item) => resourceKindOf(item.platform) === 'channel').length;
+  const accountSiteCount = sites.filter((item) => resourceKindOf(item.platform) === 'account').length;
+
+  useEffect(() => {
+    // 站点列表回来前不要清空 URL 上显式指定的 siteId，否则深链会被首项覆盖。
+    if (sitesLoading) return;
+    setSiteId((current) => {
+      if (current != null && visibleSites.some((item) => item.siteId === current)) return current;
+      return visibleSites[0]?.siteId ?? null;
+    });
+  }, [sites, sitesLoading, resourceKind]);
+
   useEffect(() => {
     if (siteId == null) return;
-    if (Number(searchParams.get('siteId')) === siteId) return;
-    setSearchParams({ siteId: String(siteId) }, { replace: true });
-  }, [siteId, searchParams, setSearchParams]);
+    const paramSiteId = Number(searchParams.get('siteId'));
+    if (paramSiteId === siteId && searchParams.get('kind') === resourceKind) return;
+    setSearchParams({ siteId: String(siteId), kind: resourceKind }, { replace: true });
+  }, [siteId, resourceKind, searchParams, setSearchParams]);
 
   useEffect(() => {
     const selected = sites.find((item) => item.siteId === siteId) ?? null;
-    // 站点列表未就绪或站点未配置凭据时都不请求渠道，避免无意义的 401。
+    // 站点列表未就绪或站点未配置凭据时都不请求资源，避免无意义的 401。
     if (siteId == null || sitesLoading || !selected || !selected.credential) {
       setChannels([]);
       setTotal(0);
@@ -132,8 +166,17 @@ export default function OwnSiteChannels() {
 
   const selectedSite = sites.find((item) => item.siteId === siteId) ?? null;
   const needsCredential = selectedSite != null && !selectedSite.credential;
+  const isAccountView = resourceKind === 'account';
 
   const reloadList = () => setReloadToken((value) => value + 1);
+
+  const switchResourceKind = (next: ResourceKind) => {
+    if (next === resourceKind) return;
+    setResourceKind(next);
+    setQuery('');
+    setStatusFilter('');
+    setPage(1);
+  };
 
   const handleSiteChange = (value: string) => {
     const next = Number(value);
@@ -148,8 +191,13 @@ export default function OwnSiteChannels() {
     try {
       const result = await api.syncSiteChannelSite(siteId);
       const links = result.links ?? { linked: 0, suggested: 0, orphaned: 0 };
+      const modelsFetched = result.modelsFetched ?? 0;
+      const modelsFailed = result.modelsFailed ?? 0;
+      const modelNote = modelsFetched + modelsFailed > 0
+        ? ' ' + tr('模型') + ' ' + modelsFetched + ' / ' + tr('失败') + ' ' + modelsFailed
+        : '';
       toast.success(
-        tr('同步完成') + '：' + tr('新增') + ' ' + result.created + ' ' + tr('更新') + ' ' + result.updated + ' ' + tr('缺失') + ' ' + result.missing + ' ' + tr('关联') + ' ' + links.linked + ' / ' + tr('建议') + ' ' + links.suggested + ' / ' + tr('孤立') + ' ' + links.orphaned,
+        tr('同步完成') + '：' + tr('新增') + ' ' + result.created + ' ' + tr('更新') + ' ' + result.updated + ' ' + tr('缺失') + ' ' + result.missing + modelNote + ' ' + tr('关联') + ' ' + links.linked + ' / ' + tr('建议') + ' ' + links.suggested + ' / ' + tr('孤立') + ' ' + links.orphaned,
       );
       setSitesToken((value) => value + 1);
       reloadList();
@@ -170,7 +218,7 @@ export default function OwnSiteChannels() {
       if (detailRequestRef.current === requestId) setDetail(payload);
     } catch (err) {
       if (detailRequestRef.current === requestId && !isAbortError(err)) {
-        toast.error(tr('加载渠道详情失败，先展示列表数据'));
+        toast.error(tr('加载资源详情失败，先展示列表数据'));
       }
     } finally {
       if (detailRequestRef.current === requestId) setDetailLoading(false);
@@ -191,7 +239,7 @@ export default function OwnSiteChannels() {
       const payload = await api.getSiteChannel(detail.id);
       setDetail(payload);
     } catch (err) {
-      if (!isAbortError(err)) toast.error(tr('刷新渠道详情失败'));
+      if (!isAbortError(err)) toast.error(tr('刷新资源详情失败'));
     }
   };
 
@@ -199,6 +247,13 @@ export default function OwnSiteChannels() {
     { value: '', label: tr('全部状态') },
     { value: 'enabled', label: tr('启用') },
     { value: 'disabled', label: tr('禁用') },
+    ...(isAccountView
+      ? [
+          { value: 'auto-disabled', label: tr('自动禁用') },
+          { value: 'error', label: tr('异常') },
+          { value: 'expired', label: tr('已过期') },
+        ]
+      : []),
     { value: 'missing', label: tr('缺失') },
   ];
 
@@ -212,7 +267,7 @@ export default function OwnSiteChannels() {
         alignItems: inline ? 'flex-end' : undefined,
       }}
     >
-      <div style={inline ? { flex: '1 1 220px', minWidth: 200 } : undefined}>
+      <div style={inline ? { flex: '1 1 240px', minWidth: 220 } : undefined}>
         <label htmlFor="site-channel-search" style={formFieldLabelStyle}>{tr('搜索')}</label>
         <div className="toolbar-search">
           <input
@@ -223,8 +278,8 @@ export default function OwnSiteChannels() {
               setQuery(event.target.value);
               setPage(1);
             }}
-            placeholder={tr('渠道名 / 分组 / 模型')}
-            aria-label={tr('搜索渠道')}
+            placeholder={isAccountView ? tr('账号名 / 平台 / 分组') : tr('渠道名 / 分组 / 模型')}
+            aria-label={isAccountView ? tr('搜索账号') : tr('搜索渠道')}
           />
         </div>
       </div>
@@ -237,7 +292,7 @@ export default function OwnSiteChannels() {
             setPage(1);
           }}
           options={statusOptions}
-          aria-label={tr('渠道状态')}
+          aria-label={isAccountView ? tr('账号状态') : tr('渠道状态')}
         />
       </div>
     </div>
@@ -254,13 +309,40 @@ export default function OwnSiteChannels() {
     </button>
   );
 
+  const tabs = (
+    <div className="tabs" role="tablist" aria-label={tr('本站资源分类')}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={resourceKind === 'channel'}
+        className={'tab' + (resourceKind === 'channel' ? ' active' : '')}
+        onClick={() => switchResourceKind('channel')}
+      >
+        {tr('本站渠道') + (channelSiteCount > 0 ? ' (' + channelSiteCount + ')' : '')}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={resourceKind === 'account'}
+        className={'tab' + (resourceKind === 'account' ? ' active' : '')}
+        onClick={() => switchResourceKind('account')}
+      >
+        {tr('本站账号') + (accountSiteCount > 0 ? ' (' + accountSiteCount + ')' : '')}
+      </button>
+    </div>
+  );
+
   return (
     <div>
       <PageHeader
-        title={tr('本站渠道')}
-        description={tr('本站保存自营站点的渠道快照，并把渠道关联到上游分组；上游删除的渠道保留为缺失。')}
+        title={tr('本站资源')}
+        description={isAccountView
+          ? tr('本站保存自营 sub2api 站点的账号快照与逐账号模型，并把账号关联到上游分组；上游删除的账号保留为缺失。')
+          : tr('本站保存自营 new-api 站点的渠道快照，并把渠道关联到上游分组；上游删除的渠道保留为缺失。')}
         actions={syncButton}
       />
+
+      {tabs}
 
       {sitesLoading && sites.length === 0 ? (
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', padding: 'var(--space-4)', color: 'var(--color-text-muted)' }}>
@@ -277,7 +359,21 @@ export default function OwnSiteChannels() {
         </div>
       ) : null}
 
-      {sites.length > 0 ? (
+      {!sitesLoading && sites.length > 0 && visibleSites.length === 0 ? (
+        <div className="empty-state">
+          <div className="empty-state-title">
+            {isAccountView ? tr('还没有 sub2api 自营站点') : tr('还没有 new-api 自营站点')}
+          </div>
+          <div className="empty-state-desc">
+            {isAccountView
+              ? tr('本站账号来自 sub2api 站点；去自营站点添加 sub2api 站点后即可同步账号。')
+              : tr('本站渠道来自 new-api 站点；去自营站点添加 new-api 站点后即可同步渠道。')}
+          </div>
+          <Link className="btn btn-primary" to="/own-sites">{tr('去配置自营站点')}</Link>
+        </div>
+      ) : null}
+
+      {visibleSites.length > 0 ? (
         <div className="list-toolbar">
           <div className="list-toolbar-row" style={{ justifyContent: 'flex-start' }}>
             <span style={{ fontSize: 'var(--font-size-label)', color: 'var(--color-text-secondary)' }}>{tr('站点')}</span>
@@ -285,7 +381,7 @@ export default function OwnSiteChannels() {
               <ModernSelect
                 value={siteId == null ? '' : String(siteId)}
                 onChange={handleSiteChange}
-                options={sites.map((site) => ({ value: String(site.siteId), label: site.name, description: site.url }))}
+                options={visibleSites.map((site) => ({ value: String(site.siteId), label: site.name, description: site.url }))}
                 aria-label={tr('选择站点')}
                 emptyLabel={tr('选择站点')}
                 searchable
@@ -300,19 +396,19 @@ export default function OwnSiteChannels() {
 
       {needsCredential ? (
         <div className="alert alert-warning" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--space-3)', flexWrap: 'wrap' }}>
-          <span>{tr('该站点还没有配置管理凭据，配置后才能同步渠道。')}</span>
+          <span>{tr('该站点还没有配置管理凭据，配置后才能同步资源。')}</span>
           <Link className="btn btn-primary btn-compact" to="/own-sites">{tr('去配置凭据')}</Link>
         </div>
       ) : null}
 
-      {!needsCredential && sites.length > 0 ? (
+      {!needsCredential && visibleSites.length > 0 ? (
         <>
           <ResponsiveFilterPanel
             isMobile={isMobile}
             mobileOpen={mobileFilterOpen}
             onMobileOpen={() => setMobileFilterOpen(true)}
             onMobileClose={() => setMobileFilterOpen(false)}
-            mobileTitle={tr('筛选渠道')}
+            mobileTitle={isAccountView ? tr('筛选账号') : tr('筛选渠道')}
             mobileContent={renderFilters(false)}
             desktopContent={<div className="toolbar">{renderFilters(true)}</div>}
           />
@@ -329,14 +425,18 @@ export default function OwnSiteChannels() {
           {listLoading ? (
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', color: 'var(--color-text-muted)', marginBottom: 'var(--space-2)' }}>
               <span className="spinner spinner-sm" />
-              {tr('加载渠道…')}
+              {tr('加载资源…')}
             </div>
           ) : null}
 
           {!listLoading && channels.length === 0 && !listError ? (
             <div className="empty-state">
-              <div className="empty-state-title">{tr('没有匹配的渠道快照')}</div>
-              <div className="empty-state-desc">{tr('先点「立即同步」拉取上游渠道，或调整搜索与状态筛选。')}</div>
+              <div className="empty-state-title">
+                {isAccountView ? tr('没有匹配的账号快照') : tr('没有匹配的渠道快照')}
+              </div>
+              <div className="empty-state-desc">
+                {tr('先点「立即同步」拉取上游数据，或调整搜索与状态筛选。')}
+              </div>
             </div>
           ) : null}
 
@@ -345,11 +445,23 @@ export default function OwnSiteChannels() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th style={{ minWidth: 220 }}>{tr('渠道名')}</th>
-                    <th>{tr('类型')}</th>
-                    <th>{tr('状态')}</th>
-                    <th style={{ textAlign: 'right' }}>{tr('分组数')}</th>
-                    <th style={{ textAlign: 'right' }}>{tr('模型数')}</th>
+                    <th style={{ minWidth: 200 }}>{isAccountView ? tr('账号名') : tr('渠道名')}</th>
+                    {isAccountView ? (
+                      <>
+                        <th>{tr('平台 / 类型')}</th>
+                        <th>{tr('状态')}</th>
+                        <th style={{ textAlign: 'right' }}>{tr('分组数')}</th>
+                        <th style={{ textAlign: 'right' }}>{tr('模型数')}</th>
+                        <th title={tr('并发 / 优先级 / 倍率')}>{tr('并发/优先级/倍率')}</th>
+                      </>
+                    ) : (
+                      <>
+                        <th>{tr('类型')}</th>
+                        <th>{tr('状态')}</th>
+                        <th style={{ textAlign: 'right' }}>{tr('分组数')}</th>
+                        <th style={{ textAlign: 'right' }}>{tr('模型数')}</th>
+                      </>
+                    )}
                     <th>{tr('关联上游分组')}</th>
                     <th>{tr('缺失')}</th>
                   </tr>
@@ -363,12 +475,39 @@ export default function OwnSiteChannels() {
                           {row.externalId}
                         </div>
                       </td>
-                      <td>{entityKindLabel(row.entityKind)}</td>
+                      {isAccountView ? (
+                        <td>
+                          <div>{row.platform || '-'}</div>
+                          <div style={{ fontSize: 'var(--font-size-meta)', color: 'var(--color-text-muted)' }}>
+                            {row.accountType || '-'}
+                          </div>
+                        </td>
+                      ) : (
+                        <td>{entityKindLabel(row.entityKind)}</td>
+                      )}
                       <td>
-                        <span className={channelStatusBadgeClass(row.status)}>{channelStatusLabel(row.status)}</span>
+                        <span className={statusBadgeClass(row.status)}>{channelStatusLabel(row.status)}</span>
+                        {isAccountView && row.cooldownUntil ? (
+                          <div style={{ fontSize: 'var(--font-size-meta)', color: 'var(--color-text-muted)' }}>
+                            {cooldownLabel(row.cooldownUntil)}
+                          </div>
+                        ) : null}
+                        {isAccountView && row.schedulable === false && !row.cooldownUntil ? (
+                          <div style={{ fontSize: 'var(--font-size-meta)', color: 'var(--color-warning)' }}>{tr('不可调度')}</div>
+                        ) : null}
                       </td>
                       <td style={{ textAlign: 'right' }} title={row.groups.join('、')}>{row.groups.length}</td>
-                      <td style={{ textAlign: 'right' }} title={row.models.slice(0, 8).join('、')}>{row.modelCount}</td>
+                      <td style={{ textAlign: 'right' }} title={row.models.slice(0, 8).join('、')}>
+                        {row.modelCount}
+                        {row.modelsError ? (
+                          <span title={row.modelsError} style={{ marginLeft: 4, color: 'var(--color-warning)' }}>⚠</span>
+                        ) : null}
+                      </td>
+                      {isAccountView ? (
+                        <td style={{ fontVariantNumeric: 'tabular-nums' }}>
+                          {(row.concurrency ?? '-') + ' / ' + (row.priority ?? '-') + ' / ' + (row.rateMultiplier != null ? row.rateMultiplier + '×' : '-')}
+                        </td>
+                      ) : null}
                       <td><LinkBadges links={row.links} /></td>
                       <td>
                         {row.syncState === 'missing' ? (
@@ -390,16 +529,26 @@ export default function OwnSiteChannels() {
                 <MobileCard
                   key={row.id}
                   title={row.name}
-                  subtitle={entityKindLabel(row.entityKind) + ' · ' + row.externalId}
-                  headerActions={<span className={channelStatusBadgeClass(row.status)}>{channelStatusLabel(row.status)}</span>}
-                  footerActions={(
+                  subtitle={(isAccountView ? (row.platform || entityKindLabel(row.entityKind)) : entityKindLabel(row.entityKind)) + ' · ' + row.externalId}
+                  headerActions={<span className={statusBadgeClass(row.status)}>{channelStatusLabel(row.status)}</span>}
+                  footerActions= {(
                     <button type="button" className="btn btn-ghost btn-compact" onClick={() => void openDetail(row)}>
                       {tr('查看详情')}
                     </button>
                   )}
                 >
+                  {isAccountView ? <MobileField label={tr('类型')} value={row.accountType || '-'} /> : null}
                   <MobileField label={tr('分组数')} value={row.groups.length} />
-                  <MobileField label={tr('模型数')} value={row.modelCount} />
+                  <MobileField label={tr('模型数')} value={row.modelsError ? row.modelCount + ' ⚠' : row.modelCount} />
+                  {isAccountView ? (
+                    <MobileField
+                      label={tr('并发/优先级/倍率')}
+                      value={(row.concurrency ?? '-') + ' / ' + (row.priority ?? '-') + ' / ' + (row.rateMultiplier != null ? row.rateMultiplier + '×' : '-')}
+                    />
+                  ) : null}
+                  {isAccountView && row.cooldownUntil ? (
+                    <MobileField label={tr('冷却')} value={cooldownLabel(row.cooldownUntil)} />
+                  ) : null}
                   <MobileField label={tr('关联')} value={<LinkBadges links={row.links} />} stacked />
                   <MobileField label={tr('缺失')} value={row.syncState === 'missing' ? tr('上游已删除') : '-'} />
                 </MobileCard>
@@ -416,7 +565,7 @@ export default function OwnSiteChannels() {
               setPageSize(nextPageSize);
               setPage(1);
             }}
-            labelPrefix={tr('渠道分页')}
+            labelPrefix={tr('资源分页')}
           />
         </>
       ) : null}

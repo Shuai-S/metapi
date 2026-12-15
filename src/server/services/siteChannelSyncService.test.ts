@@ -208,14 +208,69 @@ describe('site channel sync', () => {
     expect(syncService.resolveSiteChannelSyncIntervalMs()).toBeGreaterThanOrEqual(5 * 60_000);
   });
 
-  it('keeps the adapter error vocabulary for sub2api too', async () => {
+  it('syncs sub2api accounts and hydrates per-account models', async () => {
     const site = await seedOwnSite('sub2api');
-    const fetchImpl = async () => jsonResponse({ code: 0, data: { items: [{ id: 7, name: 'acct', status: 'active', group_ids: [3] }], total: 1 } });
+    const fetchImpl = async (url: string) => {
+      if (String(url).includes('/models')) {
+        return jsonResponse({ success: true, data: [{ id: 'claude-3-haiku' }, { id: 'claude-3-5-sonnet' }] });
+      }
+      return jsonResponse({
+        success: true,
+        data: {
+          items: [
+            {
+              id: 7,
+              name: 'acct',
+              status: 'active',
+              group_ids: [3],
+              platform: 'anthropic',
+              type: 'oauth',
+              concurrency: 2,
+            },
+          ],
+          total: 1,
+        },
+      });
+    };
     const result = await syncService.syncSiteChannels(Number(site.id), { fetchImpl });
     expect(result.created).toBe(1);
+    expect(result.modelsFetched).toBe(1);
+    expect(result.modelsFailed).toBe(0);
     const row = (await database.db.select().from(database.schema.siteChannels).all())[0]!;
-    expect(row.entityKind).toBe('account-type');
+    expect(row.entityKind).toBe('account');
     expect(JSON.parse(String(row.groups))).toEqual(['3']);
+    expect(JSON.parse(String(row.models))).toEqual(['claude-3-5-sonnet', 'claude-3-haiku']);
+    expect(row.modelCount).toBe(2);
+    expect(row.platform).toBe('anthropic');
+    expect(row.accountType).toBe('oauth');
+    expect(row.concurrency).toBe(2);
+    expect(row.modelsError).toBeNull();
     expect(adapterModule.resolveSiteChannelAdminAdapter('sub2api')).not.toBeNull();
+  });
+
+  it('keeps the last known account models when the model endpoint fails', async () => {
+    const site = await seedOwnSite('sub2api');
+    let failModels = false;
+    const fetchImpl = async (url: string) => {
+      if (String(url).includes('/models')) {
+        if (failModels) return jsonResponse({ success: false, message: '暂无权限' }, 403);
+        return jsonResponse({ success: true, data: [{ id: 'claude-3-haiku' }] });
+      }
+      return jsonResponse({
+        success: true,
+        data: { items: [{ id: 7, name: 'acct', status: 'active', group_ids: [] }], total: 1 },
+      });
+    };
+    await syncService.syncSiteChannels(Number(site.id), { fetchImpl });
+    const before = (await database.db.select().from(database.schema.siteChannels).all())[0]!;
+    expect(JSON.parse(String(before.models))).toEqual(['claude-3-haiku']);
+
+    failModels = true;
+    const second = await syncService.syncSiteChannels(Number(site.id), { fetchImpl });
+    expect(second.modelsFailed).toBe(1);
+    const after = (await database.db.select().from(database.schema.siteChannels).all())[0]!;
+    expect(JSON.parse(String(after.models))).toEqual(['claude-3-haiku']);
+    expect(String(after.modelsError ?? '')).toContain('凭据');
+    expect(after.modelsFailedRounds).toBe(1);
   });
 });

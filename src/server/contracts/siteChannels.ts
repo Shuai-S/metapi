@@ -9,6 +9,8 @@ export const SITE_CHANNEL_STATUS_FILTERS = [
   'enabled',
   'disabled',
   'auto-disabled',
+  'error',
+  'expired',
   'present',
   'missing',
 ] as const;
@@ -55,7 +57,7 @@ const FIELD_MESSAGES: Record<string, string> = {
   siteChannelId: '本站渠道 ID 必须是正整数',
   tokenGroupId: '上游分组 ID 必须是正整数',
   note: '备注最长 500 个字符',
-  status: '状态只支持 enabled / disabled / auto-disabled / present / missing（关联行只支持 active / rejected）',
+  status: '状态只支持 enabled / disabled / auto-disabled / error / expired / present / missing（关联行只支持 active / rejected）',
   q: '搜索关键词最长 200 个字符',
   page: '页码必须是 1 到 10000 的整数',
   pageSize: '每页条数必须是 1 到 200 的整数',

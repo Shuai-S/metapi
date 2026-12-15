@@ -302,6 +302,20 @@
       "when": 1797320433547,
       "tag": "0042_purple_wildside",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1797327785031,
+      "tag": "0043_organic_iron_lad",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1797329389967,
+      "tag": "0044_furry_the_hood",
+      "breakpoints": true
     }
   ]
 }

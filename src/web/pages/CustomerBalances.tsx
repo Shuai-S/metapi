@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api.js';
 import PageHeader from '../components/PageHeader.js';
 import { MobileCard, MobileField } from '../components/MobileCard.js';
@@ -8,18 +9,21 @@ import { useIsMobile } from '../components/useIsMobile.js';
 import { useToast } from '../components/Toast.js';
 import ModernSelect from '../components/ModernSelect.js';
 
-type SiteOption = {
-  id: number;
-  name: string;
-  url: string;
-  platform: string;
+type CredentialStatus = 'verified' | 'invalid' | 'unverified' | 'missing';
+
+type SiteCredential = {
   status?: string | null;
-  configured?: boolean;
+  lastError?: string | null;
+  capabilities?: {
+    accountsRead?: boolean | null;
+    usersRead?: boolean | null;
+    channelsRead?: boolean | null;
+  } | null;
 };
 
 type SnapshotSummary = {
   id: number;
-  siteAccountId: number;
+  siteAccountId?: number | null;
   siteId: number;
   platform: string;
   totalUsers: number;
@@ -31,15 +35,16 @@ type SnapshotSummary = {
   createdAt?: string | null;
 };
 
-type SiteAccount = {
-  id: number;
+type BalanceSite = {
   siteId: number;
   siteName: string;
   siteUrl: string;
   platform: string;
-  username: string;
+  siteStatus?: string | null;
+  credential?: SiteCredential | null;
   lastSyncedAt?: string | null;
   lastError?: string | null;
+  consecutiveFailures?: number;
   latestSnapshot?: SnapshotSummary | null;
 };
 
@@ -102,6 +107,28 @@ function formatTime(value?: string | null): string {
 
 function userLabel(user: CustomerUser): string {
   return user.displayName || user.username || user.email || `#${user.upstreamUserId}`;
+}
+
+function credentialStatus(credential?: SiteCredential | null): CredentialStatus {
+  const status = String(credential?.status || '').trim();
+  if (status === 'verified') return 'verified';
+  if (status === 'invalid') return 'invalid';
+  if (credential) return 'unverified';
+  return 'missing';
+}
+
+function credentialBadgeClass(status: CredentialStatus): string {
+  if (status === 'verified') return 'badge badge-success';
+  if (status === 'invalid') return 'badge badge-error';
+  if (status === 'unverified') return 'badge badge-warning';
+  return 'badge badge-muted';
+}
+
+function credentialLabel(status: CredentialStatus): string {
+  if (status === 'verified') return '凭据已验证';
+  if (status === 'invalid') return '凭据无效';
+  if (status === 'unverified') return '凭据未验证';
+  return '未配置凭据';
 }
 
 function compareNumbers(left: number, right: number, direction: SortDirection): number {
@@ -177,34 +204,32 @@ export default function CustomerBalances() {
   const toast = useToast();
   const isMobile = useIsMobile();
   const [showFilters, setShowFilters] = useState(false);
-  const [sites, setSites] = useState<SiteOption[]>([]);
-  const [accounts, setAccounts] = useState<SiteAccount[]>([]);
-  const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
+  const [sites, setSites] = useState<BalanceSite[]>([]);
+  const [selectedSiteId, setSelectedSiteId] = useState<number | null>(null);
   const [selectedSnapshotId, setSelectedSnapshotId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [syncingId, setSyncingId] = useState<number | null>(null);
-  const [form, setForm] = useState({ siteId: '', username: '', password: '' });
+  const [clearingId, setClearingId] = useState<number | null>(null);
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [sort, setSort] = useState<SortState>(DEFAULT_SORT);
 
-  const selectedAccount = useMemo(
-    () => accounts.find((account) => account.id === selectedAccountId) || null,
-    [accounts, selectedAccountId],
+  const selectedSite = useMemo(
+    () => sites.find((site) => site.siteId === selectedSiteId) || null,
+    [sites, selectedSiteId],
   );
   const { data: snapshotList, reload: reloadSnapshots, reset: resetSnapshots } = useAsyncResource(
     async (signal) => {
-      const accountId = selectedAccountId;
-      if (!accountId) return null;
-      const payload = await api.getCustomerBalanceSnapshots(accountId, { signal });
+      const siteId = selectedSiteId;
+      if (!siteId) return null;
+      const payload = await api.getCustomerBalanceSnapshots(siteId, { signal });
       const snapshots: SnapshotSummary[] = Array.isArray(payload?.snapshots) ? payload.snapshots : [];
-      return { accountId, snapshots };
+      return { siteId, snapshots };
     },
     { autoLoad: false, onError: (error) => toast.error(error.message || '加载快照失败') },
   );
-  const snapshots = snapshotList?.accountId === selectedAccountId ? snapshotList.snapshots : [];
+  const snapshots = snapshotList?.siteId === selectedSiteId ? snapshotList.snapshots : [];
   const selectedSnapshot = snapshots.find((snapshot) => snapshot.id === selectedSnapshotId)
-    || selectedAccount?.latestSnapshot || snapshots[0] || null;
+    || snapshots[0] || selectedSite?.latestSnapshot || null;
   const snapshotId = selectedSnapshot?.id;
   const { data: users, loading: loadingUsers, error: usersError, reload: reloadUsers, reset: resetUsers } = useAsyncResource<CustomerUser[]>(
     async (signal) => {
@@ -216,8 +241,8 @@ export default function CustomerBalances() {
   );
 
   const aggregate = useMemo(() => {
-    const latest = accounts
-      .map((account) => account.latestSnapshot)
+    const latest = sites
+      .map((site) => site.latestSnapshot)
       .filter((snapshot): snapshot is SnapshotSummary => !!snapshot);
     return latest.reduce(
       (acc, snapshot) => ({
@@ -228,7 +253,7 @@ export default function CustomerBalances() {
       }),
       { sites: 0, totalUsers: 0, totalBalance: 0, lowBalanceUsers: 0 },
     );
-  }, [accounts]);
+  }, [sites]);
 
   // 快照客户是一次性全量返回的（没有分页），排序在前端本地完成，
   // 避免每次点击表头都重新发请求；默认顺序与接口一致（余额升序）。
@@ -255,18 +280,11 @@ export default function CustomerBalances() {
   const load = async () => {
     setLoading(true);
     try {
-      const [sitePayload, accountPayload] = await Promise.all([
-        api.getCustomerBalanceSites(),
-        api.getCustomerBalanceAccounts(),
-      ]);
-      const nextSites = Array.isArray(sitePayload?.sites) ? sitePayload.sites : [];
-      const nextAccounts = Array.isArray(accountPayload?.accounts) ? accountPayload.accounts : [];
+      const sitePayload = await api.getCustomerBalanceSites();
+      const nextSites: BalanceSite[] = Array.isArray(sitePayload?.sites) ? sitePayload.sites : [];
       setSites(nextSites);
-      setAccounts(nextAccounts);
-      setSelectedAccountId((current) => (
-        current && nextAccounts.some((account: SiteAccount) => account.id === current)
-          ? current
-          : (nextAccounts[0]?.id || null)
+      setSelectedSiteId((current) => (
+        current && nextSites.some((site) => site.siteId === current) ? current : (nextSites[0]?.siteId ?? null)
       ));
     } catch (error: any) {
       toast.error(error?.message || '加载客户余额失败');
@@ -280,43 +298,21 @@ export default function CustomerBalances() {
   }, []);
 
   useEffect(() => {
-    if (selectedAccountId) void reloadSnapshots();
+    setSelectedSnapshotId(null);
+    setFilters(EMPTY_FILTERS);
+    if (selectedSiteId) void reloadSnapshots();
     else resetSnapshots();
-  }, [selectedAccountId, accounts, reloadSnapshots, resetSnapshots]);
+  }, [selectedSiteId, reloadSnapshots, resetSnapshots]);
 
   useEffect(() => {
     if (snapshotId) void reloadUsers();
     else resetUsers();
   }, [snapshotId, filters, reloadUsers, resetUsers]);
 
-  const saveAccount = async () => {
-    const siteId = Number(form.siteId);
-    if (!siteId || !form.username.trim() || !form.password.trim()) {
-      toast.error('请选择站点并填写管理员账号和密码');
-      return;
-    }
-    setSaving(true);
+  const syncSite = async (site: BalanceSite) => {
+    setSyncingId(site.siteId);
     try {
-      const payload = await api.saveCustomerBalanceAccount({
-        siteId,
-        username: form.username.trim(),
-        password: form.password.trim(),
-      });
-      setForm({ siteId: '', username: '', password: '' });
-      toast.success('站点账号已保存');
-      await load();
-      if (payload?.account?.id) setSelectedAccountId(payload.account.id);
-    } catch (error: any) {
-      toast.error(error?.message || '保存失败');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const syncAccount = async (account: SiteAccount) => {
-    setSyncingId(account.id);
-    try {
-      const payload = await api.syncCustomerBalanceAccount(account.id);
+      const payload = await api.syncCustomerBalanceSite(site.siteId);
       toast.success(`已同步 ${payload?.snapshot?.totalUsers || 0} 个客户`);
       await load();
       if (payload?.snapshot?.id) setSelectedSnapshotId(payload.snapshot.id);
@@ -328,25 +324,19 @@ export default function CustomerBalances() {
     }
   };
 
-  const deleteAccount = async (account: SiteAccount) => {
-    if (!window.confirm(`删除 ${account.siteName} 的客户余额配置？`)) return;
+  const clearSnapshots = async (site: BalanceSite) => {
+    if (!window.confirm(`清空 ${site.siteName} 的客户余额快照？`)) return;
+    setClearingId(site.siteId);
     try {
-      await api.deleteCustomerBalanceAccount(account.id);
-      toast.success('配置已删除');
-      await load();
-    } catch (error: any) {
-      toast.error(error?.message || '删除失败');
-    }
-  };
-
-  const clearSnapshots = async (account: SiteAccount) => {
-    if (!window.confirm(`清空 ${account.siteName} 的客户余额快照？`)) return;
-    try {
-      await api.clearCustomerBalanceSnapshots(account.id);
+      await api.clearCustomerBalanceSnapshots(site.siteId);
       toast.success('快照已清空');
+      setSelectedSnapshotId(null);
       await load();
+      await reloadSnapshots();
     } catch (error: any) {
       toast.error(error?.message || '清空失败');
+    } finally {
+      setClearingId(null);
     }
   };
 
@@ -392,11 +382,13 @@ export default function CustomerBalances() {
     </div>
   );
 
+  const siteStatus = selectedSite ? credentialStatus(selectedSite.credential) : 'missing';
+
   return (
     <div className="animate-fade-in">
       <PageHeader
         title="客户余额"
-        description="通过站点管理员账号同步 New API 和 Sub2API 用户余额。"
+        description="使用自营站点的管理凭据同步 New API 与 Sub2API 的客户余额，无需再单独保存站点账号。"
         actions={(
           <button className="btn btn-ghost" onClick={load} disabled={loading}>
             {loading ? <><span className="spinner spinner-sm" /> 刷新中...</> : '刷新'}
@@ -406,7 +398,7 @@ export default function CustomerBalances() {
 
       <div className="customer-balance-stats">
         <div className="card customer-balance-stat">
-          <span>已配置站点</span>
+          <span>自营站点</span>
           <strong>{aggregate.sites}</strong>
         </div>
         <div className="card customer-balance-stat">
@@ -423,237 +415,234 @@ export default function CustomerBalances() {
         </div>
       </div>
 
-      <div className="customer-balance-layout">
-        <section className="card customer-balance-panel" style={{ minWidth: 0 }}>
-          <div className="customer-balance-panel-header">
-            <div>
-              <h3>站点账号</h3>
-              <p>保存站点管理员登录账号后即可同步客户列表。</p>
-            </div>
-          </div>
-          <div className="customer-balance-form">
-            <ModernSelect
-              aria-label="选择站点"
-              value={form.siteId}
-              onChange={(siteId) => setForm((current) => ({ ...current, siteId }))}
-              placeholder="选择站点"
-              options={sites.map((site) => ({
-                value: String(site.id),
-                label: `${site.name} · ${site.platform}${site.configured ? ' · 已配置' : ''}`,
-              }))}
-            />
-            <input
-              value={form.username}
-              onChange={(event) => setForm((current) => ({ ...current, username: event.target.value }))}
-              aria-label="管理员账号"
-              placeholder="管理员账号"
-              autoComplete="username"
-            />
-            <input
-              value={form.password}
-              onChange={(event) => setForm((current) => ({ ...current, password: event.target.value }))}
-              aria-label="管理员密码"
-              placeholder="管理员密码"
-              type="password"
-              autoComplete="current-password"
-            />
-            <button className="btn btn-primary" onClick={saveAccount} disabled={saving}>
-              {saving ? <><span className="spinner spinner-sm" /> 保存中...</> : '保存账号'}
-            </button>
-          </div>
-
-          <div className="customer-balance-account-list">
-            {accounts.length === 0 && (
-              <div className="empty-state">暂无站点账号</div>
-            )}
-            {accounts.map((account) => {
-              const active = account.id === selectedAccountId;
-              return (
-                <button
-                  key={account.id}
-                  type="button"
-                  className={`customer-balance-account ${active ? 'active' : ''}`}
-                  aria-pressed={active}
-                  onClick={() => setSelectedAccountId(account.id)}
-                >
-                  <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-                    <strong>{account.siteName}</strong>
-                    <span>{account.platform} · {account.username}</span>
-                  </div>
-                  <span className={account.lastError ? 'badge badge-error' : 'badge badge-muted'}>
-                    {account.lastError ? '异常' : (account.lastSyncedAt ? '已同步' : '未同步')}
+      {sites.length === 0 && !loading ? (
+        <div className="card empty-state" style={{ padding: 24 }}>
+          <p>还没有可同步的自营站点。请先到自营站点把 New API 或 Sub2API 站点标记为自营，并配置管理凭据。</p>
+          <Link className="btn btn-primary" to="/own-sites">前往自营站点</Link>
+        </div>
+      ) : (
+        <div className="customer-balance-sites" role="list" aria-label="自营站点">
+          {sites.map((site) => {
+            const status = credentialStatus(site.credential);
+            const active = site.siteId === selectedSiteId;
+            return (
+              <button
+                key={site.siteId}
+                type="button"
+                role="listitem"
+                className={`card customer-balance-site${active ? ' active' : ''}`}
+                aria-pressed={active}
+                data-testid={`customer-balance-site-${site.siteId}`}
+                onClick={() => setSelectedSiteId(site.siteId)}
+              >
+                <div className="customer-balance-site-head">
+                  <strong>{site.siteName}</strong>
+                  <span className="badge badge-muted">{site.platform}</span>
+                </div>
+                <span className="customer-balance-site-url">{site.siteUrl}</span>
+                <div className="customer-balance-site-foot">
+                  <span className={credentialBadgeClass(status)}>{credentialLabel(status)}</span>
+                  <span className="customer-balance-site-meta">
+                    {site.latestSnapshot
+                      ? `${site.latestSnapshot.totalUsers} 人 · ${formatMoney(site.latestSnapshot.totalBalance)}`
+                      : '暂无快照'}
                   </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
+                </div>
+                <span className="customer-balance-site-meta">
+                  {site.lastError ? `同步异常：${site.lastError}` : `最近同步：${formatTime(site.lastSyncedAt)}`}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-        <section className={`${isMobile ? '' : 'card customer-balance-panel '}customer-balance-main`}>
-          {selectedAccount ? (
-            <>
-              <div className="customer-balance-panel-header">
-                <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-                  <h3>{selectedAccount.siteName}</h3>
-                  <p>{selectedAccount.siteUrl}</p>
-                </div>
-                <div className="page-actions">
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => syncAccount(selectedAccount)}
-                    disabled={syncingId === selectedAccount.id}
-                  >
-                    {syncingId === selectedAccount.id ? <><span className="spinner spinner-sm" /> 同步中...</> : '同步余额'}
-                  </button>
-                  <button className="btn btn-ghost" onClick={() => clearSnapshots(selectedAccount)}>清空快照</button>
-                  <button className="btn btn-danger" onClick={() => deleteAccount(selectedAccount)}>删除配置</button>
-                </div>
+      <section className="card customer-balance-main" style={{ minWidth: 0 }}>
+        {selectedSite ? (
+          <>
+            <div className="customer-balance-panel-header">
+              <div style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                <h3>{selectedSite.siteName}</h3>
+                <p>{selectedSite.siteUrl}</p>
               </div>
+              <div className="page-actions">
+                <button
+                  className="btn btn-primary"
+                  onClick={() => syncSite(selectedSite)}
+                  disabled={syncingId === selectedSite.siteId || !selectedSite.credential}
+                  title={!selectedSite.credential ? '请先在自营站点配置管理凭据' : undefined}
+                >
+                  {syncingId === selectedSite.siteId
+                    ? <><span className="spinner spinner-sm" /> 同步中...</>
+                    : '同步余额'}
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => clearSnapshots(selectedSite)}
+                  disabled={clearingId === selectedSite.siteId || !selectedSite.latestSnapshot}
+                >
+                  {clearingId === selectedSite.siteId ? '清空中...' : '清空快照'}
+                </button>
+              </div>
+            </div>
 
-              {selectedAccount.lastError && (
-                <div className="alert alert-error">{selectedAccount.lastError}</div>
+            {siteStatus === 'missing' ? (
+              <div className="alert alert-error">
+                该站点尚未配置管理凭据，无法同步客户余额。请到 <Link to="/own-sites">自营站点</Link> 配置凭据。
+              </div>
+            ) : siteStatus === 'invalid' ? (
+              <div className="alert alert-error">
+                管理凭据无效：{selectedSite.credential?.lastError || '请到自营站点更新凭据'}
+              </div>
+            ) : siteStatus === 'unverified' ? (
+              <div className="alert alert-warning">
+                管理凭据尚未验证：{selectedSite.credential?.lastError || '请到自营站点验证凭据'}
+              </div>
+            ) : null}
+
+            {selectedSite.lastError && (
+              <div className="alert alert-error">{selectedSite.lastError}</div>
+            )}
+
+            <div className="customer-balance-snapshot-bar">
+              <ModernSelect
+                aria-label="余额快照"
+                value={selectedSnapshot ? String(selectedSnapshot.id) : ''}
+                onChange={(value) => setSelectedSnapshotId(Number(value) || null)}
+                placeholder="暂无快照"
+                options={snapshots.map((snapshot) => ({
+                  value: String(snapshot.id),
+                  label: `${formatTime(snapshot.createdAt)} · ${snapshot.totalUsers} 人 · ${formatMoney(snapshot.totalBalance)}`,
+                }))}
+              />
+              {selectedSnapshot && (
+                <div className="customer-balance-summary">
+                  <span>客户 {selectedSnapshot.totalUsers}</span>
+                  <span>活跃 {selectedSnapshot.activeUsers}</span>
+                  <span>低余额 {selectedSnapshot.lowBalanceUsers}</span>
+                  <span>{formatMoney(selectedSnapshot.totalBalance)}</span>
+                </div>
               )}
+            </div>
 
-              <div className="customer-balance-snapshot-bar">
+            <ResponsiveFilterPanel
+              isMobile={isMobile}
+              mobileOpen={showFilters}
+              onMobileOpen={() => setShowFilters(true)}
+              onMobileClose={() => setShowFilters(false)}
+              mobileTitle="筛选客户余额"
+              mobileContent={filterControls}
+              desktopContent={filterControls}
+            />
+
+            {isMobile && (
+              <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
                 <ModernSelect
-                  aria-label="余额快照"
-                  value={selectedSnapshot ? String(selectedSnapshot.id) : ''}
-                  onChange={(value) => setSelectedSnapshotId(Number(value) || null)}
-                  placeholder="暂无快照"
-                  options={snapshots.map((snapshot) => ({
-                    value: String(snapshot.id),
-                    label: `${formatTime(snapshot.createdAt)} · ${snapshot.totalUsers} 人 · ${formatMoney(snapshot.totalBalance)}`,
-                  }))}
+                  aria-label="客户排序字段"
+                  value={sort.field}
+                  options={SORT_COLUMNS.map(({ field, label }) => ({ value: field, label: `按${label}排序` }))}
+                  onChange={(field) => {
+                    const column = SORT_COLUMNS.find((item) => item.field === field);
+                    if (column && column.field !== sort.field) handleSort(column.field);
+                  }}
                 />
-                {selectedSnapshot && (
-                  <div className="customer-balance-summary">
-                    <span>客户 {selectedSnapshot.totalUsers}</span>
-                    <span>活跃 {selectedSnapshot.activeUsers}</span>
-                    <span>低余额 {selectedSnapshot.lowBalanceUsers}</span>
-                    <span>{formatMoney(selectedSnapshot.totalBalance)}</span>
-                  </div>
+                <button type="button" className="btn btn-ghost" onClick={() => handleSort(sort.field)}>
+                  {sort.direction === 'asc' ? '升序 ↑' : '降序 ↓'}
+                </button>
+              </div>
+            )}
+
+            {loadingUsers ? (
+              <div className="empty-state" role="status">加载客户列表中...</div>
+            ) : usersError ? (
+              <div className="alert alert-error" role="alert">
+                {usersError.message || '加载客户列表失败'}
+                <button type="button" className="btn btn-ghost" onClick={() => reloadUsers()}>重试</button>
+              </div>
+            ) : isMobile ? (
+              <div className="mobile-card-list">
+                {sortedUsers.map((user) => (
+                  <MobileCard
+                    key={user.id}
+                    title={userLabel(user)}
+                    subtitle={<span style={{ overflowWrap: 'anywhere' }}>{user.email || user.username || '-'}</span>}
+                    headerActions={<span className="badge badge-muted">{user.status || '-'}</span>}
+                  >
+                    <MobileField label="ID" value={user.upstreamUserId} />
+                    <MobileField label="分组" value={user.groupName || '-'} />
+                    <MobileField label="余额" value={<BalanceAmount value={user.balance} />} />
+                    <MobileField label="已用" value={formatMoney(user.used)} />
+                    <MobileField label="总额" value={formatMoney(user.quota)} />
+                    <MobileField label="最近活跃" value={formatTime(user.lastActiveAt)} />
+                  </MobileCard>
+                ))}
+                {selectedSnapshot && sortedUsers.length === 0 && (
+                  <div className="empty-state">没有匹配的客户</div>
                 )}
               </div>
-
-              <ResponsiveFilterPanel
-                isMobile={isMobile}
-                mobileOpen={showFilters}
-                onMobileOpen={() => setShowFilters(true)}
-                onMobileClose={() => setShowFilters(false)}
-                mobileTitle="筛选客户余额"
-                mobileContent={filterControls}
-                desktopContent={filterControls}
-              />
-
-              {isMobile && (
-                <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-                  <ModernSelect
-                    aria-label="客户排序字段"
-                    value={sort.field}
-                    options={SORT_COLUMNS.map(({ field, label }) => ({ value: field, label: `按${label}排序` }))}
-                    onChange={(field) => {
-                      const column = SORT_COLUMNS.find((item) => item.field === field);
-                      if (column && column.field !== sort.field) handleSort(column.field);
-                    }}
-                  />
-                  <button type="button" className="btn btn-ghost" onClick={() => handleSort(sort.field)}>
-                    {sort.direction === 'asc' ? '升序 ↑' : '降序 ↓'}
-                  </button>
-                </div>
-              )}
-
-              {loadingUsers ? (
-                <div className="empty-state" role="status">加载客户列表中...</div>
-              ) : usersError ? (
-                <div className="alert alert-error" role="alert">
-                  {usersError.message || '加载客户列表失败'}
-                  <button type="button" className="btn btn-ghost" onClick={() => reloadUsers()}>重试</button>
-                </div>
-              ) : isMobile ? (
-                <div className="mobile-card-list">
-                  {sortedUsers.map((user) => (
-                    <MobileCard
-                      key={user.id}
-                      title={userLabel(user)}
-                      subtitle={<span style={{ overflowWrap: 'anywhere' }}>{user.email || user.username || '-'}</span>}
-                      headerActions={<span className="badge badge-muted">{user.status || '-'}</span>}
-                    >
-                      <MobileField label="ID" value={user.upstreamUserId} />
-                      <MobileField label="分组" value={user.groupName || '-'} />
-                      <MobileField label="余额" value={<BalanceAmount value={user.balance} />} />
-                      <MobileField label="已用" value={formatMoney(user.used)} />
-                      <MobileField label="总额" value={formatMoney(user.quota)} />
-                      <MobileField label="最近活跃" value={formatTime(user.lastActiveAt)} />
-                    </MobileCard>
-                  ))}
-                  {selectedSnapshot && sortedUsers.length === 0 && (
-                    <div className="empty-state">没有匹配的客户</div>
-                  )}
-                </div>
-              ) : (
-                <div className="table-container customer-balance-table-wrap">
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        {SORT_COLUMNS.map((column) => {
-                          const active = sort.field === column.field;
-                          return (
-                            <th
-                              key={column.field}
-                              aria-sort={!active ? 'none' : (sort.direction === 'asc' ? 'ascending' : 'descending')}
+            ) : (
+              <div className="table-container customer-balance-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      {SORT_COLUMNS.map((column) => {
+                        const active = sort.field === column.field;
+                        return (
+                          <th
+                            key={column.field}
+                            aria-sort={!active ? 'none' : (sort.direction === 'asc' ? 'ascending' : 'descending')}
+                          >
+                            <button
+                              type="button"
+                              className={`customer-balance-sort${active ? ' is-active' : ''}`}
+                              data-testid={`customer-balance-sort-${column.field}`}
+                              onClick={() => handleSort(column.field)}
+                              title={`按${column.label}排序`}
                             >
-                              <button
-                                type="button"
-                                className={`customer-balance-sort${active ? ' is-active' : ''}`}
-                                data-testid={`customer-balance-sort-${column.field}`}
-                                onClick={() => handleSort(column.field)}
-                                title={`按${column.label}排序`}
-                              >
-                                <span>{column.label}</span>
-                                <span className="customer-balance-sort-arrow" aria-hidden="true">
-                                  {!active ? '↕' : (sort.direction === 'asc' ? '↑' : '↓')}
-                                </span>
-                              </button>
-                            </th>
-                          );
-                        })}
+                              <span>{column.label}</span>
+                              <span className="customer-balance-sort-arrow" aria-hidden="true">
+                                {!active ? '↕' : (sort.direction === 'asc' ? '↑' : '↓')}
+                              </span>
+                            </button>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedUsers.map((user) => (
+                      <tr key={user.id}>
+                        <td>
+                          <div className="customer-balance-user">
+                            <strong>{userLabel(user)}</strong>
+                            <span>{user.email || user.username || '-'}</span>
+                          </div>
+                        </td>
+                        <td>{user.upstreamUserId}</td>
+                        <td><span className="badge badge-muted">{user.status || '-'}</span></td>
+                        <td>{user.groupName || '-'}</td>
+                        <td><BalanceAmount value={user.balance} /></td>
+                        <td>{formatMoney(user.used)}</td>
+                        <td>{formatMoney(user.quota)}</td>
+                        <td>{formatTime(user.lastActiveAt)}</td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {sortedUsers.map((user) => (
-                        <tr key={user.id}>
-                          <td>
-                            <div className="customer-balance-user">
-                              <strong>{userLabel(user)}</strong>
-                              <span>{user.email || user.username || '-'}</span>
-                            </div>
-                          </td>
-                          <td>{user.upstreamUserId}</td>
-                          <td><span className="badge badge-muted">{user.status || '-'}</span></td>
-                          <td>{user.groupName || '-'}</td>
-                          <td><BalanceAmount value={user.balance} /></td>
-                          <td>{formatMoney(user.used)}</td>
-                          <td>{formatMoney(user.quota)}</td>
-                          <td>{formatTime(user.lastActiveAt)}</td>
-                        </tr>
-                      ))}
-                      {selectedSnapshot && sortedUsers.length === 0 && (
-                        <tr>
-                          <td colSpan={8} style={{ textAlign: 'center', color: 'var(--color-text-muted)' }}>
-                            没有匹配的客户
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="empty-state">先添加一个 New API 或 Sub2API 管理员站点账号</div>
-          )}
-        </section>
-      </div>
+                    ))}
+                    {selectedSnapshot && sortedUsers.length === 0 && (
+                      <tr>
+                        <td colSpan={8} style={{ textAlign: 'center', color: 'var(--color-text-muted)' }}>
+                          没有匹配的客户
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="empty-state">选择一个自营站点查看客户余额</div>
+        )}
+      </section>
     </div>
   );
 }

@@ -33,10 +33,6 @@ const UNFILTERED_SITE_SCAN_ALLOWLIST: Record<string, AllowedSiteScan> = {
     count: 3,
     reason: '备份与恢复必须覆盖所有 role 的站点，否则自营站点会丢。',
   },
-  'src/server/services/customerBalanceService.ts': {
-    count: 1,
-    reason: '下游客户余额的站点选项，按平台能力过滤后展示，不分上游/自营。',
-  },
   'src/server/services/dashboardResourceSummary.ts': {
     count: 1,
     reason: '仪表盘站点总数统计，口径是全部站点。',

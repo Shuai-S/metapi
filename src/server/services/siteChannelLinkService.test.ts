@@ -82,6 +82,7 @@ async function seedChannel(input: {
   name: string;
   models: string[];
   pricing?: unknown[];
+  entityKind?: 'channel' | 'account';
 }) {
   const { db, schema } = database;
   return db
@@ -89,7 +90,7 @@ async function seedChannel(input: {
     .values({
       siteId: input.siteId,
       externalId: input.externalId,
-      entityKind: 'channel',
+      entityKind: input.entityKind ?? 'channel',
       name: input.name,
       status: 'enabled',
       groups: JSON.stringify(['default']),
@@ -335,6 +336,37 @@ describe('site channel auto link reconciliation', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.status).toBe('orphan');
     expect(rows[0]!.enabled).toBe(false);
+  });
+
+  it('auto links an upstream sub2api account by account name and models', async () => {
+    const own = await seedSite('own', 'own', 'sub2api');
+    const upstream = await seedSite('up', 'upstream');
+    const account = await seedAccount(upstream.id);
+    const group = await seedGroup({
+      siteId: upstream.id,
+      accountId: account.id,
+      groupValue: 'claude',
+      name: 'Claude 官方',
+      models: ['claude-3-5-sonnet', 'claude-3-haiku'],
+    });
+    const siteAccount = await seedChannel({
+      siteId: own.id,
+      externalId: '7',
+      entityKind: 'account',
+      name: 'Claude 官方',
+      models: ['claude-3-5-sonnet', 'claude-3-haiku'],
+    });
+
+    const result = await linkService.reconcileChannelLinks(own.id);
+    expect(result.linked).toBe(1);
+    const rows = await linkRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.siteChannelId).toBe(siteAccount.id);
+    expect(rows[0]!.tokenGroupId).toBe(group.id);
+    expect(rows[0]!.status).toBe('active');
+    const evidence = JSON.parse(String(rows[0]!.evidence)) as Record<string, unknown>;
+    expect(evidence.matchedBy).toContain('name');
+    expect(evidence.matchedBy).toContain('models');
   });
 
   it('is idempotent across repeated runs', async () => {

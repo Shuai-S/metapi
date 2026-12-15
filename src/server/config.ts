@@ -162,6 +162,10 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     accountTokenGroupRefreshIntervalMinutes: Math.max(5, Math.trunc(parseNumber(env.ACCOUNT_TOKEN_GROUP_REFRESH_INTERVAL_MINUTES, 60))),
     accountTokenModelRefreshIntervalMinutes: Math.max(5, Math.trunc(parseNumber(env.ACCOUNT_TOKEN_MODEL_REFRESH_INTERVAL_MINUTES, 360))),
     siteChannelSyncIntervalMinutes: Math.max(5, Math.trunc(parseNumber(env.SITE_CHANNEL_SYNC_INTERVAL_MINUTES, 30))),
+    customerBalanceSyncIntervalMinutes: Math.max(
+      60,
+      Math.trunc(parseNumber(env.CUSTOMER_BALANCE_SYNC_INTERVAL_MINUTES, 360)),
+    ),
     modelAvailabilityProbeEnabled: parseBoolean(env.MODEL_AVAILABILITY_PROBE_ENABLED, false),
     // 分组覆盖补齐：缺失令牌自动补建（D-B 默认开；额度参数见 docs/plans/token-group-catalog-design.md §5）。
     accountTokenProvisionEnabled: parseBoolean(env.ACCOUNT_TOKEN_PROVISION_ENABLED, true),

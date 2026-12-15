@@ -35,21 +35,40 @@ function CredentialBadge({ site }: { site: SiteChannelSite }) {
   } else if (credential.status === 'unverified') {
     statusText = tr('待验证');
   }
-  const fullAccess = site.platform === 'sub2api' && credential.authKind === 'sub2api-admin-key';
-  // 权限说明进 title：表格列宽有限，长句会把整行撑开；P2 之后这里换成本地实测的能力徽章。
-  const fullAccessHint = fullAccess ? tr('上游未提供细粒度渠道权限，只能用 full-access admin key。') : undefined;
+  const capabilities = credential.capabilities;
+  const capabilityRows = [
+    { label: tr('账号读取'), value: capabilities?.accountsRead },
+    { label: tr('用户读取'), value: capabilities?.usersRead },
+    { label: tr('渠道读取'), value: capabilities?.channelsRead },
+  ];
+  const checkedRows = capabilityRows.filter((row) => typeof row.value === 'boolean');
+  const allowedRows = checkedRows.filter((row) => row.value === true);
+  const deniedRows = checkedRows.filter((row) => row.value === false);
+  let capabilityLabel = tr('权限未探测');
+  let capabilityClass = 'badge badge-muted';
+  if (allowedRows.length > 0 && deniedRows.length === 0) {
+    capabilityLabel = tr('权限充足');
+    capabilityClass = 'badge badge-success';
+  } else if (checkedRows.length > 0 && allowedRows.length === 0) {
+    capabilityLabel = tr('无权限');
+    capabilityClass = 'badge badge-error';
+  } else if (deniedRows.length > 0) {
+    capabilityLabel = tr('权限受限');
+    capabilityClass = 'badge badge-warning';
+  }
+  const capabilityHint = capabilityRows
+    .map((row) => row.label + ': ' + (typeof row.value === 'boolean' ? (row.value ? '✓' : '✕') : '—'))
+    .join(' · ');
   return (
     <div style={{ display: 'grid', gap: 2 }}>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-        <span className={statusClass} title={fullAccessHint}>{statusText}</span>
+        <span className={statusClass}>{statusText}</span>
         {credential.secretMasked ? (
           <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--font-size-meta)', color: 'var(--color-text-muted)' }}>
             {credential.secretMasked}
           </span>
         ) : null}
-        {fullAccess ? (
-          <span className="badge badge-muted" title={fullAccessHint}>{tr('全文权限')}</span>
-        ) : null}
+        <span className={capabilityClass} title={capabilityHint}>{capabilityLabel}</span>
       </div>
       {credential.lastError ? (
         <span
@@ -107,6 +126,7 @@ export default function OwnSites() {
   const [deleteTarget, setDeleteTarget] = useState<SiteChannelSite | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [syncingSiteId, setSyncingSiteId] = useState<number | null>(null);
+  const [verifyingSiteId, setVerifyingSiteId] = useState<number | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -194,6 +214,19 @@ export default function OwnSites() {
     }
   };
 
+  const handleVerifyCredential = async (site: SiteChannelSite) => {
+    setVerifyingSiteId(site.siteId);
+    try {
+      await api.verifySiteChannelCredential(site.siteId);
+      toast.success(tr('权限探测完成'));
+      reload();
+    } catch (err) {
+      toast.error(tr('权限探测失败') + '：' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setVerifyingSiteId(null);
+    }
+  };
+
   /** 主操作留在行内，其余动作收进「更多」菜单：4 个按钮平铺会把操作列撑出视口。 */
   const renderActions = (site: SiteChannelSite) => (
     <div style={{ display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'flex-end' }}>
@@ -216,6 +249,11 @@ export default function OwnSites() {
           ...(site.credential
             ? [
                 {
+                  key: 'verify-credential',
+                  label: verifyingSiteId === site.siteId ? tr('探测中…') : tr('重新探测权限'),
+                  onSelect: () => { if (verifyingSiteId !== site.siteId) void handleVerifyCredential(site); },
+                },
+                {
                   key: 'delete-credential',
                   label: tr('删除凭据'),
                   tone: 'danger' as const,
@@ -226,7 +264,7 @@ export default function OwnSites() {
           {
             key: 'resources',
             label: tr('本站资源'),
-            onSelect: () => navigate('/own-sites/channels?siteId=' + site.siteId),
+            onSelect: () => navigate('/own-sites/resources?siteId=' + site.siteId),
           },
         ]}
       />
@@ -279,7 +317,7 @@ export default function OwnSites() {
           {sites.map((site) => (
             <MobileCard
               key={site.siteId}
-              title={<Link to={'/own-sites/channels?siteId=' + site.siteId} style={{ color: 'var(--color-primary)' }}>{site.name}</Link>}
+              title={<Link to={'/own-sites/resources?siteId=' + site.siteId} style={{ color: 'var(--color-primary)' }}>{site.name}</Link>}
               subtitle={site.url}
               footerActions={renderActions(site)}
             >
@@ -315,7 +353,7 @@ export default function OwnSites() {
                 <tr key={site.siteId}>
                   <td>
                     <div style={{ display: 'grid', gap: 2 }}>
-                      <Link to={'/own-sites/channels?siteId=' + site.siteId} style={{ color: 'var(--color-primary)', fontWeight: 600 }}>
+                      <Link to={'/own-sites/resources?siteId=' + site.siteId} style={{ color: 'var(--color-primary)', fontWeight: 600 }}>
                         {site.name}
                       </Link>
                       {site.url ? (
