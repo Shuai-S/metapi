@@ -15,6 +15,14 @@ import { normalizeSessionToken, parseSiteUrl, protectSessionHeaders } from './ch
 
 export const SUB2API_MANAGED_REFRESH_LEAD_MS = 120 * 1000;
 
+/**
+ * Slow deployments answer /api/v1/auth/refresh in 15s or more, and a refresh
+ * response rotates the one-shot token: aborting a request that already reached
+ * the server loses the new refresh token and strands the account. Keep this
+ * well above observed latency instead of a tight client budget.
+ */
+export const SUB2API_REFRESH_TIMEOUT_MS = 30 * 1000;
+
 type Sub2ApiRefreshedCredentials = {
   accessToken: string;
   refreshToken: string;
@@ -148,7 +156,7 @@ export async function refreshSub2ApiManagedSession(params: {
     const init = withSiteRecordProxyRequestInit(params.site, {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(SUB2API_REFRESH_TIMEOUT_MS),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: refreshToken }),
     }, resolveProxyUrlFromExtraConfig(params.currentExtraConfig));

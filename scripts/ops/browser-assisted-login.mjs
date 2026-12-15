@@ -123,6 +123,7 @@ const PAGE_PROBE = `(async () => {
     tencent: tencentWidget,
     tencentEnabled: !!(settings && (settings.tencent_captcha_enabled === true || settings.tencentCaptchaEnabled === true)),
     turnstileEnabled: !!(settings && (settings.turnstile_enabled === true || settings.turnstileEnabled === true)),
+    siteKey: (settings && (settings.turnstile_site_key || settings.turnstileSiteKey)) || null,
     hasLoginForm: !!document.querySelector('input[type="password"]'),
     hasStoredRefresh: !!localStorage.getItem('refresh_token'),
     text: (document.body ? document.body.innerText : '').slice(0, 400),
@@ -134,6 +135,37 @@ async function probePage(scope) {
   if (!r.ok) return { ok: false, error: r.error };
   try { return { ok: true, data: JSON.parse(r.value.value) }; }
   catch { return { ok: false, error: 'probe parse failed' }; }
+}
+
+// 少数部署只输出 Turnstile 容器却从不挂载组件（mhapi.net 即如此），
+// 表现为页面里没有 iframe、getResponse() 永远为空。这里显式 render 一次兜底。
+const RENDER_TURNSTILE = (siteKey) => `(async () => {
+  const ts = window.turnstile;
+  if (!ts || typeof ts.render !== 'function') return JSON.stringify({ ok: false, reason: 'turnstile 未加载' });
+  const host = document.querySelector('.turnstile-container > div > div')
+    || document.querySelector('.cf-turnstile')
+    || document.querySelector('[data-sitekey]');
+  if (!host) return JSON.stringify({ ok: false, reason: '未找到 Turnstile 容器' });
+  if (!host.dataset.metapiRendered) {
+    host.dataset.metapiRendered = '1';
+    try { ts.render(host, { sitekey: ${JSON.stringify(siteKey)}, theme: 'auto' }); }
+    catch (e) { return JSON.stringify({ ok: false, reason: String((e && e.message) || e) }); }
+  }
+  return JSON.stringify({ ok: true });
+})()`;
+
+async function renderTurnstileFallback(scope, siteKey) {
+  if (!siteKey) return { ok: false, error: '缺少 turnstile sitekey' };
+  const started = evalJson(scope, RENDER_TURNSTILE(siteKey), 60000);
+  if (!started.ok) return { ok: false, error: started.error };
+  if (!started.data.ok) return { ok: false, error: started.data.reason };
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const p = await probePage(scope);
+    if (p.ok && p.data.token) return { ok: true, token: p.data.token };
+    await sleep(2000);
+  }
+  return { ok: false, error: '显式渲染后仍未取得 token' };
 }
 
 function evalJson(scope, expr, timeoutMs = 60000) {
@@ -343,7 +375,16 @@ async function loginOnSite({ siteUrl, email, password, scope, accountId }) {
   if (probe.tencent || probe.tencentEnabled) {
     return loginWithTencent({ email, password, scope, accountId, siteUrl });
   }
-  const token = probe.token || '';
+  let token = probe.token || '';
+  if (!token && (probe.siteKey || probe.turnstileEnabled)) {
+    const fallback = await renderTurnstileFallback(scope, probe.siteKey);
+    if (fallback.ok) {
+      token = fallback.token;
+      if (VERBOSE) console.log(`  ${scope}: Turnstile 首次未渲染，已显式兜底`);
+    } else if (VERBOSE) {
+      console.log(`  ${scope}: Turnstile 兜底失败（${fallback.error}），仍按无 token 继续`);
+    }
+  }
 
   const payload = { email, password, turnstile_token: token };
   const expr = `(async () => { const resp = await fetch('/api/v1/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: ${JSON.stringify(JSON.stringify(payload))} }); const text = await resp.text(); let data = null; try { data = JSON.parse(text); } catch {} const d = data && data.data; return JSON.stringify({ status: resp.status, code: data && data.code, message: data && (data.message || data.reason || ''), access_token: d && d.access_token, refresh_token: d && d.refresh_token || null, expires_in: d && d.expires_in || null, requires_2fa: !!(d && d.requires_2fa), user_id: d && d.user && (d.user.id ?? d.user.user_id ?? null), username: d && d.user && d.user.username || null }); })()`;

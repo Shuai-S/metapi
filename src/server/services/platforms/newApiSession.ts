@@ -12,7 +12,8 @@ import {
 export const NEW_API_REFRESH_COOKIE = 'new_api_refresh';
 export const NEW_API_MANAGED_SESSION_KIND = 'new-api-refresh-cookie';
 
-const NEW_API_REFRESH_TIMEOUT_MS = 10_000;
+/** Refresh rotate the HttpOnly cookie; aborting a sent request strands the session. */
+const NEW_API_REFRESH_TIMEOUT_MS = 30_000;
 
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '');
