@@ -295,25 +295,100 @@ function serializeForeignKey(foreignKey: SchemaContractForeignKey): string {
   ].join('|');
 }
 
+// 显式、可审计的破坏性 schema 变更例外（只允许这里列出的条目，新增条目必须带设计依据）。
+// 依据：docs/plans/2026-12-15-upstream-rename-and-site-channels.md §5.3 / 决策 D11。
+// sites 唯一约束由 (platform, url) 改为 (role, platform, url)，因此旧索引必须被删除：
+// 自营站点与上游站点同平台同 URL 是合法场景，旧约束会直接拦下。
+// 迁移重放因此需要 trim 旧的重复站点数据，见 migrate.ts 的 deduplicateLegacySitesForUniqueIndex。
+interface DestructiveSchemaException {
+  kind: 'index' | 'unique';
+  name: string;
+  designRef: string;
+}
+
+const destructiveSchemaExceptions: readonly DestructiveSchemaException[] = [
+  {
+    kind: 'index',
+    name: 'sites_platform_url_unique',
+    designRef: 'docs/plans/2026-12-15-upstream-rename-and-site-channels.md D11 (§5.3)',
+  },
+  {
+    kind: 'unique',
+    name: 'sites_platform_url_unique',
+    designRef: 'docs/plans/2026-12-15-upstream-rename-and-site-channels.md D11 (§5.3)',
+  },
+];
+
+const destructiveSchemaExceptionViolations = new Set(
+  destructiveSchemaExceptions.map((exception) => `removed ${exception.kind} ${exception.name}`),
+);
+
+// 例外允许的删除必须在升级 SQL 里真的落成 DROP，否则老库升级后旧唯一约束还在，
+// 「同一 URL 不同 role」依旧会被拦下。sqlite 交给 drizzle 迁移文件，这里不重复输出。
+function buildDestructiveSchemaStatements(
+  dialect: SqlDialect,
+  currentContract: SchemaContract,
+  previousContract: SchemaContract,
+): string[] {
+  if (dialect === 'sqlite') {
+    return [];
+  }
+
+  const currentSchemaObjectNames = new Set([
+    ...currentContract.indexes.map((index) => index.name),
+    ...currentContract.uniques.map((unique) => unique.name),
+  ]);
+  const statements: string[] = [];
+  const emittedNames = new Set<string>();
+
+  for (const exception of destructiveSchemaExceptions) {
+    if (currentSchemaObjectNames.has(exception.name) || emittedNames.has(exception.name)) {
+      continue;
+    }
+
+    const removedIndex = previousContract.indexes.find((index) => index.name === exception.name);
+    const removedUnique = previousContract.uniques.find((unique) => unique.name === exception.name);
+    const removed = removedIndex ?? removedUnique;
+    if (!removed) {
+      continue;
+    }
+
+    emittedNames.add(exception.name);
+    if (dialect === 'mysql') {
+      statements.push(`DROP INDEX ${quoteIdentifier('mysql', exception.name)} ON ${quoteIdentifier('mysql', removed.table)}`);
+    } else {
+      statements.push(`DROP INDEX IF EXISTS ${quoteIdentifier('postgres', exception.name)}`);
+    }
+  }
+
+  return statements;
+}
+
 function assertAdditiveSchemaDiff(currentContract: SchemaContract, previousContract: SchemaContract): void {
   const violations: string[] = [];
+  const recordViolation = (violation: string): void => {
+    if (destructiveSchemaExceptionViolations.has(violation)) {
+      return;
+    }
+    violations.push(violation);
+  };
 
   for (const [tableName, previousTable] of Object.entries(previousContract.tables)) {
     const currentTable = currentContract.tables[tableName];
     if (!currentTable) {
-      violations.push(`removed table ${tableName}`);
+      recordViolation(`removed table ${tableName}`);
       continue;
     }
 
     for (const [columnName, previousColumn] of Object.entries(previousTable.columns)) {
       const currentColumn = currentTable.columns[columnName];
       if (!currentColumn) {
-        violations.push(`removed column ${tableName}.${columnName}`);
+        recordViolation(`removed column ${tableName}.${columnName}`);
         continue;
       }
 
       if (serializeColumn(currentColumn) !== serializeColumn(previousColumn)) {
-        violations.push(`changed column ${tableName}.${columnName}`);
+        recordViolation(`changed column ${tableName}.${columnName}`);
       }
     }
   }
@@ -322,11 +397,11 @@ function assertAdditiveSchemaDiff(currentContract: SchemaContract, previousContr
   for (const previousIndex of previousContract.indexes) {
     const currentIndex = currentIndexes.get(previousIndex.name);
     if (!currentIndex) {
-      violations.push(`removed index ${previousIndex.name}`);
+      recordViolation(`removed index ${previousIndex.name}`);
       continue;
     }
     if (serializeIndex(currentIndex) !== serializeIndex(previousIndex)) {
-      violations.push(`changed index ${previousIndex.name}`);
+      recordViolation(`changed index ${previousIndex.name}`);
     }
   }
 
@@ -334,18 +409,18 @@ function assertAdditiveSchemaDiff(currentContract: SchemaContract, previousContr
   for (const previousUnique of previousContract.uniques) {
     const currentUnique = currentUniques.get(previousUnique.name);
     if (!currentUnique) {
-      violations.push(`removed unique ${previousUnique.name}`);
+      recordViolation(`removed unique ${previousUnique.name}`);
       continue;
     }
     if (serializeUnique(currentUnique) !== serializeUnique(previousUnique)) {
-      violations.push(`changed unique ${previousUnique.name}`);
+      recordViolation(`changed unique ${previousUnique.name}`);
     }
   }
 
   const currentForeignKeys = new Set(currentContract.foreignKeys.map(serializeForeignKey));
   for (const previousForeignKey of previousContract.foreignKeys) {
     if (!currentForeignKeys.has(serializeForeignKey(previousForeignKey))) {
-      violations.push(`removed foreign key ${previousForeignKey.table}(${previousForeignKey.columns.join(',')})`);
+      recordViolation(`removed foreign key ${previousForeignKey.table}(${previousForeignKey.columns.join(',')})`);
     }
   }
 
@@ -425,6 +500,7 @@ export function generateUpgradeSql(
   assertAdditiveSchemaDiff(currentContract, previousContract);
 
   const previousTableNames = new Set(Object.keys(previousContract.tables));
+  const destructiveSchemaStatements = buildDestructiveSchemaStatements(dialect, currentContract, previousContract);
   const currentTableNames = Object.keys(currentContract.tables).sort((left, right) => left.localeCompare(right, 'en'));
   const addedTableNames = currentTableNames.filter((tableName) => !previousTableNames.has(tableName));
   const addedTablesContract: SchemaContract = {
@@ -488,6 +564,7 @@ export function generateUpgradeSql(
       .map((foreignKey) => buildAddForeignKeyStatement(dialect, foreignKey));
 
   const statements = [
+    ...destructiveSchemaStatements,
     ...addedTableStatements,
     ...addColumnStatements,
     ...uniqueStatements,

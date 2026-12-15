@@ -6,6 +6,7 @@ import { getAutoReloginConfig, getManagedSessionFromExtraConfig } from './accoun
 import { canRetryBlockedAuthRecovery } from './authRecoveryService.js';
 import { isSub2ApiPlatform } from './sub2apiManagedAuth.js';
 import { autoReloginAccountWithStoredPasswordSingleflight } from './accountSessionReloginService.js';
+import { SITE_ROLE_UPSTREAM, siteRoleCondition } from './siteScope.js';
 
 /**
  * 非 sub2api 过期账号的恢复调度器。
@@ -57,6 +58,8 @@ export async function executeAccountRecoveryPass(input: { nowMs?: number } = {})
     .where(and(
       sql`${normalizedLifecycleStatusSql(schema.accounts.status)} = ${EXPIRED_STATUS}`,
       sql`${normalizedLifecycleStatusSql(schema.sites.status)} = ${ACTIVE_STATUS}`,
+      // 设计稿 D12：自动恢复只针对上游站点。
+      siteRoleCondition(SITE_ROLE_UPSTREAM),
     ))
     .all() as Array<{
       accounts: typeof schema.accounts.$inferSelect;

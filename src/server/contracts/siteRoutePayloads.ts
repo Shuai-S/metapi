@@ -4,11 +4,15 @@ import { batchActionPayloadSchema, modelsPayloadSchema } from './sharedPayloadSc
 
 const requiredTrimmedString = z.string().trim().min(1);
 const unknownField = z.unknown().optional();
+// 设计稿 D11：站点分两类——upstream = 接入的上游站点（现有 UI 默认视角），own = 自营站点。
+// 非法 role 直接 400（不静默回落 upstream），避免前端拼错字段时建出错误作用域的站点。
+const siteRoleSchema = z.enum(['upstream', 'own']);
 
 const siteCreatePayloadSchema = z.object({
   name: requiredTrimmedString,
   url: requiredTrimmedString,
   platform: z.string().trim().optional(),
+  role: siteRoleSchema.optional(),
   initializationPresetId: z.union([z.string(), z.null()]).optional(),
   proxyUrl: unknownField,
   useSystemProxy: unknownField,
@@ -28,6 +32,7 @@ const siteUpdatePayloadSchema = z.object({
   name: requiredTrimmedString.optional(),
   url: requiredTrimmedString.optional(),
   platform: requiredTrimmedString.optional(),
+  role: siteRoleSchema.optional(),
   proxyUrl: unknownField,
   useSystemProxy: unknownField,
   customHeaders: unknownField,
@@ -70,6 +75,9 @@ function formatSitePayloadError(error: z.ZodError): string {
   }
   if (firstPath === 'platform') {
     return 'Invalid platform. Expected string.';
+  }
+  if (firstPath === 'role') {
+    return 'Invalid role. Expected upstream or own.';
   }
   if (firstPath === 'remark') {
     return 'Invalid remark. Expected string or null.';

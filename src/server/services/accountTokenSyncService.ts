@@ -1,4 +1,5 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { SITE_ROLE_UPSTREAM, siteRoleCondition } from './siteScope.js';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { withTimeout } from '../shared/async.js';
@@ -418,7 +419,8 @@ function buildCoverageRefreshFailureItem(
 async function listSyncAllAccountTokenRows(): Promise<AccountWithSiteRow[]> {
   const rows = await db.select().from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(eq(schema.sites.status, 'active'))
+    // 设计稿 D12：令牌同步只跑上游站点。
+    .where(and(eq(schema.sites.status, 'active'), siteRoleCondition(SITE_ROLE_UPSTREAM)))
     .all();
   return rows
     .filter((row) => !isApiKeyConnection(row.accounts))

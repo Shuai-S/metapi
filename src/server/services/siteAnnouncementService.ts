@@ -5,6 +5,7 @@ import { getAdapter } from './platforms/index.js';
 import { sendNotification } from './notifyService.js';
 import { formatUtcSqlDateTime } from './localTimeService.js';
 import type { SiteAnnouncement } from './platforms/base.js';
+import { SITE_ROLE_UPSTREAM, siteRoleCondition } from './siteScope.js';
 
 export type SiteAnnouncementSyncResult = {
   scannedSites: number;
@@ -61,9 +62,10 @@ async function listTargetSites(siteId?: number | null) {
       .all();
   }
 
+  // 设计稿 D11：不指定站点时是站点级批量入口，只抓上游站点；自营站点的公告不属于上游侧。
   return await db.select()
     .from(schema.sites)
-    .where(eq(schema.sites.status, 'active'))
+    .where(and(eq(schema.sites.status, 'active'), siteRoleCondition(SITE_ROLE_UPSTREAM)))
     .all();
 }
 

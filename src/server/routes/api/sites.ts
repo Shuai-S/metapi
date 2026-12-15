@@ -16,6 +16,7 @@ import { parseSiteProxyUrlInput } from '../../services/siteProxy.js';
 import type { PlatformDetectionContext } from '../../services/platforms/base.js';
 import { detectSiteCheckin } from '../../services/checkinDetectionService.js';
 import { listCheckinPresets } from '../../services/checkinPresets/index.js';
+import { parseSiteRoleFilter, siteRoleCondition } from '../../services/siteScope.js';
 import {
   attachSiteApiEndpoints,
   batchUpdateSiteConfigurations,
@@ -176,9 +177,12 @@ async function readSiteAccountSummaries(siteId?: number) {
 }
 
 export async function sitesRoutes(app: FastifyInstance) {
-  // List all sites
-  app.get<{ Querystring: { view?: string } }>('/api/sites', async (request, reply) => {
-    const siteRows: Array<typeof schema.sites.$inferSelect> = await db.select().from(schema.sites).all();
+  // List sites. 设计稿 D11：?role=own|upstream|all，缺省 upstream，保持既有 UI 只看到上游站点。
+  app.get<{ Querystring: { view?: string; role?: string } }>('/api/sites', async (request, reply) => {
+    const roleFilter = parseSiteRoleFilter(request.query.role);
+    const siteRows: Array<typeof schema.sites.$inferSelect> = roleFilter === 'all'
+      ? await db.select().from(schema.sites).all()
+      : await db.select().from(schema.sites).where(siteRoleCondition(roleFilter)).all();
     const siteRowsWithApiEndpoints = await attachSiteApiEndpoints(siteRows);
     const summaries = await readSiteAccountSummaries();
 
@@ -226,6 +230,8 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Add a site
   app.post<{ Body: unknown; Querystring: { view?: string } }>('/api/sites', async (request, reply) => {
+    // 设计稿 D11：body.role 可选（'upstream'|'own'，缺省 upstream，非法值由 contract 返回 400），
+    // 这里原样透传 parsed.data，由 siteConfigurationService 写入 sites.role。
     const parsed = parseSiteCreatePayload(request.body);
     if (!parsed.success) return reply.code(400).send({ error: parsed.error });
     const detectionContext = buildPlatformDetectionContext(parsed.data, reply);
@@ -238,6 +244,7 @@ export async function sitesRoutes(app: FastifyInstance) {
 
   // Update a site
   app.put<{ Params: { id: string }; Body: unknown; Querystring: { view?: string } }>('/api/sites/:id', async (request, reply) => {
+    // 设计稿 D11：站点更新允许带 role 改作用域；撞 (role, platform, url) 唯一索引时服务层返回 409。
     const id = parseSiteId(request.params.id);
     if (!Number.isSafeInteger(id)) return reply.code(400).send({ error: 'Invalid site id' });
     if (Number.isNaN(id)) return reply.code(400).send({ error: 'Invalid site id' });

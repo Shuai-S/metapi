@@ -1,4 +1,5 @@
 import { and, eq, inArray } from 'drizzle-orm';
+import { SITE_ROLE_UPSTREAM, siteRoleCondition } from './siteScope.js';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
@@ -191,6 +192,8 @@ async function listCoverageCandidates(accountIds?: number[]): Promise<CoverageCa
     .select()
     .from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+    // 设计稿 D12：补建令牌只针对上游站点。
+    .where(siteRoleCondition(SITE_ROLE_UPSTREAM))
     .all();
 
   return rows
@@ -593,7 +596,7 @@ async function loadAccountWithSite(accountId: number): Promise<AccountWithSiteRo
     .select()
     .from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(eq(schema.accounts.id, accountId))
+    .where(and(eq(schema.accounts.id, accountId), siteRoleCondition(SITE_ROLE_UPSTREAM)))
     .get();
   return row ?? null;
 }

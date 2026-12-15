@@ -586,7 +586,11 @@ describe('sqlite migrate bootstrap', () => {
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
-    const appliedEntries = journalEntries.filter((entry) => entry.tag !== '0013_oauth_multi_provider');
+    // 设计稿 D11：老库停在 0041 的状态——既没有 sites_platform_url_unique（0013 未应用），
+    // 也没有 role 列与 sites_role_platform_url_unique（0042 未应用）。重复站点只能插进这种旧库。
+    const appliedEntries = journalEntries.filter(
+      (entry) => entry.tag !== '0013_oauth_multi_provider' && entry.tag !== '0042_purple_wildside',
+    );
 
     for (const entry of appliedEntries) {
       const sqlText = readFileSync(join(migrationsDir, `${entry.tag}.sql`), 'utf8');
@@ -623,12 +627,13 @@ describe('sqlite migrate bootstrap', () => {
 
     const verified = new Database(dbPath, { readonly: true });
     const sites = verified
-      .prepare('SELECT id, name, url, platform, status, is_pinned, sort_order, global_weight FROM sites ORDER BY id ASC')
+      .prepare('SELECT id, name, url, platform, role, status, is_pinned, sort_order, global_weight FROM sites ORDER BY id ASC')
       .all() as Array<{
       id: number;
       name: string;
       url: string;
       platform: string;
+      role: string;
       status: string;
       is_pinned: number;
       sort_order: number;
@@ -647,6 +652,7 @@ describe('sqlite migrate bootstrap', () => {
         name: 'Primary Codex',
         url: 'https://chatgpt.com/backend-api/codex',
         platform: 'codex',
+        role: 'upstream',
       }),
     ]);
     expect(accounts).toEqual([
@@ -659,6 +665,57 @@ describe('sqlite migrate bootstrap', () => {
     ]);
 
     verified.close();
+  });
+
+  it('deduplicates legacy duplicate sites by role once the role column exists', async () => {
+    const dataDir = createTempDir('metapi-migrate-duplicate-sites-role-');
+    const dbPath = join(dataDir, 'hub.db');
+    const sqlite = new Database(dbPath);
+    const journalEntries = readMigrationJournalEntries();
+
+    for (const entry of journalEntries) {
+      const sqlText = readFileSync(join(migrationsDir, `${entry.tag}.sql`), 'utf8');
+      applyMigrationSql(sqlite, sqlText);
+    }
+    recordAppliedMigrations(sqlite, journalEntries);
+
+    // 设计稿 D11：模拟「role 列已加、三列唯一索引还没建」的半升级库，才能插进旧重复数据。
+    sqlite.exec('DROP INDEX IF EXISTS `sites_role_platform_url_unique`;');
+    sqlite.exec(`
+      INSERT INTO sites (id, name, url, platform, role, status, is_pinned, sort_order, global_weight)
+      VALUES
+        (101, 'Primary Codex', 'https://chatgpt.com/backend-api/codex', 'codex', 'upstream', 'active', 0, 0, 1),
+        (202, 'Duplicate Codex', 'https://chatgpt.com/backend-api/codex', 'codex', 'upstream', 'disabled', 1, 9, 3),
+        (303, 'Own Codex', 'https://chatgpt.com/backend-api/codex', 'codex', 'own', 'active', 0, 10, 1);
+
+      INSERT INTO accounts (site_id, username, access_token, status, checkin_enabled)
+      VALUES
+        (101, 'first@example.com', 'token-a', 'active', 0),
+        (202, 'second@example.com', 'token-b', 'disabled', 0);
+    `);
+
+    process.env.DATA_DIR = dataDir;
+    vi.resetModules();
+
+    const { __migrateTestUtils } = await import('./migrate.js');
+    const deduplicated = __migrateTestUtils.deduplicateLegacySitesForUniqueIndex(sqlite);
+
+    expect(deduplicated).toBe(true);
+    expect(sqlite.prepare('SELECT id, role FROM sites ORDER BY id ASC').all()).toEqual([
+      { id: 101, role: 'upstream' },
+      { id: 303, role: 'own' },
+    ]);
+    expect(sqlite.prepare('SELECT username, site_id FROM accounts ORDER BY username ASC').all()).toEqual([
+      { username: 'first@example.com', site_id: 101 },
+      { username: 'second@example.com', site_id: 101 },
+    ]);
+
+    // 去重之后三列唯一索引必须能真的建起来，否则升级会卡在 DDL。
+    expect(() => {
+      sqlite.exec('CREATE UNIQUE INDEX `sites_role_platform_url_unique` ON `sites` (`role`,`platform`,`url`);');
+    }).not.toThrow();
+
+    sqlite.close();
   });
 
   it('fails fast when duplicate-column recovery exceeds the retry budget', async () => {
@@ -675,7 +732,7 @@ describe('sqlite migrate bootstrap', () => {
       .runSqliteMigrationRecoveryLoop as ((input: {
         runMigrate: () => void;
         recoverDuplicateColumnMigrationError: (error: unknown) => { tag: string; recoveredCount: number } | null;
-        isSitesPlatformUrlUniqueConflictError: (error: unknown) => boolean;
+        isSitesUrlUniqueConflictError: (error: unknown) => boolean;
         deduplicateLegacySitesForUniqueIndex: () => boolean;
         closeSqlite: () => void;
       }) => void) | undefined;
@@ -695,7 +752,7 @@ describe('sqlite migrate bootstrap', () => {
         tag: '0007_account_token_group',
         recoveredCount: 1,
       }),
-      isSitesPlatformUrlUniqueConflictError: () => false,
+      isSitesUrlUniqueConflictError: () => false,
       deduplicateLegacySitesForUniqueIndex: () => false,
       closeSqlite,
     })).toThrow(/retry budget/i);

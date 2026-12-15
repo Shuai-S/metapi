@@ -11,6 +11,7 @@ import { buildDailySummaryNotification, collectDailySummaryMetrics } from './dai
 import { cleanupConfiguredLogs } from './logCleanupService.js';
 import { normalizeLogCleanupRetentionDays } from '../shared/logCleanupRetentionDays.js';
 import { getAutoReloginConfig } from './accountExtraConfig.js';
+import { SITE_ROLE_UPSTREAM, siteRoleCondition } from './siteScope.js';
 
 export type CheckinScheduleMode = 'cron' | 'interval';
 
@@ -120,6 +121,8 @@ async function runIntervalCheckinPass(now = new Date()) {
     .select()
     .from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
+    // 设计稿 D12：签到调度只跑上游站点；自营站点（role='own'）不属于上游连接域。
+    .where(siteRoleCondition(SITE_ROLE_UPSTREAM))
     .all();
 
   const dueAccountIds = selectDueIntervalCheckinAccountIds(

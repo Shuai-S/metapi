@@ -12,6 +12,7 @@ import {
 } from './sub2apiManagedAuth.js';
 import { refreshSub2ApiManagedSessionSingleflight } from './sub2apiRefreshSingleflight.js';
 import { autoReloginAccountWithStoredPasswordSingleflight } from './accountSessionReloginService.js';
+import { SITE_ROLE_UPSTREAM, siteRoleCondition } from './siteScope.js';
 
 const ACTIVE_STATUS = 'active';
 const EXPIRED_STATUS = 'expired';
@@ -70,6 +71,8 @@ export async function executeSub2ApiManagedRefreshPass(input: {
       sql`${normalizedLifecycleStatusSql(schema.accounts.status)} in (${ACTIVE_STATUS}, ${EXPIRED_STATUS})`,
       sql`${normalizedLifecycleStatusSql(schema.sites.status)} = ${ACTIVE_STATUS}`,
       sql`${normalizedPlatformSql(schema.sites.platform)} = ${SUB2API_PLATFORM}`,
+      // 设计稿 D12：托管会话刷新只针对上游站点。
+      siteRoleCondition(SITE_ROLE_UPSTREAM),
     ))
     .all();
 

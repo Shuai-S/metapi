@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../db/index.js';
 import { upsertSetting } from '../db/upsertSetting.js';
+import { SITE_ROLE_UPSTREAM } from './siteScope.js';
 
 export const DEFAULT_SITE_SEED_SETTING_KEY = 'default_site_seed_v1';
 
@@ -13,6 +14,8 @@ const DEFAULT_SITE_ROWS: Array<typeof schema.sites.$inferInsert> = [
     useSystemProxy: false,
     isPinned: false,
     globalWeight: 1,
+    // 设计稿 D11：内置种子站点都是接入的上游站点。
+    role: SITE_ROLE_UPSTREAM,
     sortOrder: 0,
   },
   {
@@ -23,6 +26,8 @@ const DEFAULT_SITE_ROWS: Array<typeof schema.sites.$inferInsert> = [
     useSystemProxy: false,
     isPinned: false,
     globalWeight: 1,
+    // 设计稿 D11：内置种子站点都是接入的上游站点。
+    role: SITE_ROLE_UPSTREAM,
     sortOrder: 1,
   },
   {
@@ -33,6 +38,8 @@ const DEFAULT_SITE_ROWS: Array<typeof schema.sites.$inferInsert> = [
     useSystemProxy: false,
     isPinned: false,
     globalWeight: 1,
+    // 设计稿 D11：内置种子站点都是接入的上游站点。
+    role: SITE_ROLE_UPSTREAM,
     sortOrder: 2,
   },
   {
@@ -43,6 +50,8 @@ const DEFAULT_SITE_ROWS: Array<typeof schema.sites.$inferInsert> = [
     useSystemProxy: false,
     isPinned: false,
     globalWeight: 1,
+    // 设计稿 D11：内置种子站点都是接入的上游站点。
+    role: SITE_ROLE_UPSTREAM,
     sortOrder: 3,
   },
 ];

@@ -84,6 +84,22 @@ export const SITE_COLUMN_COMPATIBILITY_SPECS: SiteColumnCompatibilitySpec[] = [
       postgres: 'UPDATE "sites" SET "global_weight" = 1 WHERE "global_weight" IS NULL OR "global_weight" <= 0',
     },
   },
+  {
+    // 设计稿 D11（docs/plans/2026-12-15-upstream-rename-and-site-channels.md §5.3）：
+    // sites 增加 role 归属，唯一约束从 (platform, url) 改成 (role, platform, url)。
+    // 老库补列时一律回落 'upstream'，保证既有站点仍是「接入的上游站点」。
+    column: 'role',
+    addSql: {
+      sqlite: "ALTER TABLE sites ADD COLUMN role text NOT NULL DEFAULT 'upstream';",
+      mysql: "ALTER TABLE `sites` ADD COLUMN `role` VARCHAR(191) NOT NULL DEFAULT 'upstream'",
+      postgres: "ALTER TABLE \"sites\" ADD COLUMN \"role\" TEXT NOT NULL DEFAULT 'upstream'",
+    },
+    normalizeSql: {
+      sqlite: "UPDATE sites SET role = 'upstream' WHERE role IS NULL OR role = '';",
+      mysql: "UPDATE `sites` SET `role` = 'upstream' WHERE `role` IS NULL OR `role` = ''",
+      postgres: "UPDATE \"sites\" SET \"role\" = 'upstream' WHERE \"role\" IS NULL OR \"role\" = ''",
+    },
+  },
 ];
 
 export const SITE_TABLE_COMPATIBILITY_SPECS: SiteTableCompatibilitySpec[] = [

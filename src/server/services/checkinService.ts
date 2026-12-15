@@ -18,6 +18,7 @@ import {
 import { eq, and } from 'drizzle-orm';
 import { sendNotification } from './notifyService.js';
 import { isCloudflareChallenge, isTokenExpiredError, isUnsupportedCheckinMessage } from './alertRules.js';
+import { SITE_ROLE_UPSTREAM, siteRoleCondition } from './siteScope.js';
 import { reportTokenExpired } from './alertService.js';
 import { refreshBalance } from './balanceService.js';
 import { parseCheckinRewardAmount } from './checkinRewardParser.js';
@@ -524,7 +525,8 @@ export async function checkinAll(options?: { accountIds?: number[]; scheduleMode
     .select()
     .from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(eq(schema.accounts.checkinEnabled, true))
+    // 设计稿 D12：批量签到只跑上游站点。
+    .where(and(eq(schema.accounts.checkinEnabled, true), siteRoleCondition(SITE_ROLE_UPSTREAM)))
     .all();
 
   const scopedAccountIds = options?.accountIds ? new Set(options.accountIds) : null;

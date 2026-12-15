@@ -2418,6 +2418,76 @@
         }
       }
     },
+    "site_admin_credentials": {
+      "columns": {
+        "id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": true
+        },
+        "site_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "auth_kind": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "secret_cipher": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "secret_masked": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "scopes": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "status": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'unverified'",
+          "primaryKey": false
+        },
+        "last_verified_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "last_error": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "created_at": {
+          "logicalType": "datetime",
+          "notNull": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        },
+        "updated_at": {
+          "logicalType": "datetime",
+          "notNull": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        }
+      }
+    },
     "site_announcements": {
       "columns": {
         "id": {
@@ -2583,6 +2653,200 @@
         "created_at": {
           "logicalType": "datetime",
           "notNull": false,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        },
+        "updated_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        }
+      }
+    },
+    "site_channel_group_links": {
+      "columns": {
+        "id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": true
+        },
+        "site_channel_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "token_group_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "match_source": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'manual'",
+          "primaryKey": false
+        },
+        "status": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'active'",
+          "primaryKey": false
+        },
+        "confidence": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "matched_by": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "evidence": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "enabled": {
+          "logicalType": "boolean",
+          "notNull": true,
+          "defaultValue": "true",
+          "primaryKey": false
+        },
+        "note": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "created_at": {
+          "logicalType": "datetime",
+          "notNull": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        },
+        "updated_at": {
+          "logicalType": "datetime",
+          "notNull": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        }
+      }
+    },
+    "site_channels": {
+      "columns": {
+        "id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": true
+        },
+        "site_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "external_id": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "entity_kind": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "name": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "status": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "groups": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'[]'",
+          "primaryKey": false
+        },
+        "models": {
+          "logicalType": "json",
+          "notNull": true,
+          "defaultValue": "'[]'",
+          "primaryKey": false
+        },
+        "model_count": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "key_masked": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "billing_mode": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "pricing": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "raw": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "upstream_updated_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "sync_state": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'present'",
+          "primaryKey": false
+        },
+        "missing_rounds": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "first_seen_at": {
+          "logicalType": "datetime",
+          "notNull": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        },
+        "last_seen_at": {
+          "logicalType": "datetime",
+          "notNull": true,
           "defaultValue": "datetime('now')",
           "primaryKey": false
         },
@@ -2930,6 +3194,12 @@
           "logicalType": "text",
           "notNull": false,
           "defaultValue": null,
+          "primaryKey": false
+        },
+        "role": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'upstream'",
           "primaryKey": false
         }
       }
@@ -3788,6 +4058,22 @@
       "unique": false
     },
     {
+      "name": "site_admin_credentials_site_unique",
+      "table": "site_admin_credentials",
+      "columns": [
+        "site_id"
+      ],
+      "unique": true
+    },
+    {
+      "name": "site_admin_credentials_status_idx",
+      "table": "site_admin_credentials",
+      "columns": [
+        "status"
+      ],
+      "unique": false
+    },
+    {
       "name": "site_announcements_read_at_idx",
       "table": "site_announcements",
       "columns": [
@@ -3840,6 +4126,58 @@
         "url"
       ],
       "unique": true
+    },
+    {
+      "name": "site_channel_group_links_group_idx",
+      "table": "site_channel_group_links",
+      "columns": [
+        "token_group_id"
+      ],
+      "unique": false
+    },
+    {
+      "name": "site_channel_group_links_pair_unique",
+      "table": "site_channel_group_links",
+      "columns": [
+        "site_channel_id",
+        "token_group_id"
+      ],
+      "unique": true
+    },
+    {
+      "name": "site_channel_group_links_state_idx",
+      "table": "site_channel_group_links",
+      "columns": [
+        "status",
+        "match_source"
+      ],
+      "unique": false
+    },
+    {
+      "name": "site_channels_name_idx",
+      "table": "site_channels",
+      "columns": [
+        "name"
+      ],
+      "unique": false
+    },
+    {
+      "name": "site_channels_site_external_unique",
+      "table": "site_channels",
+      "columns": [
+        "site_id",
+        "external_id"
+      ],
+      "unique": true
+    },
+    {
+      "name": "site_channels_site_state_idx",
+      "table": "site_channels",
+      "columns": [
+        "site_id",
+        "sync_state"
+      ],
+      "unique": false
     },
     {
       "name": "site_day_usage_day_idx",
@@ -3909,9 +4247,10 @@
       "unique": false
     },
     {
-      "name": "sites_platform_url_unique",
+      "name": "sites_role_platform_url_unique",
       "table": "sites",
       "columns": [
+        "role",
         "platform",
         "url"
       ],
@@ -4104,6 +4443,13 @@
       ]
     },
     {
+      "name": "site_admin_credentials_site_unique",
+      "table": "site_admin_credentials",
+      "columns": [
+        "site_id"
+      ]
+    },
+    {
       "name": "site_announcements_site_source_key_unique",
       "table": "site_announcements",
       "columns": [
@@ -4117,6 +4463,22 @@
       "columns": [
         "site_id",
         "url"
+      ]
+    },
+    {
+      "name": "site_channel_group_links_pair_unique",
+      "table": "site_channel_group_links",
+      "columns": [
+        "site_channel_id",
+        "token_group_id"
+      ]
+    },
+    {
+      "name": "site_channels_site_external_unique",
+      "table": "site_channels",
+      "columns": [
+        "site_id",
+        "external_id"
       ]
     },
     {
@@ -4144,9 +4506,10 @@
       ]
     },
     {
-      "name": "sites_platform_url_unique",
+      "name": "sites_role_platform_url_unique",
       "table": "sites",
       "columns": [
+        "role",
         "platform",
         "url"
       ]
@@ -4404,6 +4767,17 @@
       "onDelete": "CASCADE"
     },
     {
+      "table": "site_admin_credentials",
+      "columns": [
+        "site_id"
+      ],
+      "referencedTable": "sites",
+      "referencedColumns": [
+        "id"
+      ],
+      "onDelete": "CASCADE"
+    },
+    {
       "table": "site_announcements",
       "columns": [
         "site_id"
@@ -4416,6 +4790,39 @@
     },
     {
       "table": "site_api_endpoints",
+      "columns": [
+        "site_id"
+      ],
+      "referencedTable": "sites",
+      "referencedColumns": [
+        "id"
+      ],
+      "onDelete": "CASCADE"
+    },
+    {
+      "table": "site_channel_group_links",
+      "columns": [
+        "site_channel_id"
+      ],
+      "referencedTable": "site_channels",
+      "referencedColumns": [
+        "id"
+      ],
+      "onDelete": "CASCADE"
+    },
+    {
+      "table": "site_channel_group_links",
+      "columns": [
+        "token_group_id"
+      ],
+      "referencedTable": "account_token_groups",
+      "referencedColumns": [
+        "id"
+      ],
+      "onDelete": "CASCADE"
+    },
+    {
+      "table": "site_channels",
       "columns": [
         "site_id"
       ],

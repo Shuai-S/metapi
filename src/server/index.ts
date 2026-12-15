@@ -35,6 +35,7 @@ import { siteAnnouncementsRoutes } from './routes/api/siteAnnouncements.js';
 import { customerBalanceRoutes } from './routes/api/customerBalances.js';
 import { updateCenterRoutes } from './routes/api/updateCenter.js';
 import { sub2ApiPoolRoutes } from './routes/api/sub2apiPool.js';
+import { siteChannelRoutes } from './routes/api/siteChannels.js';
 import { proxyRoutes } from './routes/proxy/router.js';
 import { startScheduler } from './services/checkinScheduler.js';
 import * as routeRefreshWorkflow from './services/routeRefreshWorkflow.js';
@@ -80,6 +81,7 @@ import {
   startAccountTokenSyncScheduler,
   stopAccountTokenSyncScheduler,
 } from './services/accountTokenSyncScheduler.js';
+import { startSiteChannelSyncScheduler } from './services/siteChannelSyncScheduler.js';
 import {
   backfillAccountTokenGroupCatalog,
   rebindAllAccountTokens,
@@ -265,6 +267,7 @@ await app.register(monitorRoutes);
 await app.register(downstreamApiKeysRoutes);
 await app.register(oauthRoutes);
 await app.register(sub2ApiPoolRoutes);
+await app.register(siteChannelRoutes);
 
 // Register OpenAI-compatible proxy routes
 await app.register(proxyRoutes);
@@ -315,6 +318,7 @@ backfillAccountTokenGroupCatalog()
 });
 startAccountGroupModelRefreshScheduler();
 startAccountTokenSyncScheduler();
+startSiteChannelSyncScheduler();
 startUpdateCenterPolling();
 startUsageAggregationProjectorScheduler();
 startAdminSnapshotWarmScheduler();

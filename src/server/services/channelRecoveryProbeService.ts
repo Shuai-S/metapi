@@ -7,6 +7,7 @@ import { proxyChannelCoordinator } from './proxyChannelCoordinator.js';
 import { probeRuntimeModel } from './runtimeModelProbe.js';
 import { tokenRouter } from './tokenRouter.js';
 import { isExactTokenRouteModelPattern } from '../../shared/tokenRoutePatterns.js';
+import { SITE_ROLE_UPSTREAM, siteRoleCondition } from './siteScope.js';
 
 type RecoveryProbeSource = 'cooldown' | 'active';
 
@@ -92,6 +93,8 @@ async function loadCoolingProbeCandidates(nowIso: string): Promise<RecoveryProbe
       eq(schema.routeChannels.enabled, true),
       eq(schema.accounts.status, 'active'),
       eq(schema.sites.status, 'active'),
+      // 设计稿 D12：冷却巡检只针对上游站点。
+      siteRoleCondition(SITE_ROLE_UPSTREAM),
       isNotNull(schema.routeChannels.cooldownUntil),
       gt(schema.routeChannels.cooldownUntil, nowIso),
     ))

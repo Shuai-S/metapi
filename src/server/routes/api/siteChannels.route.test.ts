@@ -1,0 +1,260 @@
+import { createRouteApp, migrateTestDb } from '../../test-fixtures/tempDb.js';
+import type { FastifyInstance } from 'fastify';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+
+type DbModule = typeof import('../../db/index.js');
+type CredentialModule = typeof import('../../services/accountCredentialService.js');
+
+describe('site channel routes', () => {
+  let app: FastifyInstance;
+  let database: DbModule;
+  let credentials: CredentialModule;
+  let ownSiteId: number;
+  let upstreamGroupId: number;
+  let channelId: number;
+
+  beforeAll(async () => {
+    database = await migrateTestDb();
+    credentials = await import('../../services/accountCredentialService.js');
+    const routesModule = await import('./siteChannels.js');
+    app = await createRouteApp(routesModule.siteChannelRoutes);
+  });
+
+  beforeEach(async () => {
+    const { db, schema } = database;
+    await db.delete(schema.siteChannelGroupLinks).run();
+    await db.delete(schema.siteChannels).run();
+    await db.delete(schema.siteAdminCredentials).run();
+    await db.delete(schema.accountGroupModels).run();
+    await db.delete(schema.accountTokenGroups).run();
+    await db.delete(schema.accounts).run();
+    await db.delete(schema.sites).run();
+
+    const ownSite = await db
+      .insert(schema.sites)
+      .values({ name: 'own-route', url: 'https://own-route.example.com', platform: 'new-api', role: 'own', status: 'active' })
+      .returning()
+      .get();
+    ownSiteId = Number(ownSite.id);
+    await db
+      .insert(schema.siteAdminCredentials)
+      .values({
+        siteId: ownSiteId,
+        authKind: 'new-api-pat',
+        secretCipher: credentials.encryptSecret('route-secret'),
+        secretMasked: 'rout****cret',
+        status: 'verified',
+      })
+      .run();
+
+    const upstream = await db
+      .insert(schema.sites)
+      .values({ name: 'up-route', url: 'https://up-route.example.com', platform: 'new-api', role: 'upstream', status: 'active' })
+      .returning()
+      .get();
+    const account = await db
+      .insert(schema.accounts)
+      .values({ siteId: Number(upstream.id), username: 'route-user', accessToken: 'session-token' })
+      .returning()
+      .get();
+    const group = await db
+      .insert(schema.accountTokenGroups)
+      .values({ accountId: Number(account.id), siteId: Number(upstream.id), groupValue: 'vip', name: 'vip-group', status: 'active', rateMultiplier: 1 })
+      .returning()
+      .get();
+    upstreamGroupId = Number(group.id);
+
+    const channel = await db
+      .insert(schema.siteChannels)
+      .values({
+        siteId: ownSiteId,
+        externalId: '11',
+        entityKind: 'channel',
+        name: 'vip-group',
+        status: 'enabled',
+        groups: JSON.stringify(['vip']),
+        models: JSON.stringify(['gpt-4o']),
+        modelCount: 1,
+        syncState: 'present',
+      })
+      .returning()
+      .get();
+    channelId = Number(channel.id);
+    await db
+      .insert(schema.siteChannels)
+      .values({
+        siteId: ownSiteId,
+        externalId: '12',
+        entityKind: 'channel',
+        name: 'ghost',
+        status: 'disabled',
+        groups: JSON.stringify(['default']),
+        models: JSON.stringify([]),
+        modelCount: 0,
+        syncState: 'missing',
+        missingRounds: 2,
+      })
+      .run();
+    await db
+      .insert(schema.siteChannelGroupLinks)
+      .values({
+        siteChannelId: channelId,
+        tokenGroupId: upstreamGroupId,
+        matchSource: 'auto',
+        status: 'active',
+        confidence: 90,
+        matchedBy: 'name',
+        enabled: true,
+      })
+      .run();
+  });
+
+  it('lists own sites with credential summary and counts', async () => {
+    const response = await app.inject({ method: 'GET', url: '/api/site-channels/sites' });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as Array<Record<string, any>>;
+    expect(body).toHaveLength(1);
+    expect(body[0]!.siteId).toBe(ownSiteId);
+    expect(body[0]!.platform).toBe('new-api');
+    expect(body[0]!.credential).toMatchObject({ authKind: 'new-api-pat', secretMasked: 'rout****cret', status: 'verified' });
+    expect(body[0]!.channelCount).toBe(2);
+    expect(body[0]!.linkCount).toBe(1);
+    expect(body[0]!.missingCount).toBe(1);
+  });
+
+  it('paginates and filters the channel list', async () => {
+    const response = await app.inject({ method: 'GET', url: '/api/site-channels/sites/' + String(ownSiteId) + '/channels?page=1&pageSize=1' });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as Record<string, any>;
+    expect(body.page).toBe(1);
+    expect(body.pageSize).toBe(1);
+    expect(body.total).toBe(2);
+    expect(body.items).toHaveLength(1);
+
+    const missing = await app.inject({ method: 'GET', url: '/api/site-channels/sites/' + String(ownSiteId) + '/channels?status=missing' });
+    const missingBody = missing.json() as Record<string, any>;
+    expect(missingBody.total).toBe(1);
+    expect(missingBody.items[0]!.externalId).toBe('12');
+
+    const search = await app.inject({ method: 'GET', url: '/api/site-channels/sites/' + String(ownSiteId) + '/channels?q=VIP' });
+    expect((search.json() as Record<string, any>).total).toBe(1);
+  });
+
+  it('rejects invalid site and query parameters with INVALID_PARAMS', async () => {
+    const badSite = await app.inject({ method: 'GET', url: '/api/site-channels/sites/abc/channels' });
+    expect(badSite.statusCode).toBe(400);
+    expect(badSite.json()).toMatchObject({ success: false, code: 'INVALID_PARAMS' });
+
+    const badPage = await app.inject({ method: 'GET', url: '/api/site-channels/sites/' + String(ownSiteId) + '/channels?page=0' });
+    expect(badPage.statusCode).toBe(400);
+    expect(badPage.json()).toMatchObject({ code: 'INVALID_PARAMS' });
+
+    const badStatus = await app.inject({ method: 'GET', url: '/api/site-channels/sites/' + String(ownSiteId) + '/channels?status=nope' });
+    expect(badStatus.statusCode).toBe(400);
+
+    const badCredential = await app.inject({
+      method: 'PUT',
+      url: '/api/site-channels/sites/' + String(ownSiteId) + '/credential',
+      payload: { authKind: 'sub2api-admin-key', secret: '' },
+    });
+    expect(badCredential.statusCode).toBe(400);
+    expect(badCredential.json()).toMatchObject({ code: 'INVALID_PARAMS' });
+  });
+
+  it('returns channel detail with raw pricing and full links', async () => {
+    const response = await app.inject({ method: 'GET', url: '/api/site-channels/channels/' + String(channelId) });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as Record<string, any>;
+    expect(body.id).toBe(channelId);
+    expect(body.externalId).toBe('11');
+    expect(Array.isArray(body.links)).toBe(true);
+    expect(body.links).toHaveLength(1);
+    expect(body.links[0]).toMatchObject({ tokenGroupId: upstreamGroupId, groupLabel: 'vip-group', matchSource: 'auto', status: 'active' });
+
+    const notFound = await app.inject({ method: 'GET', url: '/api/site-channels/channels/999999' });
+    expect(notFound.statusCode).toBe(404);
+    expect(notFound.json()).toMatchObject({ code: 'SITE_CHANNEL_NOT_FOUND' });
+  });
+
+  it('reverse-looks up channels for a token group', async () => {
+    const response = await app.inject({ method: 'GET', url: '/api/site-channels/groups/' + String(upstreamGroupId) + '/channels' });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as Array<Record<string, any>>;
+    expect(body).toHaveLength(1);
+    expect(body[0]!.id).toBe(channelId);
+
+    const bad = await app.inject({ method: 'GET', url: '/api/site-channels/groups/nope/channels' });
+    expect(bad.statusCode).toBe(400);
+  });
+
+  it('creates and revokes manual links', async () => {
+    const otherChannel = await database.db
+      .insert(database.schema.siteChannels)
+      .values({ siteId: ownSiteId, externalId: '13', entityKind: 'channel', name: 'manual-target', status: 'enabled', syncState: 'present' })
+      .returning()
+      .get();
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/site-channels/links',
+      payload: { siteChannelId: Number(otherChannel.id), tokenGroupId: upstreamGroupId, note: '人工确认' },
+    });
+    expect(created.statusCode).toBe(200);
+    const link = created.json() as Record<string, any>;
+    expect(link).toMatchObject({ matchSource: 'manual', status: 'active', confidence: 100, note: '人工确认' });
+
+    const revoked = await app.inject({ method: 'PATCH', url: '/api/site-channels/links/' + String(link.id), payload: { status: 'rejected' } });
+    expect(revoked.statusCode).toBe(200);
+    expect(revoked.json()).toMatchObject({ status: 'rejected', enabled: false });
+
+    const restored = await app.inject({ method: 'PATCH', url: '/api/site-channels/links/' + String(link.id), payload: { status: 'active' } });
+    expect(restored.statusCode).toBe(200);
+    expect(restored.json()).toMatchObject({ status: 'active', matchSource: 'manual' });
+
+    const badPayload = await app.inject({ method: 'POST', url: '/api/site-channels/links', payload: { siteChannelId: 'x' } });
+    expect(badPayload.statusCode).toBe(400);
+
+    const badPatch = await app.inject({ method: 'PATCH', url: '/api/site-channels/links/' + String(link.id), payload: { status: 'suggested' } });
+    expect(badPatch.statusCode).toBe(400);
+
+    const missingLink = await app.inject({ method: 'PATCH', url: '/api/site-channels/links/999999', payload: { status: 'rejected' } });
+    expect(missingLink.statusCode).toBe(404);
+  });
+
+  it('reconciles links for one site', async () => {
+    const response = await app.inject({ method: 'POST', url: '/api/site-channels/links/reconcile?siteId=' + String(ownSiteId) });
+    expect(response.statusCode).toBe(200);
+    const body = response.json() as Record<string, any>;
+    expect(typeof body.linked).toBe('number');
+    expect(typeof body.suggested).toBe('number');
+    expect(typeof body.orphaned).toBe('number');
+  });
+
+  it('surfaces SITE_NOT_OWN when the target site is not own', async () => {
+    const { db, schema } = database;
+    const foreign = await db
+      .insert(schema.sites)
+      .values({ name: 'foreign', url: 'https://foreign.example.com', platform: 'new-api', role: 'upstream', status: 'active' })
+      .returning()
+      .get();
+    const response = await app.inject({ method: 'GET', url: '/api/site-channels/sites/' + String(foreign.id) + '/channels' });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ code: 'SITE_NOT_OWN' });
+
+    const credential = await app.inject({
+      method: 'PUT',
+      url: '/api/site-channels/sites/' + String(foreign.id) + '/credential',
+      payload: { authKind: 'new-api-pat', secret: 'abc' },
+    });
+    expect(credential.statusCode).toBe(400);
+    expect(credential.json()).toMatchObject({ code: 'SITE_NOT_OWN' });
+  });
+
+  it('deletes a credential without touching the channel snapshot', async () => {
+    const response = await app.inject({ method: 'DELETE', url: '/api/site-channels/sites/' + String(ownSiteId) + '/credential' });
+    expect(response.statusCode).toBe(200);
+    const rows = await database.db.select().from(database.schema.siteAdminCredentials).all();
+    expect(rows).toHaveLength(0);
+    const channels = await database.db.select().from(database.schema.siteChannels).all();
+    expect(channels).toHaveLength(2);
+  });
+});

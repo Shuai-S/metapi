@@ -6,6 +6,7 @@ import { startBackgroundTask } from './backgroundTaskService.js';
 import { isUsableAccountToken, ACCOUNT_TOKEN_VALUE_STATUS_READY } from './accountTokenService.js';
 import { probeRuntimeModel } from './runtimeModelProbe.js';
 import * as routeRefreshWorkflow from './routeRefreshWorkflow.js';
+import { SITE_ROLE_UPSTREAM, siteRoleCondition } from './siteScope.js';
 
 type ProbeStatus = 'supported' | 'unsupported' | 'inconclusive' | 'skipped';
 
@@ -124,7 +125,8 @@ async function loadActiveProbeAccountContext(accountId: number): Promise<ProbeAc
   const accountRow = await db.select()
     .from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(eq(schema.accounts.id, accountId))
+    // 设计稿 D12：模型可用性探测只针对上游站点。
+    .where(and(eq(schema.accounts.id, accountId), siteRoleCondition(SITE_ROLE_UPSTREAM)))
     .get();
   if (!accountRow) return null;
   if ((accountRow.accounts.status || 'active') !== 'active') return null;

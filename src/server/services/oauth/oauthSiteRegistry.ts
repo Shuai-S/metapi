@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db, schema } from '../../db/index.js';
 import { insertAndGetById } from '../../db/insertHelpers.js';
 import { listOAuthProviderDefinitions, type OAuthProviderDefinition } from './providers.js';
+import { SITE_ROLE_UPSTREAM, siteRoleCondition } from '../siteScope.js';
 
 function isUniqueConstraintError(error: unknown): boolean {
   if (!error) return false;
@@ -21,9 +22,12 @@ async function getNextSiteSortOrder(): Promise<number> {
 }
 
 export async function ensureOauthProviderSite(definition: OAuthProviderDefinition) {
+  // 设计稿 D11：OAuth 提供方站点是接入的上游站点，查找必须限定 role='upstream'，
+  // 免得同 URL 的自营站点被误当成 OAuth 上游站点复用。
   const existing = await db.select().from(schema.sites).where(and(
     eq(schema.sites.platform, definition.site.platform),
     eq(schema.sites.url, definition.site.url),
+    siteRoleCondition(SITE_ROLE_UPSTREAM),
   )).get();
   if (existing) return existing;
 
@@ -39,6 +43,7 @@ export async function ensureOauthProviderSite(definition: OAuthProviderDefinitio
         useSystemProxy: false,
         isPinned: false,
         globalWeight: 1,
+        role: SITE_ROLE_UPSTREAM,
         sortOrder: await getNextSiteSortOrder(),
       },
       insertErrorMessage: `failed to create oauth provider site: ${definition.site.platform}`,
@@ -49,6 +54,7 @@ export async function ensureOauthProviderSite(definition: OAuthProviderDefinitio
     const recovered = await db.select().from(schema.sites).where(and(
       eq(schema.sites.platform, definition.site.platform),
       eq(schema.sites.url, definition.site.url),
+      siteRoleCondition(SITE_ROLE_UPSTREAM),
     )).get();
     if (recovered) return recovered;
     throw error;

@@ -16,7 +16,8 @@ import {
 import { observeAccountBalance } from './balanceNotificationService.js';
 import { db, schema } from '../db/index.js';
 import { getAdapter } from './platforms/index.js';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { SITE_ROLE_UPSTREAM, siteRoleCondition } from './siteScope.js';
 import { appendSessionTokenRebindHint, isTokenExpiredError } from './alertRules.js';
 import { reportTokenExpired } from './alertService.js';
 import {
@@ -238,7 +239,8 @@ export async function refreshBalance(accountId: number, expectedIdentityRevision
     .select()
     .from(schema.accounts)
     .innerJoin(schema.sites, eq(schema.accounts.siteId, schema.sites.id))
-    .where(eq(schema.accounts.id, accountId))
+    // 设计稿 D12：余额刷新只触碰上游站点的连接。
+    .where(and(eq(schema.accounts.id, accountId), siteRoleCondition(SITE_ROLE_UPSTREAM)))
     .all();
 
   if (rows.length === 0) return null;

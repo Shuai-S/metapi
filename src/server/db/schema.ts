@@ -25,11 +25,13 @@ export const sites = sqliteTable('sites', {
   postRefreshProbeModel: text('post_refresh_probe_model').default(''),
   postRefreshProbeScope: text('post_refresh_probe_scope').default('single'),
   postRefreshProbeLatencyThresholdMs: integer('post_refresh_probe_latency_threshold_ms').default(0),
+  // 站点作用域：'upstream' = metapi 接入的上游站点（抽令牌/签到/巡检/路由）；'own' = 自营站点（本站渠道/客户余额）。
+  role: text('role').notNull().default('upstream'),
   createdAt: text('created_at').default(sql`(datetime('now'))`),
   updatedAt: text('updated_at').default(sql`(datetime('now'))`),
 }, (table) => ({
   statusIdx: index('sites_status_idx').on(table.status),
-  platformUrlUnique: uniqueIndex('sites_platform_url_unique').on(table.platform, table.url),
+  platformUrlUnique: uniqueIndex('sites_role_platform_url_unique').on(table.role, table.platform, table.url),
 }));
 
 export const siteApiEndpoints = sqliteTable('site_api_endpoints', {
@@ -756,4 +758,69 @@ export const events = sqliteTable('events', {
   readCreatedIdx: index('events_read_created_at_idx').on(table.read, table.createdAt),
   typeCreatedIdx: index('events_type_created_at_idx').on(table.type, table.createdAt),
   createdAtIdx: index('events_created_at_idx').on(table.createdAt),
+}));
+
+// 自营站点管理凭据：一个自营站点一套，用于访问站点侧管理接口（渠道管理）。
+export const siteAdminCredentials = sqliteTable('site_admin_credentials', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  siteId: integer('site_id').notNull().references(() => sites.id, { onDelete: 'cascade' }),
+  authKind: text('auth_kind').notNull(), // 'new-api-pat' | 'sub2api-admin-key' | 'sub2api-jwt'
+  secretCipher: text('secret_cipher').notNull(), // encryptSecret() 输出，绝不明文落库
+  secretMasked: text('secret_masked').notNull(), // adm_***a1b2
+  scopes: text('scopes'), // new-api PAT 权限域；sub2api 记 'full-access'
+  status: text('status').notNull().default('unverified'), // 'verified' | 'unverified' | 'invalid'
+  lastVerifiedAt: text('last_verified_at'),
+  lastError: text('last_error'),
+  createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at').notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  siteUnique: uniqueIndex('site_admin_credentials_site_unique').on(table.siteId),
+  statusIdx: index('site_admin_credentials_status_idx').on(table.status),
+}));
+
+// 本站渠道快照：上游真值的本地副本，同步只 upsert + 软删（missing），不做物理删除。
+export const siteChannels = sqliteTable('site_channels', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  siteId: integer('site_id').notNull().references(() => sites.id, { onDelete: 'cascade' }),
+  externalId: text('external_id').notNull(), // 上游渠道/账号类型 id（统一转字符串）
+  entityKind: text('entity_kind').notNull(), // 'channel' | 'account-type'
+  name: text('name').notNull(),
+  status: text('status').notNull(), // 'enabled' | 'disabled' | 'auto-disabled'
+  groups: text('groups').notNull().default('[]'), // JSON string[]
+  models: text('models').notNull().default('[]'), // JSON string[]，按名排序
+  modelCount: integer('model_count').notNull().default(0),
+  keyMasked: text('key_masked'), // 仅 new-api；上游列表不含明文 key
+  billingMode: text('billing_mode'), // 仅 sub2api
+  pricing: text('pricing'), // JSON：input/output/cache*/multiplier
+  raw: text('raw'), // 上游原文 JSON，排障用
+  upstreamUpdatedAt: text('upstream_updated_at'),
+  syncState: text('sync_state').notNull().default('present'), // 'present' | 'missing'
+  missingRounds: integer('missing_rounds').notNull().default(0),
+  firstSeenAt: text('first_seen_at').notNull().default(sql`(datetime('now'))`),
+  lastSeenAt: text('last_seen_at').notNull().default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at').default(sql`(datetime('now'))`),
+}, (table) => ({
+  siteExternalUnique: uniqueIndex('site_channels_site_external_unique').on(table.siteId, table.externalId),
+  siteStateIdx: index('site_channels_site_state_idx').on(table.siteId, table.syncState),
+  nameIdx: index('site_channels_name_idx').on(table.name),
+}));
+
+// 本站渠道 ↔ 上游分组关联（本地关系，不随同步覆盖；自动关联只影响展示与归因）。
+export const siteChannelGroupLinks = sqliteTable('site_channel_group_links', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  siteChannelId: integer('site_channel_id').notNull().references(() => siteChannels.id, { onDelete: 'cascade' }),
+  tokenGroupId: integer('token_group_id').notNull().references(() => accountTokenGroups.id, { onDelete: 'cascade' }),
+  matchSource: text('match_source').notNull().default('manual'), // 'manual' | 'auto'
+  status: text('status').notNull().default('active'), // 'active' | 'suggested' | 'orphan' | 'rejected'
+  confidence: integer('confidence').notNull().default(0), // 0-100；manual 记 100
+  matchedBy: text('matched_by'), // 'name' | 'models' | 'pricing' | 'mapping' | 'manual'
+  evidence: text('evidence'), // JSON：命中模型、价格对比、站点线索
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  note: text('note'),
+  createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at').notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  pairUnique: uniqueIndex('site_channel_group_links_pair_unique').on(table.siteChannelId, table.tokenGroupId),
+  groupIdx: index('site_channel_group_links_group_idx').on(table.tokenGroupId),
+  stateIdx: index('site_channel_group_links_state_idx').on(table.status, table.matchSource),
 }));

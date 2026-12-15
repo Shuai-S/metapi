@@ -41,7 +41,7 @@ type RecoveryMigration = RecoveryMigrationRecord & {
 type SqliteMigrationRecoveryLoopInput = {
   runMigrate: () => void;
   recoverDuplicateColumnMigrationError: (error: unknown) => DuplicateColumnRecoveryResult | null;
-  isSitesPlatformUrlUniqueConflictError: (error: unknown) => boolean;
+  isSitesUrlUniqueConflictError: (error: unknown) => boolean;
   deduplicateLegacySitesForUniqueIndex: () => boolean;
   closeSqlite: () => void;
   retryBudget?: number;
@@ -49,6 +49,7 @@ type SqliteMigrationRecoveryLoopInput = {
 
 type LegacySiteRow = {
   id: number;
+  role: string;
   platform: string;
   url: string;
 };
@@ -329,9 +330,16 @@ function isRecoverableSchemaConflictError(error: unknown): boolean {
     || lowered.includes('already exists');
 }
 
-function isSitesPlatformUrlUniqueConflictError(error: unknown): boolean {
+// 设计稿 D11 把 sites 唯一约束从 (platform, url) 改成 (role, platform, url)。
+// 两条索引语句都要认得：老库重放 0013 时命中旧两列索引，新库/升级库重放 0042 时命中新的三列索引。
+const legacySitesUrlUniqueIndexSql = 'CREATE UNIQUE INDEX `sites_platform_url_unique` ON `sites` (`platform`,`url`);';
+const roleScopedSitesUrlUniqueIndexSql = 'CREATE UNIQUE INDEX `sites_role_platform_url_unique` ON `sites` (`role`,`platform`,`url`);';
+
+function isSitesUrlUniqueConflictError(error: unknown): boolean {
   const lowered = normalizeMigrationErrorMessage(error).toLowerCase();
-  if (!lowered.includes('unique constraint failed: sites.platform, sites.url')) {
+  const legacyConflict = lowered.includes('unique constraint failed: sites.platform, sites.url');
+  const roleScopedConflict = lowered.includes('unique constraint failed: sites.role, sites.platform, sites.url');
+  if (!legacyConflict && !roleScopedConflict) {
     return false;
   }
 
@@ -340,8 +348,9 @@ function isSitesPlatformUrlUniqueConflictError(error: unknown): boolean {
     return true;
   }
 
-  return normalizeSqlForMatch(failedSqlText)
-    === normalizeSqlForMatch('CREATE UNIQUE INDEX `sites_platform_url_unique` ON `sites` (`platform`,`url`);');
+  const normalizedFailedSql = normalizeSqlForMatch(failedSqlText);
+  return normalizedFailedSql === normalizeSqlForMatch(legacySitesUrlUniqueIndexSql)
+    || normalizedFailedSql === normalizeSqlForMatch(roleScopedSitesUrlUniqueIndexSql);
 }
 
 function replayMigrationStatements(sqlite: Database.Database, statements: string[]): void {
@@ -353,7 +362,7 @@ function replayMigrationStatements(sqlite: Database.Database, statements: string
         continue;
       }
 
-      if (isSitesPlatformUrlUniqueConflictError(error) && deduplicateLegacySitesForUniqueIndex(sqlite)) {
+      if (isSitesUrlUniqueConflictError(error) && deduplicateLegacySitesForUniqueIndex(sqlite)) {
         try {
           sqlite.exec(statement);
           continue;
@@ -490,7 +499,7 @@ function runSqliteMigrationRecoveryLoop(input: SqliteMigrationRecoveryLoopInput)
       }
 
       const recoveredDuplicateSites = (
-        input.isSitesPlatformUrlUniqueConflictError(error)
+        input.isSitesUrlUniqueConflictError(error)
         && input.deduplicateLegacySitesForUniqueIndex()
       );
       if (recoveredDuplicateSites) {
@@ -564,21 +573,28 @@ function rewriteDownstreamSiteWeightMultipliers(
 }
 
 function deduplicateLegacySitesForUniqueIndex(sqlite: Database.Database): boolean {
+  // 设计稿 D11：唯一约束改成 (role, platform, url)。重放 0013 的旧两列索引时 sites.role 还不存在，
+  // 此时按 (platform, url) 去重；重放 0042 后的三列索引时按 (role, platform, url) 去重，
+  // 因此「同一 URL 不同 role」不会再被误合并。旧数据的 role 一律回落 'upstream'。
+  const hasRoleColumn = columnExists(sqlite, 'sites', 'role');
+  const roleExpression = "COALESCE(role, 'upstream')";
+  const groupByClause = hasRoleColumn ? `${roleExpression}, platform, url` : 'platform, url';
+
   const duplicateGroups = sqlite.prepare(`
-    SELECT platform, url
+    SELECT ${hasRoleColumn ? `${roleExpression} AS role, ` : ''}platform, url
     FROM sites
-    GROUP BY platform, url
+    GROUP BY ${groupByClause}
     HAVING COUNT(*) > 1
-  `).all() as Array<{ platform: string; url: string }>;
+  `).all() as Array<{ role?: string; platform: string; url: string }>;
 
   if (duplicateGroups.length <= 0) {
     return false;
   }
 
   const selectSitesByIdentity = sqlite.prepare(`
-    SELECT id, platform, url
+    SELECT id, ${hasRoleColumn ? `${roleExpression} AS role, ` : `'upstream' AS role, `}platform, url
     FROM sites
-    WHERE platform = ? AND url = ?
+    WHERE platform = ? AND url = ?${hasRoleColumn ? ` AND ${roleExpression} = ?` : ''}
     ORDER BY id ASC
   `);
   const rebindAccounts = sqlite.prepare('UPDATE accounts SET site_id = ? WHERE site_id = ?');
@@ -595,7 +611,9 @@ function deduplicateLegacySitesForUniqueIndex(sqlite: Database.Database): boolea
 
   const transaction = sqlite.transaction(() => {
     for (const group of duplicateGroups) {
-      const sites = selectSitesByIdentity.all(group.platform, group.url) as LegacySiteRow[];
+      const sites = (hasRoleColumn
+        ? selectSitesByIdentity.all(group.platform, group.url, group.role ?? 'upstream')
+        : selectSitesByIdentity.all(group.platform, group.url)) as LegacySiteRow[];
       if (sites.length <= 1) continue;
 
       const canonicalSiteId = sites[0]!.id;
@@ -613,7 +631,7 @@ function deduplicateLegacySitesForUniqueIndex(sqlite: Database.Database): boolea
 
   transaction();
   if (siteIdMapping.size > 0) {
-    console.warn(`[db] Deduplicated ${siteIdMapping.size} legacy site entries before applying sites_platform_url_unique.`);
+    console.warn(`[db] Deduplicated ${siteIdMapping.size} legacy site entries before applying sites_role_platform_url_unique.`);
   }
   return siteIdMapping.size > 0;
 }
@@ -630,7 +648,7 @@ export const __migrateTestUtils = {
   markMigrationRecordIfMissing,
   recoverMigrationSequence,
   tryRecoverDuplicateColumnMigrationError,
-  isSitesPlatformUrlUniqueConflictError,
+  isSitesUrlUniqueConflictError,
   deduplicateLegacySitesForUniqueIndex,
   runSqliteMigrationRecoveryLoop,
   sqliteMigrationRecoveryRetryBudget: SQLITE_MIGRATION_RECOVERY_RETRY_BUDGET,
@@ -681,7 +699,7 @@ export function runSqliteMigrations(): void {
     recoverDuplicateColumnMigrationError: (error) => (
       recoverDuplicateColumnMigrationError(sqlite, migrationsFolder, error)
     ),
-    isSitesPlatformUrlUniqueConflictError,
+    isSitesUrlUniqueConflictError,
     deduplicateLegacySitesForUniqueIndex: () => deduplicateLegacySitesForUniqueIndex(sqlite),
     closeSqlite: () => sqlite.close(),
   });

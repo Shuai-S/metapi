@@ -15,6 +15,7 @@ import { commitImportedRuntimeSettings } from './runtimeSettingsService.js';
 import { validateBackupAccountsSection } from './backupValidation.js';
 import { isCheckinPresetSetting } from './checkinPresets/index.js';
 import { invalidateSiteCaches } from './siteConfigurationService.js';
+import { SITE_ROLE_UPSTREAM, normalizeSiteRole } from './siteScope.js';
 import { clearModelContextLengthCache } from './modelContextLengthCache.js';
 
 const BACKUP_VERSION = '2.1';
@@ -800,6 +801,8 @@ function buildAllApiHubV2AccountsSection(data: RawBackupData): {
       checkinPreset: 'auto',
       checkinDetection: null,
       platform: input.platform,
+      // 设计稿 D11：旧格式备份里的站点都是上游站点。
+      role: SITE_ROLE_UPSTREAM,
       proxyUrl: null,
       useSystemProxy: false,
       customHeaders: null,
@@ -1060,6 +1063,8 @@ function buildAccountsSectionFromRefBackup(data: RawBackupData): AccountsBackupS
         checkinPreset: 'auto',
         checkinDetection: null,
         platform,
+        // 设计稿 D11：旧格式备份里的站点都是上游站点。
+        role: SITE_ROLE_UPSTREAM,
         proxyUrl: null,
         useSystemProxy: false,
         customHeaders: null,
@@ -1605,6 +1610,8 @@ async function importAccountsSection(section: AccountsBackupSection): Promise<vo
         checkinPreset: isCheckinPresetSetting(row.checkinPreset, row.platform) ? row.checkinPreset : 'auto',
         checkinDetection: null, // Imported account ids and sessions must be detected locally.
         platform: row.platform,
+        // 设计稿 D11：恢复时显式带 role；D11 之前导出的备份没有该字段，回落 'upstream'。
+        role: normalizeSiteRole(row.role),
         proxyUrl: row.proxyUrl ?? null,
         useSystemProxy: row.useSystemProxy ?? false,
         customHeaders: row.customHeaders ?? null,

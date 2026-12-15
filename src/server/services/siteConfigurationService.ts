@@ -15,6 +15,7 @@ import { detectSite } from './siteDetector.js';
 import type { PlatformDetectionContext } from './platforms/base.js';
 import { parseSiteProxyUrlInput } from './siteProxy.js';
 import { invalidateSiteCaches } from './siteConfigurationCache.js';
+import { SITE_ROLE_OWN, SITE_ROLE_UPSTREAM } from './siteScope.js';
 
 export { invalidateSiteCaches };
 
@@ -36,6 +37,13 @@ function siteError(reason: SiteErrorReason, error: string): SiteError {
 
 function normalizePlatform(value: string | undefined): string | undefined {
   return value?.trim().toLowerCase() || undefined;
+}
+
+// 设计稿 D11：站点 role 只有 upstream/own 两种。请求体里的 role 由 contracts 层的
+// siteRoleSchema 校验（非法值 400），这里只做缺省归一：没给就按上游站点处理，
+// 保证既有建站/更新调用点不改也能保持原行为。
+function normalizeSiteRole(role: string | undefined): string {
+  return role === SITE_ROLE_OWN ? SITE_ROLE_OWN : SITE_ROLE_UPSTREAM;
 }
 
 function normalizeBoolean(input: unknown): boolean | null {
@@ -182,19 +190,25 @@ function normalizeSiteFields(body: SiteCreatePayload | SiteUpdatePayload): SiteR
   };
 }
 
-function siteBindingConflict(platform: string, url: string) {
-  return siteError('conflict', `A ${platform} site with URL ${url} already exists.`);
+function siteBindingConflict(platform: string, url: string, role: string = SITE_ROLE_UPSTREAM) {
+  // 设计稿 D11：唯一约束带 role，文案要说清撞的是哪一类站点，否则改 role 时用户看不懂
+  // 为什么同一 URL 在另一类站点下能并存、在本类下必须报冲突。
+  const scope = role === SITE_ROLE_OWN ? 'own' : 'upstream';
+  return siteError('conflict', `A ${platform} site with URL ${url} already exists in ${scope} sites.`);
 }
 
 function isSiteBindingConflict(error: unknown): boolean {
+  // 设计稿 D11：唯一约束从 (platform, url) 改成 (role, platform, url)，索引名同步改成
+  // sites_role_platform_url_unique。旧名保留做兼容：老库在迁移完成前仍可能报旧索引名。
   const seen = new Set<unknown>();
   while (error && typeof error === 'object' && !seen.has(error)) {
     seen.add(error);
     const { code, message, cause } = error as { code?: string; message?: string; cause?: unknown };
     const text = String(message || '').toLowerCase();
     if ((code === 'SQLITE_CONSTRAINT' || code === 'SQLITE_CONSTRAINT_UNIQUE')
-        && text.includes('unique constraint failed: sites.platform, sites.url')) return true;
-    if (text.includes('sites_platform_url_unique') && (
+        && (text.includes('unique constraint failed: sites.role, sites.platform, sites.url')
+          || text.includes('unique constraint failed: sites.platform, sites.url'))) return true;
+    if ((text.includes('sites_role_platform_url_unique') || text.includes('sites_platform_url_unique')) && (
       code === '23505' || code === 'ER_DUP_ENTRY'
       || text.includes('duplicate key value violates unique constraint') || text.includes('duplicate entry')
     )) return true;
@@ -359,14 +373,21 @@ export async function createSiteConfiguration(
   try {
     siteId = await writeSite(async (tx) => {
       const inserted = await tx.insert(schema.sites).values({
-        ...fields, name: body.name, platform, url, sortOrder, checkinPreset: preset,
+        ...fields,
+        name: body.name,
+        platform,
+        url,
+        sortOrder,
+        checkinPreset: preset,
+        // 设计稿 D11：面板里手工建的站点默认是上游站点；?role 透传为 own 时建自营站点。
+        role: normalizeSiteRole(body.role),
       }).run();
       const id = getInsertedRowId(inserted);
       if (id && apiEndpoints) await insertApiEndpoints(tx, id, apiEndpoints);
       return id;
     });
   } catch (error) {
-    if (isSiteBindingConflict(error)) return siteBindingConflict(platform, url);
+    if (isSiteBindingConflict(error)) return siteBindingConflict(platform, url, normalizeSiteRole(body.role));
     throw error;
   }
   if (!siteId) return siteError('create-failed', 'Create site failed');
@@ -412,6 +433,8 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
     platform: body.platform === undefined ? undefined : platform,
     checkinPreset: body.checkinPreset === undefined ? undefined : preset,
     checkinDetection: url !== existing.url || platform !== existing.platform ? null : undefined,
+    // 设计稿 D11：站点更新允许改 role；沿用 normalizeSiteRole 的大小写/缺省语义。
+    role: body.role === undefined ? undefined : normalizeSiteRole(body.role),
     updatedAt: new Date().toISOString(),
   };
 
@@ -420,6 +443,8 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
       // Atomically match every persisted value used to validate or normalize the edit.
       const result = await tx.update(schema.sites).set(updates).where(and(
         eq(schema.sites.id, id),
+        // role 参与唯一约束，也必须在乐观并发匹配条件里，避免并发改 role 时互相覆盖。
+        exactTextMatch(schema.sites.role, existing.role, runtimeDbDialect),
         exactTextMatch(schema.sites.platform, existing.platform, runtimeDbDialect),
         exactTextMatch(schema.sites.checkinPreset, existing.checkinPreset, runtimeDbDialect),
         exactTextMatch(schema.sites.url, existing.url, runtimeDbDialect),
@@ -434,7 +459,7 @@ export async function updateSiteConfiguration(id: number, body: SiteUpdatePayloa
     });
     if (!saved) return siteError('conflict', 'Site configuration changed. Reload and retry.');
   } catch (error) {
-    if (isSiteBindingConflict(error)) return siteBindingConflict(platform, url);
+    if (isSiteBindingConflict(error)) return siteBindingConflict(platform, url, body.role ?? existing.role);
     throw error;
   }
 
