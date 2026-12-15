@@ -32,8 +32,8 @@ describe('accountTokenCoverageService', { timeout: 30_000 }, () => {
 
   beforeEach(async () => {
     config.accountTokenProvisionEnabled = true;
-    config.accountTokenProvisionMaxPerAccount = 2;
-    config.accountTokenProvisionMaxPerRound = 20;
+    config.accountTokenProvisionMaxPerAccount = 5;
+    config.accountTokenProvisionMaxPerRound = 30;
     config.accountTokenProvisionCooldownMinutes = 30;
     service.resetAccountTokenCoverageStateForTests();
     upstreamTokens = [];
@@ -170,6 +170,31 @@ describe('accountTokenCoverageService', { timeout: 30_000 }, () => {
     const perRoundPlan = await service.planAccountTokenCoverage({ now: 1_700_000_000_000 });
     expect(perRoundPlan.planned).toHaveLength(2);
     expect(perRoundPlan.skipped.round_cap).toBe(3);
+  });
+
+  it('plans with the enlarged budget: per-account cap then per-round cap', async () => {
+    const siteId = await insertSite();
+    // 单账号 6 个缺口：只补 5 个，多出的 1 个计入 account_cap。
+    const busiest = await insertAccount(siteId, { username: 'busiest' });
+    for (let index = 0; index < 6; index += 1) {
+      await insertCatalogRow(busiest.id, siteId, `busy-${index}`);
+    }
+    // 其余 6 个账号各 5 个缺口：填满本轮 30 个预算后，最后一个账号整体被 round_cap 裁掉。
+    for (let index = 0; index < 6; index += 1) {
+      const account = await insertAccount(siteId, { username: `acct-${index}` });
+      for (let group = 0; group < 5; group += 1) {
+        await insertCatalogRow(account.id, siteId, `g${index}-${group}`);
+      }
+    }
+
+    const plan = await service.planAccountTokenCoverage({ now: 1_700_000_000_000 });
+
+    // 预算放大后的新口径：perAccount=5、perRound=30；budget 只剩这两个维度。
+    expect(plan.budget).toEqual({ perAccount: 5, perRound: 30 });
+    expect(plan.gaps).toHaveLength(6 + 6 * 5);
+    expect(plan.planned).toHaveLength(30);
+    expect(plan.skipped.round_cap).toBe(5);
+    expect(plan.skipped.account_cap).toBe(1);
   });
 
   it('records a cooldown and bumps attempts after a failure', async () => {

@@ -815,6 +815,31 @@ export type AccountTokenPageRow = ManagementToken & {
   groupBindingStatus?: AccountTokenGroupBindingStatus;
   /** 目录里的分组显示名；绑定不到目录时为空。 */
   groupDisplayName?: string | null;
+  /** 最近一次令牌同步结果：never 表示后台还没同步过这个账号。 */
+  lastSyncStatus?: AccountTokenSyncStatus;
+  lastSyncReason?: string | null;
+  lastSyncMessage?: string | null;
+  lastSyncAt?: string | null;
+  lastSyncTokenTotal?: number;
+  lastSyncMaskedPending?: number;
+};
+
+/** 令牌同步最近一次结果（account_token_sync_states.status）。 */
+export type AccountTokenSyncStatus = 'synced' | 'skipped' | 'failed' | 'never';
+
+/** 上游可用分组覆盖汇总：把「未覆盖」拆成可自动补建与账号/站点不可用。 */
+export type AccountTokenCoverageSummary = {
+  activeGroups: number;
+  covered: number;
+  gaps: number;
+  /** 账号与站点都可用、只缺令牌：后台会自动补建。 */
+  eligibleGaps: number;
+  accountExpired: number;
+  accountDisabled: number;
+  siteDisabled: number;
+  /** 账号站点可用但缺少访问令牌，补建也无从下手。 */
+  missingCredential: number;
+  byPlatform: Array<{ platform: string; activeGroups: number; covered: number; eligibleGaps: number }>;
 };
 
 /** 模型清单的落库状态：ready 有清单，stale 是上次成功结果，pending 还没抓，unavailable 抓不到。 */
@@ -1325,6 +1350,35 @@ export const api = {
   ) => request(`/api/account-tokens/groups/${accountId}`, requestOptions),
   getAccountTokenGroupSnapshots: (requestOptions: ApiRequestOptions = {}) =>
     request("/api/account-tokens/groups", requestOptions),
+  /** 上游可用分组的覆盖汇总（只读本地库，不发上游请求）。 */
+  getAccountTokenCoverage: async (requestOptions: ApiRequestOptions = {}): Promise<AccountTokenCoverageSummary> => {
+    const result = await request<Partial<AccountTokenCoverageSummary> & { success?: boolean }>(
+      "/api/account-token-groups/coverage",
+      requestOptions,
+    );
+    const toCount = (value: unknown) => {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : 0;
+    };
+    return {
+      activeGroups: toCount(result?.activeGroups),
+      covered: toCount(result?.covered),
+      gaps: toCount(result?.gaps),
+      eligibleGaps: toCount(result?.eligibleGaps),
+      accountExpired: toCount(result?.accountExpired),
+      accountDisabled: toCount(result?.accountDisabled),
+      siteDisabled: toCount(result?.siteDisabled),
+      missingCredential: toCount(result?.missingCredential),
+      byPlatform: Array.isArray(result?.byPlatform)
+        ? result.byPlatform.map((row) => ({
+          platform: String(row?.platform ?? ''),
+          activeGroups: toCount(row?.activeGroups),
+          covered: toCount(row?.covered),
+          eligibleGaps: toCount(row?.eligibleGaps),
+        }))
+        : [],
+    };
+  },
   /**
    * 分组查询服务端分页：一行 = 账号 × 分组，stats 来自全量快照。
    */

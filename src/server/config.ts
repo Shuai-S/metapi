@@ -164,8 +164,8 @@ export function buildConfig(env: NodeJS.ProcessEnv) {
     modelAvailabilityProbeEnabled: parseBoolean(env.MODEL_AVAILABILITY_PROBE_ENABLED, false),
     // 分组覆盖补齐：缺失令牌自动补建（D-B 默认开；额度参数见 docs/plans/token-group-catalog-design.md §5）。
     accountTokenProvisionEnabled: parseBoolean(env.ACCOUNT_TOKEN_PROVISION_ENABLED, true),
-    accountTokenProvisionMaxPerAccount: Math.max(1, Math.min(10, Math.trunc(parseNumber(env.ACCOUNT_TOKEN_PROVISION_MAX_PER_ACCOUNT, 2)))),
-    accountTokenProvisionMaxPerRound: Math.max(1, Math.min(100, Math.trunc(parseNumber(env.ACCOUNT_TOKEN_PROVISION_MAX_PER_ROUND, 20)))),
+    accountTokenProvisionMaxPerAccount: Math.max(1, Math.min(20, Math.trunc(parseNumber(env.ACCOUNT_TOKEN_PROVISION_MAX_PER_ACCOUNT, 5)))),
+    accountTokenProvisionMaxPerRound: Math.max(1, Math.min(200, Math.trunc(parseNumber(env.ACCOUNT_TOKEN_PROVISION_MAX_PER_ROUND, 30)))),
     accountTokenProvisionCooldownMinutes: Math.max(5, Math.min(1440, Math.trunc(parseNumber(env.ACCOUNT_TOKEN_PROVISION_COOLDOWN_MINUTES, 30)))),
     modelAvailabilityProbeIntervalMs: Math.max(60_000, Math.trunc(parseNumber(env.MODEL_AVAILABILITY_PROBE_INTERVAL_MS, 30 * 60 * 1000))),
     modelAvailabilityProbeTimeoutMs: Math.max(3_000, Math.trunc(parseNumber(env.MODEL_AVAILABILITY_PROBE_TIMEOUT_MS, 15_000))),

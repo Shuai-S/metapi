@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { config } from '../config.js';
 import { db, schema } from '../db/index.js';
 import { insertAndGetById } from '../db/insertHelpers.js';
@@ -43,10 +43,6 @@ import { withAccountProxyOverride } from './siteProxy.js';
 
 /** 单轮全局并发上限（账号之间并发，账号内串行，避免同名竞态）。 */
 export const ACCOUNT_TOKEN_PROVISION_CONCURRENCY = 2;
-/** 首轮 24h 软上限窗口。 */
-export const ACCOUNT_TOKEN_PROVISION_SOFT_CAP_WINDOW_MS = 24 * 60 * 60 * 1000;
-/** 首轮 24h 内全局最多补建数量。 */
-export const ACCOUNT_TOKEN_PROVISION_SOFT_CAP = 30;
 /** 连续失败达到该次数后停在 failed 等人工。 */
 export const ACCOUNT_TOKEN_PROVISION_MAX_ATTEMPTS = 5;
 /** 指数退避的冷却上限（6h）。 */
@@ -63,7 +59,6 @@ export type TokenCoverageSkipReason =
   | 'failed'
   | 'account_cap'
   | 'round_cap'
-  | 'first_round_soft_cap'
   | 'disabled_by_setting';
 
 export type TokenCoverageSkipped = Partial<Record<TokenCoverageSkipReason, number>>;
@@ -95,8 +90,6 @@ export type TokenCoveragePlan = {
   budget: {
     perAccount: number;
     perRound: number;
-    softCap: number;
-    softCapRemaining: number;
   };
 };
 
@@ -178,8 +171,8 @@ export function resolveAccountTokenProvisionCooldownMs(attempts: number, baseMin
 
 function readProvisionBudget() {
   return {
-    perAccount: clampSetting(config.accountTokenProvisionMaxPerAccount, 1, 10, 2),
-    perRound: clampSetting(config.accountTokenProvisionMaxPerRound, 1, 100, 20),
+    perAccount: clampSetting(config.accountTokenProvisionMaxPerAccount, 1, 20, 5),
+    perRound: clampSetting(config.accountTokenProvisionMaxPerRound, 1, 200, 30),
     cooldownMinutes: clampSetting(config.accountTokenProvisionCooldownMinutes, 5, 1440, 30),
   };
 }
@@ -211,22 +204,6 @@ async function listCoverageCandidates(accountIds?: number[]): Promise<CoverageCa
     })
     .sort((left, right) => left.accounts.id - right.accounts.id)
     .map((row) => ({ account: row.accounts, site: row.sites }));
-}
-
-/** 24h 窗口内已补建过的目录行数量（provisioned_at 计数）。 */
-async function countRecentProvisioned(now: number): Promise<number> {
-  const cutoff = now - ACCOUNT_TOKEN_PROVISION_SOFT_CAP_WINDOW_MS;
-  const rows = await db
-    .select({ provisionedAt: schema.accountTokenGroups.provisionedAt })
-    .from(schema.accountTokenGroups)
-    .where(isNotNull(schema.accountTokenGroups.provisionedAt))
-    .all();
-  let count = 0;
-  for (const row of rows) {
-    const ms = parseTimestampMs(row.provisionedAt);
-    if (ms != null && ms >= cutoff) count += 1;
-  }
-  return count;
 }
 
 /**
@@ -301,8 +278,6 @@ export async function planAccountTokenCoverage(input: { accountIds?: number[]; n
     }
   }
 
-
-  const softCapRemaining = Math.max(0, ACCOUNT_TOKEN_PROVISION_SOFT_CAP - (await countRecentProvisioned(now)));
   const planned: TokenCoverageGap[] = [];
   const perAccountCount = new Map<number, number>();
   for (const gap of gaps) {
@@ -313,10 +288,6 @@ export async function planAccountTokenCoverage(input: { accountIds?: number[]; n
     }
     if (planned.length >= budget.perRound) {
       bump(skipped, 'round_cap');
-      continue;
-    }
-    if (planned.length >= softCapRemaining) {
-      bump(skipped, 'first_round_soft_cap');
       continue;
     }
     perAccountCount.set(gap.accountId, usedByAccount + 1);
@@ -335,8 +306,6 @@ export async function planAccountTokenCoverage(input: { accountIds?: number[]; n
     budget: {
       perAccount: budget.perAccount,
       perRound: budget.perRound,
-      softCap: ACCOUNT_TOKEN_PROVISION_SOFT_CAP,
-      softCapRemaining,
     },
   };
 }

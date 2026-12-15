@@ -8,6 +8,7 @@ import {
   reconcileAccountTokenCoverage,
   type TokenCoverageProvisionResult,
 } from '../../services/accountTokenCoverageService.js';
+import { summarizeAccountTokenCoverage } from '../../services/accountTokenCoverageSummaryService.js';
 
 type AccountTokenGroupPageQuery = {
   page?: string;
@@ -47,6 +48,16 @@ function toAccountIdFilter(value: unknown): number[] | undefined {
 }
 
 export async function accountTokenGroupsRoutes(app: FastifyInstance) {
+  /**
+   * 覆盖情况汇总：只读，把「未覆盖」拆成可补 / 账号过期 / 账号禁用 / 站点禁用 / 缺凭据。
+   * 路由只做适配，统计口径在 accountTokenCoverageSummaryService。
+   */
+  app.get('/api/account-token-groups/coverage', async (_request, reply) => {
+    const summary = await summarizeAccountTokenCoverage();
+    reply.header('Cache-Control', 'no-store');
+    return { success: true, ...summary };
+  });
+
   app.get<{ Querystring: AccountTokenGroupPageQuery }>('/api/account-token-groups/page', async (request, reply) => {
     const query = request.query;
     const payload = await getAccountTokenGroupPage({

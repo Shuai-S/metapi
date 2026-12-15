@@ -177,6 +177,24 @@ export const accountGroupModels = sqliteTable('account_group_models', {
   fetchedAtIdx: index('account_group_models_fetched_at_idx').on(table.fetchedAt),
 }));
 
+/**
+ * 每个账号最近一次令牌同步的结果。同步失败原因过去只落在事件流里，
+ * 页面无法按账号呈现；令牌列表改为只读这张表。
+ */
+export const accountTokenSyncStates = sqliteTable('account_token_sync_states', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  accountId: integer('account_id').notNull().references(() => accounts.id, { onDelete: 'cascade' }),
+  status: text('status').notNull().default('never'), // 'synced' | 'skipped' | 'failed' | 'never'
+  reason: text('reason'),
+  message: text('message'),
+  tokenTotal: integer('token_total').notNull().default(0),
+  maskedPending: integer('masked_pending').notNull().default(0),
+  syncedAt: text('synced_at'),
+  updatedAt: text('updated_at').default(sql`(datetime('now'))`),
+}, (table) => ({
+  accountUnique: uniqueIndex('account_token_sync_states_account_unique').on(table.accountId),
+}));
+
 export const resourceIdentityOperations = sqliteTable('resource_identity_operations', {
   operationKey: text('operation_key').primaryKey(),
   resourceType: text('resource_type').notNull(),

@@ -16,6 +16,7 @@ import {
 } from './accountExtraConfig.js';
 import { withAccountProxyOverride } from './siteProxy.js';
 import { type ModelRefreshResult } from './modelService.js';
+import { recordAccountTokenSyncStateSafely } from './accountTokenSyncStateService.js';
 import {
   type CoverageBatchRebuildResult,
   convergeAccountMutation,
@@ -128,7 +129,7 @@ export function buildTokenSyncTaskDetailMessage(results: SyncExecutionResult[]):
   return segments.join('\n');
 }
 
-export async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?: { modelAllowlist: string | null; enabled: boolean }): Promise<SyncExecutionResult> {
+async function runAccountTokenSync(row: AccountWithSiteRow, newTokenOptions?: { modelAllowlist: string | null; enabled: boolean }): Promise<SyncExecutionResult> {
   const accountId = row.accounts.id;
   const base = {
     accountId,
@@ -321,6 +322,26 @@ export async function executeAccountTokenSync(row: AccountWithSiteRow, newTokenO
       defaultTokenId: null,
     };
   }
+}
+
+/**
+ * 同步单账号令牌，并把最近一次结果按账号落到 account_token_sync_states。
+ * 失败原因因此能在令牌列表直接看到，而不只是事件流里的一行。
+ */
+export async function executeAccountTokenSync(
+  row: AccountWithSiteRow,
+  newTokenOptions?: { modelAllowlist: string | null; enabled: boolean },
+): Promise<SyncExecutionResult> {
+  const result = await runAccountTokenSync(row, newTokenOptions);
+  await recordAccountTokenSyncStateSafely({
+    accountId: result.accountId,
+    status: result.status,
+    reason: result.reason ?? null,
+    message: result.message ?? null,
+    tokenTotal: result.total,
+    maskedPending: result.maskedPending ?? 0,
+  });
+  return result;
 }
 
 export async function appendTokenSyncEvent(result: SyncExecutionResult) {

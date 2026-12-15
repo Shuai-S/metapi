@@ -27,6 +27,7 @@ import {
   type AccountGroupModelRecord,
 } from './accountGroupModelService.js';
 import type { ApiTokenGroupInfo } from './platforms/base.js';
+import { listAccountTokenSyncStates } from './accountTokenSyncStateService.js';
 
 type UpstreamApiToken = {
   name?: string | null;
@@ -799,9 +800,10 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
   }
   const staleAccountIds = new Set(snapshotView.staleAccountIds);
   const accountIds = [...new Set(rows.map((row) => row.accounts.id))];
-  const [recordsByAccount, catalogByAccount] = await Promise.all([
+  const [recordsByAccount, catalogByAccount, syncStatesByAccount] = await Promise.all([
     listAccountGroupModelRecords(accountIds),
     listAccountTokenGroupCatalogs(accountIds),
+    listAccountTokenSyncStates(accountIds),
   ]);
   // 首次部署或新账号还没有落库结果：立刻补一轮后台刷新（内部节流），这屏先显示 pending。
   requestAccountGroupModelRefresh(accountIds.filter((accountId) => !recordsByAccount.has(accountId)));
@@ -832,6 +834,7 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
     const availableModels = resolveRecordAvailableModels(record, tokenMeta.modelAllowlist);
     // pending = 该分组还没刷新过；stale = 本次没问出结果、展示上次成功的清单；
     // unavailable = 从没成功过（无目录 / 探测被拒 / 无可用令牌）。
+    const syncState = syncStatesByAccount.get(accountId) ?? null;
     const modelStatus: 'ready' | 'stale' | 'pending' | 'unavailable' = record
       ? (record.status === 'ready' ? 'ready' : record.status === 'stale' ? 'stale' : 'unavailable')
       : 'pending';
@@ -858,6 +861,13 @@ async function buildAccountTokenPageItems(rows: AccountTokenPageRowSource[]) {
       modelStatus,
       modelErrorMessage: record?.errorMessage ?? null,
       modelFetchedAt: record?.fetchedAt ?? null,
+      // 最近一次令牌同步结果（account_token_sync_states）：页面用它解释「这个账号为什么没有令牌」。
+      lastSyncStatus: syncState?.status ?? 'never',
+      lastSyncReason: syncState?.reason ?? null,
+      lastSyncMessage: syncState?.message ?? null,
+      lastSyncAt: syncState?.syncedAt ?? null,
+      lastSyncTokenTotal: syncState?.tokenTotal ?? 0,
+      lastSyncMaskedPending: syncState?.maskedPending ?? 0,
       valueStatus: resolveAccountTokenValueStatus(row.account_tokens),
       tokenMasked: maskToken(token, row.sites.platform),
       account: {

@@ -206,6 +206,64 @@
         }
       }
     },
+    "account_token_sync_states": {
+      "columns": {
+        "id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": true
+        },
+        "account_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "status": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": "'never'",
+          "primaryKey": false
+        },
+        "reason": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "message": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "token_total": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "masked_pending": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": "0",
+          "primaryKey": false
+        },
+        "synced_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "updated_at": {
+          "logicalType": "datetime",
+          "notNull": false,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        }
+      }
+    },
     "account_tokens": {
       "columns": {
         "id": {
@@ -3053,6 +3111,14 @@
       "unique": false
     },
     {
+      "name": "account_token_sync_states_account_unique",
+      "table": "account_token_sync_states",
+      "columns": [
+        "account_id"
+      ],
+      "unique": true
+    },
+    {
       "name": "account_tokens_account_enabled_idx",
       "table": "account_tokens",
       "columns": [
@@ -3928,6 +3994,13 @@
       ]
     },
     {
+      "name": "account_token_sync_states_account_unique",
+      "table": "account_token_sync_states",
+      "columns": [
+        "account_id"
+      ]
+    },
+    {
       "name": "admin_snapshots_namespace_key_unique",
       "table": "admin_snapshots",
       "columns": [
@@ -4101,6 +4174,17 @@
     },
     {
       "table": "account_token_groups",
+      "columns": [
+        "account_id"
+      ],
+      "referencedTable": "accounts",
+      "referencedColumns": [
+        "id"
+      ],
+      "onDelete": "CASCADE"
+    },
+    {
+      "table": "account_token_sync_states",
       "columns": [
         "account_id"
       ],

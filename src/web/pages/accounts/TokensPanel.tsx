@@ -4,7 +4,7 @@ import { formInputStyle } from '../../components/formStyles.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api } from '../../api.js';
-import type { AccountTokenModelPageResult } from '../../api.js';
+import type { AccountTokenCoverageSummary, AccountTokenModelPageResult } from '../../api.js';
 import CenteredModal from '../../components/CenteredModal.js';
 import ResponsiveFormGrid from '../../components/ResponsiveFormGrid.js';
 import ResponsiveBatchActionBar from '../../components/ResponsiveBatchActionBar.js';
@@ -29,6 +29,8 @@ import type {
   ToolbarSearch,
 } from './ListToolbar.js';
 import SortableHeader, { resolveSortClick } from '../../components/SortableHeader.js';
+import { TokenCoverageCard } from './TokenCoverageCard.js';
+import { buildTokenSyncBadge } from './tokenSyncPresentation.js';
 import {
   buildTokenPageQuery,
   readTokenListQuery,
@@ -277,6 +279,22 @@ function renderTokenGroupBindingBadge(token: any): React.ReactNode {
   );
 }
 
+/** 最近一次令牌同步状态徽标：failed/skipped/never/脱敏/已同步 的映射与 tooltip 见 tokenSyncPresentation。 */
+function renderTokenSyncBadge(token: any): React.ReactNode {
+  const badge = buildTokenSyncBadge(token);
+  return (
+    <span
+      className={`badge ${badge.className}`}
+      data-testid={`token-sync-badge-${token?.id ?? ''}`}
+      data-sync-status={badge.status}
+      style={{ fontSize: 10, padding: '1px 5px' }}
+      title={badge.tooltip}
+    >
+      {badge.label}
+    </span>
+  );
+}
+
 /** 首屏后补齐模型数的静默重试间隔（毫秒），与后台目录/探测的等待时间对齐。 */
 const MODEL_COUNT_RETRY_DELAYS = [2500, 5000, 8000] as const;
 
@@ -298,6 +316,7 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
   const [pageTotal, setPageTotal] = useState<{ queryKey: string; total: number } | null>(null);
   const [accounts, setAccounts] = useState<SyncableAccount[]>([]);
   const [loading, setLoading] = useState(true);
+  const [coverage, setCoverage] = useState<AccountTokenCoverageSummary | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [preferredAccountId, setPreferredAccountId] = useState(0);
   const [syncing, setSyncing] = useState(false);
@@ -373,10 +392,22 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
     updateTokenQuery({ sort: next.field as TokenPageSort, order: next.direction });
   }, [tokenQuery.order, tokenQuery.sort, updateTokenQuery]);
 
+  // 覆盖汇总加载失败静默隐藏，不 toast、不阻塞令牌表格。
+  const loadCoverage = useCallback(async () => {
+    try {
+      const summary = await api.getAccountTokenCoverage();
+      setCoverage(summary ?? null);
+    } catch {
+      setCoverage(null);
+    }
+  }, []);
+
   const load = useCallback(async (options: { silent?: boolean } = {}) => {
     // 旧筛选下发起的操作完成后，不再用旧参数重新加载列表。
     if (lastRequestRef.current !== requestKey) return null;
     const requestId = ++requestIdRef.current;
+    // 跟随页面刷新/分页刷新入口重新拉取覆盖汇总；模型数静默补刷不算刷新入口。
+    if (!options.silent) void loadCoverage();
     if (!options.silent) setLoading(true);
     try {
       const result = await api.getAccountTokensPage(buildTokenPageQuery(tokenQuery, { page, pageSize }));
@@ -401,7 +432,7 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
     } finally {
       if (requestId === requestIdRef.current) setLoading(false);
     }
-  }, [page, pageSize, queryKey, requestKey, toast, tokenQuery]);
+  }, [loadCoverage, page, pageSize, queryKey, requestKey, toast, tokenQuery]);
 
   useEffect(() => {
     if (lastRequestRef.current === requestKey) return;
@@ -1405,6 +1436,8 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
         </div>
       </CenteredModal>
 
+      <TokenCoverageCard summary={coverage} />
+
       <div className="card" style={{ overflowX: 'auto' }}>
         {loading ? (
           <div style={{ padding: 20 }}>
@@ -1520,9 +1553,12 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                     <MobileField
                       label="状态"
                       value={(
-                        <span className={`badge ${isPending ? 'badge-warning' : (token.enabled ? 'badge-success' : 'badge-muted')}`} style={{ fontSize: 11 }}>
-                          {isPending ? '待补全' : (token.enabled ? '启用' : '禁用')}
-                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span className={`badge ${isPending ? 'badge-warning' : (token.enabled ? 'badge-success' : 'badge-muted')}`} style={{ fontSize: 11 }}>
+                            {isPending ? '待补全' : (token.enabled ? '启用' : '禁用')}
+                          </span>
+                          {renderTokenSyncBadge(token)}
+                        </div>
                       )}
                     />
                     {isExpanded ? (
@@ -1750,13 +1786,16 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                       </button>
                     </td>
                     <td>
-                      {isPending ? (
-                        <span className="badge badge-warning" style={{ fontSize: 11 }}>待补全</span>
-                      ) : (
-                        <span className={`badge ${token.enabled ? 'badge-success' : 'badge-muted'}`} style={{ fontSize: 11 }}>
-                          {token.enabled ? '启用' : '禁用'}
-                        </span>
-                      )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {isPending ? (
+                          <span className="badge badge-warning" style={{ fontSize: 11 }}>待补全</span>
+                        ) : (
+                          <span className={`badge ${token.enabled ? 'badge-success' : 'badge-muted'}`} style={{ fontSize: 11 }}>
+                            {token.enabled ? '启用' : '禁用'}
+                          </span>
+                        )}
+                        {renderTokenSyncBadge(token)}
+                      </div>
                     </td>
                     <td>{token.isDefault ? <span className="badge badge-warning" style={{ fontSize: 11 }}>默认</span> : '-'}</td>
                     <td style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>{formatDateTimeLocal(token.updatedAt)}</td>
