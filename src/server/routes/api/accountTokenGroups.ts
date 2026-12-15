@@ -19,6 +19,8 @@ type AccountTokenGroupPageQuery = {
   sort?: string;
   order?: string;
   siteId?: string;
+  accountId?: string;
+  groupId?: string;
   /** ready|stale|failed|missing; 'all'/empty is ignored. */
   status?: string;
 };
@@ -68,6 +70,8 @@ export async function accountTokenGroupsRoutes(app: FastifyInstance) {
       sort: query.sort,
       order: query.order,
       siteId: toPositiveInteger(query.siteId),
+      accountId: toPositiveInteger(query.accountId),
+      groupId: toPositiveInteger(query.groupId),
       status: query.status,
     });
     reply.header('Cache-Control', 'no-store');

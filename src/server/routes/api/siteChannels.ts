@@ -1,11 +1,12 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import {
+  listingExecutionBody,
+  listingInventoryQuery,
+  listingRegistrationBody,
+  listingSummaryBody,
   parseSiteChannelCredentialPayload,
   parseSiteChannelIdParam,
-  parseSiteChannelLinkCreatePayload,
-  parseSiteChannelLinkPatchPayload,
   parseSiteChannelListQuery,
-  parseSiteChannelReconcileQuery,
 } from '../../contracts/siteChannels.js';
 import { createRateLimitGuard } from '../../middleware/requestRateLimit.js';
 import { SiteChannelError } from '../../services/siteChannelAdminAdapter.js';
@@ -14,14 +15,19 @@ import {
   saveSiteCredential,
   verifySiteCredential,
 } from '../../services/siteChannelCredentialService.js';
-import { reconcileChannelLinks } from '../../services/siteChannelLinkService.js';
+import { listingActionBody } from '../../services/siteListingPlan.js';
+import { executeListing, previewListing } from '../../services/siteListingOperationService.js';
 import {
-  createManualSiteChannelLink,
+  getListingInventory,
+  getListingSummaries,
+  registerListing,
+  releaseListing,
+} from '../../services/siteListingQueryService.js';
+import {
   getSiteChannelDetail,
   listChannelsForTokenGroup,
   listSiteChannelSites,
   listSiteChannels,
-  updateSiteChannelLinkStatus,
 } from '../../services/siteChannelQueryService.js';
 import { syncSiteChannels } from '../../services/siteChannelSyncService.js';
 
@@ -55,7 +61,7 @@ function sendServiceError(reply: FastifyReply, error: unknown) {
   return reply.code(500).send({
     success: false,
     code: 'SITE_CHANNEL_ERROR',
-    message: error instanceof Error ? error.message : '本站渠道操作失败',
+    message: '本站资源操作失败，请核对配置或稍后重试',
   });
 }
 
@@ -131,7 +137,6 @@ export async function siteChannelRoutes(app: FastifyInstance) {
           missing: result.missing,
           modelsFetched: result.modelsFetched,
           modelsFailed: result.modelsFailed,
-          links: result.links,
         };
       } catch (error) {
         return sendServiceError(reply, error);
@@ -150,6 +155,7 @@ export async function siteChannelRoutes(app: FastifyInstance) {
       try {
         return await listSiteChannels(siteId.data, {
           status: query.data.status,
+          source: query.data.source,
           q: query.data.q,
           page: query.data.page ?? 1,
           pageSize: query.data.pageSize ?? 20,
@@ -188,59 +194,65 @@ export async function siteChannelRoutes(app: FastifyInstance) {
     },
   );
 
-  app.post<{ Body: unknown }>(
-    '/api/site-channels/links',
-    { preHandler: [limitWrite] },
-    async (request, reply) => {
-      const payload = parseSiteChannelLinkCreatePayload(request.body);
-      if (!payload.success) return sendParseError(reply, payload.error);
-      try {
-        return await createManualSiteChannelLink(payload.data);
-      } catch (error) {
-        return sendServiceError(reply, error);
-      }
-    },
-  );
+  app.get('/api/site-listings/inventory', { preHandler: [limitRead] }, async (request, reply) => {
+    const params = listingInventoryQuery.safeParse(request.query);
+    if (!params.success) return sendParseError(reply, '库存查询参数无效');
+    try {
+      return await getListingInventory(params.data);
+    } catch (error) {
+      return sendServiceError(reply, error);
+    }
+  });
 
-  app.post<{ Querystring: unknown }>(
-    '/api/site-channels/links/reconcile',
-    { preHandler: [limitWrite] },
-    async (request, reply) => {
-      const query = parseSiteChannelReconcileQuery(request.query);
-      if (!query.success) return sendParseError(reply, query.error);
-      try {
-        if (query.data.siteId !== undefined) {
-          return await reconcileChannelLinks(query.data.siteId);
-        }
-        const sites = await listSiteChannelSites();
-        const total = { linked: 0, suggested: 0, orphaned: 0 };
-        for (const site of sites) {
-          if (!site.credential) continue;
-          const result = await reconcileChannelLinks(site.siteId);
-          total.linked += result.linked;
-          total.suggested += result.suggested;
-          total.orphaned += result.orphaned;
-        }
-        return total;
-      } catch (error) {
-        return sendServiceError(reply, error);
-      }
-    },
-  );
+  app.post('/api/site-listings/summaries', { preHandler: [limitRead] }, async (request, reply) => {
+    const params = listingSummaryBody.safeParse(request.body);
+    if (!params.success) return sendParseError(reply, '上游来源查询参数无效，最多查询 200 项');
+    try {
+      return await getListingSummaries(params.data.scopes);
+    } catch (error) {
+      return sendServiceError(reply, error);
+    }
+  });
 
-  app.patch<{ Params: { id: string }; Body: unknown }>(
-    '/api/site-channels/links/:id',
-    { preHandler: [limitWrite] },
-    async (request, reply) => {
-      const id = parseSiteChannelIdParam(request.params.id, '关联 ID');
-      if (!id.success) return sendParseError(reply, id.error);
-      const payload = parseSiteChannelLinkPatchPayload(request.body);
-      if (!payload.success) return sendParseError(reply, payload.error);
-      try {
-        return await updateSiteChannelLinkStatus(id.data, payload.data.status);
-      } catch (error) {
-        return sendServiceError(reply, error);
-      }
-    },
-  );
+  app.post('/api/site-listings/registrations', { preHandler: [limitWrite] }, async (request, reply) => {
+    const body = listingRegistrationBody.safeParse(request.body);
+    if (!body.success) return sendParseError(reply, '请提供本站资源、上游令牌和令牌版本');
+    try {
+      await registerListing(body.data);
+      return { success: true };
+    } catch (error) {
+      return sendServiceError(reply, error);
+    }
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/site-listings/registrations/:id', { preHandler: [limitWrite] }, async (request, reply) => {
+    const id = parseSiteChannelIdParam(request.params.id, '登记 ID');
+    if (!id.success) return sendParseError(reply, id.error);
+    try {
+      await releaseListing(id.data);
+      return { success: true };
+    } catch (error) {
+      return sendServiceError(reply, error);
+    }
+  });
+
+  app.post('/api/site-listings/preview', { preHandler: [limitUpstream] }, async (request, reply) => {
+    const body = listingActionBody.safeParse(request.body);
+    if (!body.success) return sendParseError(reply, '请核对目标资源、投放分组和模型配置');
+    try {
+      return await previewListing(body.data);
+    } catch (error) {
+      return sendServiceError(reply, error);
+    }
+  });
+
+  app.post('/api/site-listings/execute', { preHandler: [limitWrite] }, async (request, reply) => {
+    const body = listingExecutionBody.safeParse(request.body);
+    if (!body.success) return sendParseError(reply, '请先预览本次操作');
+    try {
+      return await executeListing(body.data.planId);
+    } catch (error) {
+      return sendServiceError(reply, error);
+    }
+  });
 }

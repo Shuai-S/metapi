@@ -602,6 +602,7 @@ export type AccountTokenPageSortField = (typeof ACCOUNT_TOKEN_PAGE_SORT_FIELDS)[
 export type AccountTokenPageOrder = 'asc' | 'desc';
 
 export type AccountTokenPageQuery = {
+  tokenId?: unknown;
   page?: unknown;
   pageSize?: unknown;
   q?: unknown;
@@ -615,6 +616,7 @@ export type AccountTokenPageQuery = {
 };
 
 type NormalizedAccountTokenPageQuery = {
+  tokenId?: number;
   page: number;
   pageSize: number;
   q: string;
@@ -664,6 +666,7 @@ function normalizeAccountTokenPageOrder(value: unknown): AccountTokenPageOrder {
 
 function normalizeAccountTokenPageQuery(input: AccountTokenPageQuery): NormalizedAccountTokenPageQuery {
   const normalized: NormalizedAccountTokenPageQuery = {
+    tokenId: parsePositiveInteger(input.tokenId),
     page: parsePositiveInteger(input.page) ?? 1,
     pageSize: normalizeAccountTokenPageSize(input.pageSize),
     q: typeof input.q === 'string' ? input.q.trim() : '',
@@ -690,6 +693,7 @@ function buildAccountTokenPageWhere(query: NormalizedAccountTokenPageQuery): SQL
   const conditions: SQL[] = [
     sql`(${schema.accounts.credentialMode} = 'session' or (${schema.accounts.credentialMode} = 'auto' and trim(${schema.accounts.accessToken}) <> ''))`,
   ];
+  if (query.tokenId !== undefined) conditions.push(eq(schema.accountTokens.id, query.tokenId));
   if (query.accountId !== undefined) {
     conditions.push(eq(schema.accountTokens.accountId, query.accountId));
   }

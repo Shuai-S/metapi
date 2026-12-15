@@ -1,166 +1,49 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { flushMicrotasks, renderPage } from '../../test-utils/renderer.js';
+import { buttonByText, renderPage } from '../../test-utils/renderer.js';
 import OwnSiteResources from './OwnSiteChannels.js';
+import { safeUpstreamUrl } from './components/siteChannelLabels.js';
 
-const { getSites, listChannels, getChannel, syncSite, createLink, patchLink, reconcileLinks } = vi.hoisted(() => ({
-  getSites: vi.fn(),
-  listChannels: vi.fn(),
-  getChannel: vi.fn(),
-  syncSite: vi.fn(),
-  createLink: vi.fn(),
-  patchLink: vi.fn(),
-  reconcileLinks: vi.fn(),
+const api = vi.hoisted(() => ({
+  getSiteChannelSites: vi.fn(), listSiteChannels: vi.fn(), getSiteChannel: vi.fn(), syncSiteChannelSite: vi.fn(),
+  getListingInventory: vi.fn(), registerListing: vi.fn(), releaseListing: vi.fn(), previewListing: vi.fn(), executeListing: vi.fn(),
 }));
-
-vi.mock('../../api.js', () => ({
-  api: {
-    getSiteChannelSites: getSites,
-    listSiteChannels: listChannels,
-    getSiteChannel: getChannel,
-    syncSiteChannelSite: syncSite,
-    createSiteChannelLink: createLink,
-    patchSiteChannelLink: patchLink,
-    reconcileSiteChannelLinks: reconcileLinks,
-  },
-}));
+vi.mock('../../api.js', () => ({ api }));
 
 const sites = [
-  {
-    siteId: 7,
-    name: '散户站',
-    url: 'https://a.example.com',
-    platform: 'sub2api',
-    credential: {
-      authKind: 'sub2api-admin-key',
-      secretMasked: 'adm-****',
-      status: 'verified',
-      lastVerifiedAt: '2026-12-15T08:00:00Z',
-      lastError: null,
-    },
-    channelCount: 2,
-    linkCount: 2,
-    suggestedCount: 1,
-    missingCount: 1,
-    lastSyncedAt: '2026-12-15T09:00:00Z',
-  },
-  {
-    siteId: 9,
-    name: '企业站',
-    url: 'https://b.example.com',
-    platform: 'new-api',
-    credential: {
-      authKind: 'new-api-pat',
-      secretMasked: 'pat-****',
-      status: 'verified',
-      lastVerifiedAt: '2026-12-15T08:00:00Z',
-      lastError: null,
-    },
-    channelCount: 1,
-    linkCount: 1,
-    suggestedCount: 0,
-    missingCount: 0,
-    lastSyncedAt: '2026-12-15T09:30:00Z',
-  },
-  {
-    siteId: 10,
-    name: '未配置站',
-    url: 'https://c.example.com',
-    platform: 'new-api',
-    credential: null,
-    channelCount: 0,
-    linkCount: 0,
-    suggestedCount: 0,
-    missingCount: 0,
-    lastSyncedAt: null,
-  },
+  { siteId: 7, name: '散户站', platform: 'sub2api', credential: { status: 'verified' }, channelCount: 2, linkCount: 1, missingCount: 1 },
+  { siteId: 9, name: '企业站', platform: 'new-api', credential: { status: 'verified' }, channelCount: 1, linkCount: 0, missingCount: 0 },
+  { siteId: 10, name: '未配置站', platform: 'new-api', credential: null, channelCount: 0, linkCount: 0, missingCount: 0 },
 ];
-
-const accountRows = [
-  {
-    id: 11,
-    externalId: 'acct-claude',
-    entityKind: 'account',
-    name: 'claude 官方号',
-    status: 'enabled',
-    platform: 'anthropic',
-    accountType: 'oauth',
-    schedulable: true,
-    concurrency: 3,
-    priority: 2,
-    rateMultiplier: 1.5,
-    cooldownUntil: '2026-12-15T10:00:00Z',
-    groups: ['claude'],
-    models: ['claude-3-5-sonnet'],
-    modelCount: 1,
-    keyMasked: null,
-    billingMode: null,
-    modelsError: null,
-    syncState: 'present',
-    missingRounds: 0,
-    lastSeenAt: '2026-12-15T09:00:00Z',
-    links: [
-      { id: 1, tokenGroupId: 5, groupLabel: 'claude', matchSource: 'auto', status: 'active', confidence: 0.9 },
-      { id: 2, tokenGroupId: 6, groupLabel: 'claude-haiku', matchSource: 'auto', status: 'suggested', confidence: 0.5 },
-    ],
-  },
-  {
-    id: 12,
-    externalId: 'acct-legacy',
-    entityKind: 'account',
-    name: 'legacy 账号',
-    status: 'error',
-    platform: 'openai',
-    accountType: 'apikey',
-    schedulable: false,
-    concurrency: 1,
-    priority: 0,
-    rateMultiplier: null,
-    cooldownUntil: null,
-    groups: [],
-    models: [],
-    modelCount: 0,
-    keyMasked: null,
-    billingMode: null,
-    modelsError: '账号模型拉取失败',
-    syncState: 'missing',
-    missingRounds: 2,
-    lastSeenAt: null,
-    links: [
-      { id: 3, tokenGroupId: 8, groupLabel: 'legacy', matchSource: 'auto', status: 'orphan', confidence: 0.2 },
-    ],
-  },
-];
-
-const channelRows = [
-  {
-    id: 21,
-    externalId: 'ch-1',
-    entityKind: 'channel',
-    name: 'gpt-4o 渠道',
-    status: 'enabled',
-    platform: null,
-    accountType: null,
-    groups: ['vip', 'default'],
-    models: ['gpt-4o', 'gpt-4o-mini'],
-    modelCount: 2,
-    keyMasked: 'sk-****',
-    billingMode: 'quota',
-    modelsError: null,
-    syncState: 'present',
-    missingRounds: 0,
-    lastSeenAt: '2026-12-15T09:00:00Z',
-    links: [
-      { id: 4, tokenGroupId: 9, groupLabel: 'vip', matchSource: 'manual', status: 'active', confidence: 1 },
-    ],
-  },
-];
-
-const detail = {
-  ...accountRows[0],
-  raw: { id: 11, name: 'claude 官方号', platform: 'anthropic' },
-  pricing: null,
+const token = {
+  tokenId: 45, tokenRevision: 2, tokenName: 'Kiro A1', upstreamSiteId: 87, upstreamSiteName: '上游甲',
+  accountId: 111, accountName: 'A', groupId: 15, groupName: 'VIP', groupValue: 'vip', usable: true,
+  upstreamUrl: 'https://registered.example/v1',
+};
+const manual = { ...token, id: 16, source: 'manual', stale: false, createdAt: '2026-12-15T08:00:00Z' };
+const channel = {
+  id: 21, siteId: 9, externalId: '22', entityKind: 'channel', name: '主线路', status: 'enabled', groups: ['vip', 'default'],
+  models: ['chat', 'beta', 'legacy'], modelCount: 3, syncState: 'present', missingRounds: 0, isMultiKey: false,
+  upstreamUrl: 'https://demo-user@api.example:8043/v1?auth=hidden#private', sources: [], comparisons: [],
+};
+const account = {
+  ...channel, id: 11, siteId: 7, externalId: '128', entityKind: 'account', name: '兼容服务', platform: 'anthropic',
+  accountType: 'apikey', schedulable: true, concurrency: 3, priority: 2, rateMultiplier: 1.5, sources: [manual],
+  comparisons: [{
+    tokenId: token.tokenId, tokenName: token.tokenName, source: 'manual', stale: false, modelSource: 'group',
+    checkedAt: '2026-12-15T09:00:00Z', upstreamModels: ['alpha-v2', 'beta', 'gamma', 'delta'],
+    rows: [{ local: 'chat', target: 'alpha-v2', status: 'matched' }, { local: 'beta', target: 'beta', status: 'matched' },
+      { local: 'legacy', target: 'legacy', status: 'review' }], extra: ['gamma', 'delta'], excluded: ['epsilon'],
+  }],
+};
+const preview = {
+  planId: 'plan-a', resourceName: '主线路', siteName: '企业站', groups: ['vip'], models: ['beta'], warnings: ['并发风险'],
+  action: { action: 'disable', siteId: 9, siteChannelId: 21 }, baseUrl: null, expiresAt: '2099-01-01T00:00:00Z',
+};
+const inventory = {
+  items: [{ ...token, groupId: null, groupValue: null, groupName: null, positions: [], evidence: 'none', models: [], modelSource: 'unknown' }],
+  total: 1, page: 1, pageSize: 10, counts: { total: 1, enabled: 0, disabled: 0, none: 1, pending: 0, duplicate: 0 },
 };
 
 function setInputValue(input: HTMLInputElement, value: string) {
@@ -176,157 +59,261 @@ function buttonByContent(root: ParentNode, text: string): HTMLButtonElement {
   return button;
 }
 
+const render = (search = 'siteId=9') => renderPage(<OwnSiteResources />, '/own-sites/resources?' + search);
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!;
+const click = async (element: HTMLElement) => act(async () => { element.click(); });
+const press = (root: ParentNode, text: string) => click(buttonByText(root, text));
+
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   vi.stubGlobal('innerWidth', 1440);
-  getSites.mockResolvedValue(sites);
-  listChannels.mockImplementation(async (siteId: number) => (
-    siteId === 7
-      ? { items: accountRows, total: 2, page: 1, pageSize: 20 }
-      : { items: channelRows, total: 1, page: 1, pageSize: 20 }
-  ));
-  getChannel.mockResolvedValue(detail);
-  syncSite.mockResolvedValue({
-    created: 1,
-    updated: 0,
-    missing: 1,
-    modelsFetched: 1,
-    modelsFailed: 0,
-    links: { linked: 1, suggested: 0, orphaned: 0 },
-  });
-  createLink.mockResolvedValue({ id: 9, tokenGroupId: 42, groupLabel: 'vip', matchSource: 'manual', status: 'active', confidence: 1 });
-  patchLink.mockResolvedValue({ id: 2, tokenGroupId: 6, groupLabel: 'svip', matchSource: 'auto', status: 'active', confidence: 0.5 });
-  reconcileLinks.mockResolvedValue({ linked: 2, suggested: 1, orphaned: 0 });
+  api.getSiteChannelSites.mockResolvedValue(sites);
+  api.listSiteChannels.mockImplementation(async (id: number) => id === 7 ? { items: [account, { ...account,
+    id: 12, externalId: '129', name: '旧账号', status: 'error', syncState: 'missing', missingRounds: 2, sources: [], comparisons: [],
+  }], total: 2 } : { items: [channel], total: 1 });
+  api.getSiteChannel.mockImplementation(async (id: number) => id === 11 ? account : channel);
+  api.syncSiteChannelSite.mockResolvedValue({ created: 1, updated: 0, missing: 1, modelsFetched: 1, modelsFailed: 0 });
+  api.getListingInventory.mockResolvedValue(inventory);
+  api.registerListing.mockResolvedValue({ success: true });
+  api.releaseListing.mockResolvedValue({ success: true });
+  api.previewListing.mockResolvedValue(preview);
+  api.executeListing.mockResolvedValue({ status: 'succeeded', message: '已停用' });
 });
 
-it('账号视图表格展示平台、倍率、冷却与关联 badge', async () => {
-  const page = await renderPage(<OwnSiteResources />, '/own-sites/resources?siteId=7&kind=account');
-  await flushMicrotasks(3);
-  expect(page.querySelector('table')).not.toBeNull();
-  const text = page.textContent ?? '';
-  expect(text).toContain('claude 官方号');
-  expect(text).toContain('anthropic');
-  expect(text).toContain('oauth');
-  expect(text).toContain('3 / 2 / 1.5×');
-  expect(text).toContain('冷却至');
-  expect(text).toContain('异常');
-  expect(text).toContain('自动 · claude');
-  expect(text).toContain('建议 · claude-haiku');
-  expect(text).toContain('孤立 · legacy');
-  expect(text).toContain('上游已删除');
-  expect(listChannels.mock.calls[0][0]).toBe(7);
-  expect(listChannels.mock.calls[0][1]).toMatchObject({ page: 1, pageSize: 20 });
+it('旧站点深链按平台进入账号页，快照与登记证据分别展示', async () => {
+  const page = await render('siteId=7');
+  const rows = page.querySelector('tbody')!;
+  for (const expected of ['兼容服务', 'anthropic', 'apikey', '3 / 2 / 1.5×', '人工登记 · 未核验', '地址待核对', '缺失 · 2 轮']) {
+    expect(rows.textContent).toContain(expected);
+  }
+  expect(page.textContent).toContain('原站不提供在线读回');
+  expect(rows.querySelector('a[href="/sites?focusSiteId=87"]')).toBeTruthy();
+  expect(rows.querySelector('a[href*="focusAccountId=111"]')?.getAttribute('href')).toContain('q=%23111');
+  expect(rows.querySelector('a[href*="groupId=15"]')).toBeTruthy();
+  expect(rows.querySelector('a[href*="groupValue="]')).toBeNull();
+  expect(rows.querySelector('a[href*="focusTokenId=45"]')).toBeTruthy();
+  expect(rows.querySelector('a[href*="tokenId=45"]')).toBeTruthy();
+  expect(api.listSiteChannels.mock.calls[0][0]).toBe(7);
 });
 
-it('切换到本站渠道 tab 后改用 new-api 站点', async () => {
-  const page = await renderPage(<OwnSiteResources />, '/own-sites/resources?siteId=7&kind=account');
-  await flushMicrotasks(3);
-  await act(async () => {
-    buttonByContent(page, '本站渠道').click();
-  });
-  await flushMicrotasks(3);
-  expect(listChannels.mock.calls.map((call) => call[0])).toContain(9);
-  expect(page.textContent).toContain('gpt-4o 渠道');
+it('分类切换不隐式换站；明确选择兼容目标后才查询', async () => {
+  const page = await render('siteId=7&kind=account');
+  await click(buttonByContent(page, '本站渠道'));
+  expect(page.textContent).toContain('请重新选择站点');
+  expect(api.listSiteChannels).toHaveBeenCalledTimes(1);
+  expect(buttonByText(page, '立即同步').disabled).toBe(true);
+  await click(page.querySelector('button[aria-label="选择站点"]')!);
+  await click(buttonByContent(page, '企业站'));
+  expect(page.textContent).toContain('主线路');
+  expect(api.listSiteChannels.mock.calls.at(-1)?.[0]).toBe(9);
 });
 
-it('URL 中的 siteId 优先于站点列表首项', async () => {
-  const page = await renderPage(<OwnSiteResources />, '/own-sites/resources?siteId=9&kind=channel');
-  await flushMicrotasks(3);
-  expect(listChannels.mock.calls[0][0]).toBe(9);
-  expect(page.textContent).toContain('企业站');
+it('上架深链保留来源筛选并支持在平台间显式切换目标', async () => {
+  const page = await render('tab=listings&siteId=7&upstreamSiteId=87&accountId=111&groupId=15&tokenId=45');
+  const filters = { upstreamSiteId: 87, accountId: 111, groupId: 15, tokenId: 45 };
+  expect(api.getListingInventory.mock.calls[0][0]).toMatchObject({ ...filters, siteId: 7 });
+  await click(page.querySelector('button[aria-label="选择站点"]')!);
+  await click(buttonByContent(page, '企业站'));
+  expect(api.getListingInventory.mock.calls.at(-1)?.[0]).toMatchObject({ ...filters, siteId: 9 });
+  expect(api.listSiteChannels).not.toHaveBeenCalled();
+  expect(api.previewListing).not.toHaveBeenCalled();
 });
 
-it('行点击打开账号详情并展示 raw 与账号字段', async () => {
-  const page = await renderPage(<OwnSiteResources />, '/own-sites/resources?siteId=7&kind=account');
-  await flushMicrotasks(3);
-  const firstRow = page.querySelector('tbody tr');
-  expect(firstRow).not.toBeNull();
-  await act(async () => {
-    (firstRow as HTMLElement).click();
-  });
-  await flushMicrotasks(3);
-  expect(getChannel).toHaveBeenCalledWith(11);
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
-  expect(dialog?.textContent).toContain('原始 JSON');
-  expect(dialog?.textContent).toContain('anthropic');
-  expect(dialog?.textContent).toContain('claude 官方号');
-  await act(async () => {
-    buttonByContent(dialog as HTMLElement, '采纳').click();
-  });
-  await flushMicrotasks(3);
-  expect(patchLink).toHaveBeenCalledWith(2, { status: 'active' });
+it('未配置凭据时不加载资源，也不切换到首站', async () => {
+  const page = await render('siteId=10');
+  expect(page.textContent).toContain('该站点还没有配置管理凭据');
+  expect(api.listSiteChannels).not.toHaveBeenCalled();
 });
 
-it('详情里可以按 tokenGroupId 创建手工关联', async () => {
-  const page = await renderPage(<OwnSiteResources />, '/own-sites/resources?siteId=7&kind=account');
-  await flushMicrotasks(3);
-  await act(async () => {
-    (page.querySelector('tbody tr') as HTMLElement).click();
-  });
-  await flushMicrotasks(3);
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
-  const input = dialog?.querySelector<HTMLInputElement>('#site-channel-manual-group');
-  expect(input).toBeTruthy();
-  await act(async () => setInputValue(input as HTMLInputElement, '42'));
-  await act(async () => {
-    buttonByContent(dialog as HTMLElement, '手工关联').click();
-  });
-  await flushMicrotasks(3);
-  expect(createLink).toHaveBeenCalledWith({ siteChannelId: 11, tokenGroupId: 42, note: undefined });
+it('目标失效时不自动回退到首站', async () => {
+  const stale = await render('tab=listings&siteId=777');
+  expect(stale.textContent).toContain('请重新选择站点');
+  expect(api.listSiteChannels).not.toHaveBeenCalled();
+  expect(api.getListingInventory).not.toHaveBeenCalled();
 });
 
-it('重算自动关联使用当前站点', async () => {
-  const page = await renderPage(<OwnSiteResources />, '/own-sites/resources?siteId=7&kind=account');
-  await flushMicrotasks(3);
-  await act(async () => {
-    (page.querySelector('tbody tr') as HTMLElement).click();
-  });
-  await flushMicrotasks(3);
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
-  await act(async () => {
-    buttonByContent(dialog as HTMLElement, '重算自动关联').click();
-  });
-  await flushMicrotasks(3);
-  expect(reconcileLinks).toHaveBeenCalledWith(7);
+it('账号多协议入口只显示安全地址，没有单一地址时仍可跳转', async () => {
+  api.listSiteChannels.mockResolvedValue({ items: [{ ...account, upstreamUrl: null, sources: [],
+    protocolUrls: { responses: 'https://resp.example/v1?auth=hidden', anthropic: 'javascript:void(0)' },
+  }], total: 1, page: 1, pageSize: 20 });
+  const page = await render('siteId=7');
+  expect(page.querySelector('tbody a[target="_blank"]')?.getAttribute('href')).toBe('https://resp.example/v1');
+  expect(page.innerHTML).not.toContain('auth=hidden');
+  expect(page.innerHTML).not.toContain('javascript:');
+});
+
+it('上游 URL、提示与复制只用同一安全地址，独立点击不触发行详情', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+  const page = await render();
+  const link = page.querySelector<HTMLAnchorElement>('tbody a[target="_blank"]')!;
+  expect(link.href).toBe('https://api.example:8043/v1');
+  expect(link.title).toBe(link.href);
+  expect(link.rel).toBe('noopener noreferrer');
+  expect(page.innerHTML).not.toContain('auth=hidden');
+  await click(link);
+  await press(page, '复制');
+  expect(writeText).toHaveBeenCalledWith(link.href);
+  expect(api.getSiteChannel).not.toHaveBeenCalled();
+  expect(safeUpstreamUrl('javascript:void(0)')).toBeNull();
+  expect(safeUpstreamUrl('https://host.example/private/value')).toBe('https://host.example');
+  Reflect.deleteProperty(navigator, 'clipboard');
+});
+
+it('按显式映射展示 3 对 4 的参考差异，可筛选和搜索可补模型', async () => {
+  const page = await render('siteId=7');
+  await click(buttonByContent(page, '3 / 4 · 待查 1 · 可补 2'));
+  const modal = dialog();
+  expect(api.getSiteChannel).toHaveBeenCalledTimes(1);
+  for (const name of ['与人工登记 Key 对比', '分组推算', '仅供参考', '映射一致', 'alpha-v2', 'epsilon']) expect(modal.textContent).toContain(name);
+  await click(modal.querySelector('button[aria-label="对比分类"]')!);
+  await press(modal, '上游可补');
+  expect(modal.querySelectorAll('tbody tr')).toHaveLength(2);
+  await act(async () => setInputValue(modal.querySelector('input[type=search]')!, 'gamma'));
+  expect(modal.querySelectorAll('tbody tr')).toHaveLength(1);
+  expect(modal.querySelector('tbody')?.textContent).toContain('gamma');
+  expect(api.executeListing).not.toHaveBeenCalled();
+});
+
+it('无记录时仅展示本站清单，选择具体令牌并确认后仅发送内部 ID 和版本', async () => {
+  const page = await render();
+  await click(page.querySelector('tbody tr')!);
+  const modal = dialog();
+  expect(modal.textContent).toContain('来源未确认');
+  expect(modal.textContent).toContain('legacy');
+  expect(modal.textContent).not.toContain('上游分组 ID');
+  expect(modal.textContent).not.toContain('原始 JSON');
+  await press(modal, '登记来源');
+  expect(modal.textContent).toContain('未绑定');
+  await press(modal, '未绑定');
+  expect(api.getListingInventory.mock.calls.at(-1)?.[0]).toMatchObject({ siteId: 9, accountId: 111, groupValue: '' });
+  await press(modal, '选择');
+  expect(api.registerListing).not.toHaveBeenCalled();
+  expect(modal.textContent).toContain('企业站 #9 · 渠道 #22');
+  await press(modal, '确认登记');
+  expect(api.registerListing).toHaveBeenCalledWith({ siteChannelId: 21, tokenId: 45, tokenRevision: 2 });
+  expect(api.getSiteChannel).toHaveBeenCalledTimes(2);
+  expect(api.executeListing).not.toHaveBeenCalled();
+});
+
+it('只允许确认解除人工登记', async () => {
+  await render('siteId=7&channelId=11');
+  await press(dialog(), '解除登记');
+  expect(api.releaseListing).not.toHaveBeenCalled();
+  await press(dialog(), '确认解除登记');
+  expect(api.releaseListing).toHaveBeenCalledWith(16);
+  expect(api.executeListing).not.toHaveBeenCalled();
+});
+
+it('OAuth 账号不开放静态令牌登记', async () => {
+  api.getSiteChannel.mockResolvedValue({ ...account, accountType: 'oauth', sources: [], comparisons: [] });
+  await render('siteId=7&channelId=11');
+  expect(dialog().textContent).not.toContain('登记来源');
+});
+
+it('不对创建回执提供解除入口', async () => {
+  api.getSiteChannel.mockResolvedValue({ ...channel, sources: [{ ...manual, source: 'receipt' }] });
+  await render('siteId=9&channelId=21');
+  expect(dialog().textContent).toContain('Metapi 已投放 · 当前值未复核');
+  expect(dialog().textContent).not.toContain('解除登记');
+  expect(api.executeListing).not.toHaveBeenCalled();
+});
+
+it('目标深链打开详情后，可按远端对象预览，取消不会执行', async () => {
+  await render('siteId=9&channelId=21');
+  await press(dialog(), '停用此渠道');
+  expect(api.previewListing).toHaveBeenCalledExactlyOnceWith(preview.action);
+  await press(dialog(), '关闭');
+  expect(dialog().textContent).toContain('本站投放组');
+  expect(api.executeListing).not.toHaveBeenCalled();
+});
+
+it('跨站详情链接不显示其他站点数据或操作', async () => {
+  await render('siteId=7&channelId=21');
+  expect(dialog().textContent).toContain('资源与目标站点或分类不符');
+  expect(dialog().textContent).not.toContain('主线路');
+  expect(api.registerListing).not.toHaveBeenCalled();
+});
+
+it('按资源单独预览启停，明确确认后只提交一次计划 ID', async () => {
+  const page = await render();
+  await press(page, '停用此渠道');
+  expect(api.previewListing).toHaveBeenCalledWith(preview.action);
+  expect(api.getSiteChannel).not.toHaveBeenCalled();
+  expect(api.executeListing).not.toHaveBeenCalled();
+  for (const message of ['渠道 #22', '企业站 #9', '并发风险', 'vip', '当前 Key 不可复核']) expect(dialog().textContent).toContain(message);
+  const confirm = buttonByText(dialog(), '确认停用此渠道');
+  await act(async () => { confirm.click(); confirm.click(); });
+  expect(api.executeListing).toHaveBeenCalledExactlyOnceWith('plan-a');
+  expect(dialog().textContent).toContain('操作成功');
+  expect(api.listSiteChannels).toHaveBeenCalledTimes(2);
+});
+
+it('跨站预览和失效计划都不能执行', async () => {
+  const page = await render();
+  api.previewListing.mockResolvedValueOnce({ ...preview, action: { ...preview.action, siteId: 7 } });
+  await press(page, '停用此渠道');
+  expect(dialog().textContent).toContain('预览与目标不一致');
+  expect(dialog().textContent).not.toContain('确认停用此渠道');
+  await press(dialog(), '关闭');
+  api.previewListing.mockResolvedValueOnce({ ...preview, expiresAt: '2001-01-01T00:00:00Z' });
+  await press(page, '停用此渠道');
+  await press(dialog(), '确认停用此渠道');
+  expect(dialog().textContent).toContain('预览已失效');
+  expect(api.executeListing).not.toHaveBeenCalled();
+});
+
+it('超时保留待核对提示，不能重复执行', async () => {
+  const page = await render();
+  api.executeListing.mockRejectedValueOnce(new Error('Timeout'));
+  await press(page, '停用此渠道');
+  await press(dialog(), '确认停用此渠道');
+  expect(dialog().textContent).toContain('结果待核对');
+  expect(dialog().textContent).not.toContain('确认停用此渠道');
+  expect(api.executeListing).toHaveBeenCalledTimes(1);
+});
+
+it('多 Key、来源过期及自动保护对象不开放开关', async () => {
+  api.listSiteChannels.mockResolvedValue({ items: [{ ...channel, isMultiKey: true },
+    { ...channel, id: 23, sources: [{ ...manual, stale: true }] }, { ...channel, id: 24, status: 'auto-disabled' }], total: 3 });
+  const page = await render();
+  const body = page.querySelector('tbody')!;
+  expect(body.textContent).toContain('位置覆盖未知');
+  expect(body.textContent).toContain('来源已变化');
+  expect(body.querySelector('a[href*="focusTokenId="]')).toBeNull();
+  expect(body.textContent).not.toContain('停用此渠道');
+  expect(body.textContent).not.toContain('恢复此渠道');
+});
+
+it('恢复账号只针对调度开关；冷却中的账号不给恢复入口', async () => {
+  api.listSiteChannels.mockResolvedValue({ items: [{ ...account, schedulable: false },
+    { ...account, id: 13, schedulable: false, cooldownUntil: '2099-01-01T00:00:00Z' }], total: 2 });
+  const page = await render('siteId=7');
+  expect(page.querySelector('tbody tr:last-child')?.textContent).toContain('冷却至');
+  expect(page.querySelector('tbody tr:last-child')?.textContent).not.toContain('恢复调度');
+  await press(page, '恢复调度');
+  expect(api.previewListing).toHaveBeenCalledWith({ action: 'enable', siteId: 7, siteChannelId: 11 });
+  expect(api.executeListing).not.toHaveBeenCalled();
 });
 
 it('同步按钮回传模型拉取结果并刷新列表', async () => {
-  const page = await renderPage(<OwnSiteResources />, '/own-sites/resources?siteId=7&kind=account');
-  await flushMicrotasks(3);
-  await act(async () => {
-    buttonByContent(page, '立即同步').click();
-  });
-  await flushMicrotasks(3);
-  expect(syncSite).toHaveBeenCalledWith(7);
-  expect(document.body.textContent).toContain('同步完成');
+  const page = await render('siteId=7');
+  await press(page, '立即同步');
+  expect(api.syncSiteChannelSite).toHaveBeenCalledWith(7);
   expect(document.body.textContent).toContain('模型 1 / 失败 0');
-  expect(listChannels.mock.calls.length).toBeGreaterThan(1);
+  expect(api.listSiteChannels).toHaveBeenCalledTimes(2);
 });
 
-it('站点未配置凭据时展示引导且不请求资源', async () => {
-  const page = await renderPage(<OwnSiteResources />, '/own-sites/resources?siteId=10&kind=channel');
-  await flushMicrotasks(3);
-  await flushMicrotasks(3);
-  expect(page.textContent).toContain('该站点还没有配置管理凭据');
-  expect(page.querySelector('table')).toBeNull();
-  expect(listChannels).not.toHaveBeenCalled();
-});
-
-it('手机端用卡片展示并可通过筛选面板搜索账号', async () => {
+it('移动卡片展示同一批证据，可筛选账号并阻止输入疑似密钥', async () => {
   vi.stubGlobal('innerWidth', 360);
-  const page = await renderPage(<OwnSiteResources />, '/own-sites/resources?siteId=7&kind=account');
-  await flushMicrotasks(3);
+  const page = await render('siteId=7');
   expect(page.querySelector('table')).toBeNull();
   expect(page.querySelectorAll('.mobile-card')).toHaveLength(2);
-  await act(async () => {
-    buttonByContent(page, '筛选').click();
-  });
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
-  expect(dialog?.textContent).toContain('筛选账号');
-  const search = dialog?.querySelector<HTMLInputElement>('#site-channel-search');
-  expect(search).toBeTruthy();
-  await act(async () => setInputValue(search as HTMLInputElement, 'claude'));
-  await flushMicrotasks(3);
-  const lastCall = listChannels.mock.calls[listChannels.mock.calls.length - 1];
-  expect(lastCall[1]).toMatchObject({ q: 'claude', page: 1 });
+  expect(page.querySelector('.mobile-card')?.textContent).toContain('人工登记 · 未核验');
+  await click(buttonByContent(page, '筛选'));
+  const search = dialog().querySelector<HTMLInputElement>('#site-channel-search')!;
+  await act(async () => setInputValue(search, 'claude'));
+  expect(api.listSiteChannels.mock.calls.at(-1)?.[1]).toMatchObject({ q: 'claude', page: 1 });
+  await act(async () => setInputValue(search, 'sk-example-only'));
+  expect(api.listSiteChannels.mock.calls.at(-1)?.[1]).toMatchObject({ q: 'claude' });
 });

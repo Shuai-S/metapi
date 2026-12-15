@@ -10,6 +10,7 @@ export type AccountTokenGroupRowStatus = (typeof ACCOUNT_TOKEN_GROUP_ROW_STATUSE
  * aggregated by group name across accounts.
  */
 export type AccountTokenGroupPageRow = {
+  groupId?: number;
   accountId: number;
   accountName: string;
   /** 账号自身状态（active/expired/disabled），列表里显示在账号名下方。 */

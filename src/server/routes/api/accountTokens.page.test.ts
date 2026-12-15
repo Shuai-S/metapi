@@ -130,6 +130,8 @@ describe('account token paged route', () => {
 
   it('supports accountId, tokenGroup, enabled and q filters', async () => {
     expect((await getPage('accountId=1')).items.map((item) => item.id)).toEqual([2, 1]);
+    expect((await getPage('tokenId=2&page=99')).items.map((item) => item.id)).toEqual([2]);
+    expect((await getPage('accountId=1&tokenId=5')).total).toBe(0);
     expect((await getPage('accountId=1')).total).toBe(2);
     expect((await getPage('tokenGroup=vip')).items.map((item) => item.id)).toEqual([2]);
     // 未设置分组值的令牌按默认分组处理，因此 default 过滤也会命中它。

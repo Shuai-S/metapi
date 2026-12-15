@@ -1,3 +1,7 @@
+import type {
+  ListingAction, ListingComparison, ListingInventory, ListingInventoryQuery, ListingLink,
+  ListingPreview, ListingRegistration, ListingResult, ListingScope, ListingSummary,
+} from '../shared/siteListings.js';
 import type { AccountTokenGroupPagePayload } from "../shared/accountTokenGroups.js";
 import { parseSseBlock } from './domain/sse.js';
 import { runtimeSettingsSchema, checkinQuerySchema, eventsQuerySchema, announcementsQuerySchema, announcementItemSchema, webdavSchema, type RecordQuery } from './domain/operationsContracts';
@@ -782,6 +786,7 @@ type ManagementTokenReceipt = Pick<ManagementToken, 'id' | 'accountId' | 'revisi
 };
 
 export type AccountTokenPageQuery = {
+  tokenId?: number;
   page?: number;
   pageSize?: number;
   q?: string;
@@ -875,6 +880,7 @@ function buildAccountTokenPageSearch(query: AccountTokenPageQuery): string {
   if (keyword) params.set('q', keyword);
   const modelKeyword = (query.model || '').trim();
   if (modelKeyword) params.set('model', modelKeyword);
+  if (Number.isSafeInteger(query.tokenId) && Number(query.tokenId) > 0) params.set('tokenId', String(query.tokenId));
   if (Number.isFinite(query.accountId) && Number(query.accountId) > 0) params.set('accountId', String(query.accountId));
   const tokenGroup = (query.tokenGroup || '').trim();
   if (tokenGroup) params.set('tokenGroup', tokenGroup);
@@ -1392,6 +1398,8 @@ export const api = {
       sort?: string;
       order?: "asc" | "desc";
       siteId?: number;
+      groupId?: number;
+      accountId?: number;
       /** ready|stale|failed|missing；'all' 服务端忽略。 */
       status?: string;
     } = {},
@@ -2620,30 +2628,18 @@ export const api = {
       `/api/site-channels/groups/${tokenGroupId}/channels`,
       requestOptions,
     ),
-  createSiteChannelLink: (
-    data: { siteChannelId: number; tokenGroupId: number; note?: string },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request<SiteChannelLink>('/api/site-channels/links', {
-      ...requestOptions,
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
-  patchSiteChannelLink: (
-    id: number,
-    data: { status: 'active' | 'rejected' },
-    requestOptions: ApiRequestOptions = {},
-  ) =>
-    request<SiteChannelLink>(`/api/site-channels/links/${id}`, {
-      ...requestOptions,
-      method: 'PATCH',
-      body: JSON.stringify(data),
-    }),
-  reconcileSiteChannelLinks: (siteId: number, requestOptions: ApiRequestOptions = {}) =>
-    request<SiteChannelReconcileResult>(
-      `/api/site-channels/links/reconcile${buildQueryString({ siteId })}`,
-      { ...requestOptions, method: 'POST' },
-    ),
+  getListingInventory: (query: ListingInventoryQuery, options: ApiRequestOptions = {}) =>
+    request<ListingInventory>(`/api/site-listings/inventory${buildQueryString(query)}${query.groupValue === '' ? '&groupValue=' : ''}`, options),
+  getListingSummaries: (scopes: ListingScope[], options: ApiRequestOptions = {}) =>
+    request<ListingSummary[]>('/api/site-listings/summaries', { ...options, method: 'POST', body: JSON.stringify({ scopes }) }),
+  registerListing: (input: ListingRegistration) =>
+    request<{ success: true }>('/api/site-listings/registrations', { method: 'POST', body: JSON.stringify(input) }),
+  releaseListing: (id: number) =>
+    request<{ success: true }>(`/api/site-listings/registrations/${id}`, { method: 'DELETE' }),
+  previewListing: (action: ListingAction) =>
+    request<ListingPreview>('/api/site-listings/preview', { method: 'POST', body: JSON.stringify(action), timeoutMs: 30000 }),
+  executeListing: (planId: string) =>
+    request<ListingResult>('/api/site-listings/execute', { method: 'POST', body: JSON.stringify({ planId }), timeoutMs: 90000 }),
 };
 
 export type SiteChannelAuthKind = 'new-api-pat' | 'sub2api-admin-key';
@@ -2677,18 +2673,8 @@ export type SiteChannelSite = {
   credential: SiteChannelCredential | null;
   channelCount: number;
   linkCount: number;
-  suggestedCount: number;
   missingCount: number;
   lastSyncedAt?: string | null;
-};
-
-export type SiteChannelLink = {
-  id: number;
-  tokenGroupId: number;
-  groupLabel: string;
-  matchSource: 'manual' | 'auto' | string;
-  status: 'active' | 'suggested' | 'orphan' | 'rejected' | string;
-  confidence: number;
 };
 
 export type SiteChannelEntityKind = 'channel' | 'account';
@@ -2718,7 +2704,12 @@ export type SiteChannelRow = {
   syncState: 'present' | 'missing' | string;
   missingRounds: number;
   lastSeenAt?: string | null;
-  links: SiteChannelLink[];
+  siteId: number;
+  upstreamUrl: string | null;
+  protocolUrls?: Record<string, string>;
+  sources: ListingLink[];
+  comparisons: ListingComparison[];
+  isMultiKey: boolean;
 };
 
 export type SiteChannelPage = {
@@ -2729,8 +2720,8 @@ export type SiteChannelPage = {
 };
 
 export type SiteChannelDetail = SiteChannelRow & {
-  raw?: unknown;
-  pricing?: unknown;
+  firstSeenAt?: string | null;
+  upstreamUpdatedAt?: string | null;
 };
 
 export type SiteChannelGroupChannels = SiteChannelRow[] | { items: SiteChannelRow[] };
@@ -2741,16 +2732,10 @@ export type SiteChannelSyncResult = {
   missing: number;
   modelsFetched: number;
   modelsFailed: number;
-  links: { linked: number; suggested: number; orphaned: number };
-};
-
-export type SiteChannelReconcileResult = {
-  linked: number;
-  suggested: number;
-  orphaned: number;
 };
 
 export type SiteChannelListParams = {
+  source?: 'manual' | 'receipt' | 'none';
   status?: string;
   q?: string;
   page?: number;

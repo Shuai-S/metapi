@@ -1,0 +1,23 @@
+.mobile-card.row-focus-highlight {
+  animation: row-focus-glow 2.2s ease;
+}
+
+.listing-sites {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  min-width: 160px;
+  max-width: 240px;
+}
+
+.mobile-card .listing-sites {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.listing-site-link {
+  font-size: 11px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}

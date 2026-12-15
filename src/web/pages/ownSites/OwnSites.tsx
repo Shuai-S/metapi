@@ -12,12 +12,7 @@ import { tr } from '../../i18n.js';
 import RowActionMenu from '../../components/RowActionMenu.js';
 import CredentialModal from './components/CredentialModal.js';
 import OwnSiteCreateModal, { type OwnSiteCreateInput } from './components/OwnSiteCreateModal.js';
-
-function formatTime(value?: string | null): string {
-  if (!value) return '—';
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? '—' : parsed.toLocaleString();
-}
+import { formatSyncTime, syncSummary, sourceCoverage } from './components/siteChannelLabels.js';
 
 function CredentialBadge({ site }: { site: SiteChannelSite }) {
   const credential = site.credential;
@@ -202,10 +197,7 @@ export default function OwnSites() {
     setSyncingSiteId(site.siteId);
     try {
       const result = await api.syncSiteChannelSite(site.siteId);
-      const links = result.links ?? { linked: 0, suggested: 0, orphaned: 0 };
-      toast.success(
-        tr('同步完成') + '：' + tr('新增') + ' ' + result.created + ' ' + tr('更新') + ' ' + result.updated + ' ' + tr('缺失') + ' ' + result.missing + ' ' + tr('关联') + ' ' + links.linked + ' / ' + tr('建议') + ' ' + links.suggested + ' / ' + tr('孤立') + ' ' + links.orphaned,
-      );
+      toast.success(syncSummary(result));
       reload();
     } catch (err) {
       toast.error(tr('同步失败') + '：' + (err instanceof Error ? err.message : String(err)));
@@ -326,11 +318,11 @@ export default function OwnSites() {
               <MobileField
                 label={tr('快照')}
                 value={
-                  site.channelCount + ' ' + resourceNoun(site.platform) + ' · ' + site.linkCount + ' ' + tr('关联') + ' · ' + site.suggestedCount + ' ' + tr('待确认') +
+                  site.channelCount + ' ' + resourceNoun(site.platform) + ' · ' + sourceCoverage(site) +
                   (site.missingCount > 0 ? ' · ' + site.missingCount + ' ' + tr('缺失') : '')
                 }
               />
-              <MobileField label={tr('最近同步')} value={formatTime(site.lastSyncedAt)} />
+              <MobileField label={tr('最近同步')} value={formatSyncTime(site.lastSyncedAt)} />
             </MobileCard>
           ))}
         </div>
@@ -374,14 +366,14 @@ export default function OwnSites() {
                   <td>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                       <span style={{ color: 'var(--color-text-secondary)' }}>
-                        {site.channelCount} {resourceNoun(site.platform)} · {site.linkCount} {tr('关联')} · {site.suggestedCount} {tr('待确认')}
+                        {site.channelCount} {resourceNoun(site.platform)} · {sourceCoverage(site)}
                       </span>
                       {site.missingCount > 0 ? (
                         <span className="badge badge-error">{site.missingCount} {tr('缺失')}</span>
                       ) : null}
                     </div>
                   </td>
-                  <td>{formatTime(site.lastSyncedAt)}</td>
+                  <td>{formatSyncTime(site.lastSyncedAt)}</td>
                   <td className="col-actions">{renderActions(site)}</td>
                 </tr>
               ))}

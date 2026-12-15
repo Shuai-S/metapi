@@ -12,6 +12,7 @@ describe('site channel routes', () => {
   let ownSiteId: number;
   let upstreamGroupId: number;
   let channelId: number;
+  let tokenId: number;
 
   beforeAll(async () => {
     database = await migrateTestDb();
@@ -22,6 +23,8 @@ describe('site channel routes', () => {
 
   beforeEach(async () => {
     const { db, schema } = database;
+    await db.delete(schema.siteTokenListings).run();
+    await db.delete(schema.accountTokens).run();
     await db.delete(schema.siteChannelGroupLinks).run();
     await db.delete(schema.siteChannels).run();
     await db.delete(schema.siteAdminCredentials).run();
@@ -63,6 +66,11 @@ describe('site channel routes', () => {
       .returning()
       .get();
     upstreamGroupId = Number(group.id);
+    const token = await db.insert(schema.accountTokens).values({
+      accountId: Number(account.id), name: 'inventory-token', token: 'fake-route-inventory-value',
+      groupRefId: upstreamGroupId, bindingStatus: 'bound', tokenGroup: 'vip',
+    }).returning().get();
+    tokenId = Number(token.id);
 
     const channel = await db
       .insert(schema.siteChannels)
@@ -75,6 +83,10 @@ describe('site channel routes', () => {
         groups: JSON.stringify(['vip']),
         models: JSON.stringify(['gpt-4o']),
         modelCount: 1,
+        raw: JSON.stringify({
+          base_url: 'https://up-route.example.com/v1?secret=hidden', key: 'private-old-data',
+          credentials: { api_base_urls: { responses: 'https://responses.example/v1?secret=hidden', other: 'private-old-data' } },
+        }),
         syncState: 'present',
       })
       .returning()
@@ -118,7 +130,7 @@ describe('site channel routes', () => {
     expect(body[0]!.platform).toBe('new-api');
     expect(body[0]!.credential).toMatchObject({ authKind: 'new-api-pat', secretMasked: 'rout****cret', status: 'verified' });
     expect(body[0]!.channelCount).toBe(2);
-    expect(body[0]!.linkCount).toBe(1);
+    expect(body[0]!.linkCount).toBe(0);
     expect(body[0]!.missingCount).toBe(1);
   });
 
@@ -161,72 +173,70 @@ describe('site channel routes', () => {
     expect(badCredential.json()).toMatchObject({ code: 'INVALID_PARAMS' });
   });
 
-  it('returns channel detail with raw pricing and full links', async () => {
+  it('omits legacy raw secrets and disregards score-based links', async () => {
     const response = await app.inject({ method: 'GET', url: '/api/site-channels/channels/' + String(channelId) });
     expect(response.statusCode).toBe(200);
     const body = response.json() as Record<string, any>;
     expect(body.id).toBe(channelId);
     expect(body.externalId).toBe('11');
-    expect(Array.isArray(body.links)).toBe(true);
-    expect(body.links).toHaveLength(1);
-    expect(body.links[0]).toMatchObject({ tokenGroupId: upstreamGroupId, groupLabel: 'vip-group', matchSource: 'auto', status: 'active' });
+    expect(body.sources).toEqual([]);
+    expect(body.comparisons).toEqual([]);
+    expect(body).not.toHaveProperty('raw');
+    expect(body).not.toHaveProperty('links');
+    expect(response.body).not.toContain('private-old-data');
+    expect(response.body).not.toContain('secret=hidden');
+    expect(body.protocolUrls).toEqual({ responses: 'https://responses.example/v1' });
 
     const notFound = await app.inject({ method: 'GET', url: '/api/site-channels/channels/999999' });
     expect(notFound.statusCode).toBe(404);
     expect(notFound.json()).toMatchObject({ code: 'SITE_CHANNEL_NOT_FOUND' });
   });
 
-  it('reverse-looks up channels for a token group', async () => {
-    const response = await app.inject({ method: 'GET', url: '/api/site-channels/groups/' + String(upstreamGroupId) + '/channels' });
-    expect(response.statusCode).toBe(200);
-    const body = response.json() as Array<Record<string, any>>;
-    expect(body).toHaveLength(1);
-    expect(body[0]!.id).toBe(channelId);
-
-    const bad = await app.inject({ method: 'GET', url: '/api/site-channels/groups/nope/channels' });
-    expect(bad.statusCode).toBe(400);
-  });
-
-  it('creates and revokes manual links', async () => {
-    const otherChannel = await database.db
-      .insert(database.schema.siteChannels)
-      .values({ siteId: ownSiteId, externalId: '13', entityKind: 'channel', name: 'manual-target', status: 'enabled', syncState: 'present' })
-      .returning()
-      .get();
-    const created = await app.inject({
-      method: 'POST',
-      url: '/api/site-channels/links',
-      payload: { siteChannelId: Number(otherChannel.id), tokenGroupId: upstreamGroupId, note: '人工确认' },
+  it('tracks a registered source both ways without exposing or promoting the token', async () => {
+    const url = `/api/site-channels/groups/${upstreamGroupId}/channels`;
+    expect((await app.inject({ method: 'GET', url })).json()).toEqual([]);
+    const registered = await app.inject({
+      method: 'POST', url: '/api/site-listings/registrations',
+      payload: { siteChannelId: channelId, tokenId, tokenRevision: 1 },
     });
-    expect(created.statusCode).toBe(200);
-    const link = created.json() as Record<string, any>;
-    expect(link).toMatchObject({ matchSource: 'manual', status: 'active', confidence: 100, note: '人工确认' });
-
-    const revoked = await app.inject({ method: 'PATCH', url: '/api/site-channels/links/' + String(link.id), payload: { status: 'rejected' } });
-    expect(revoked.statusCode).toBe(200);
-    expect(revoked.json()).toMatchObject({ status: 'rejected', enabled: false });
-
-    const restored = await app.inject({ method: 'PATCH', url: '/api/site-channels/links/' + String(link.id), payload: { status: 'active' } });
-    expect(restored.statusCode).toBe(200);
-    expect(restored.json()).toMatchObject({ status: 'active', matchSource: 'manual' });
-
-    const badPayload = await app.inject({ method: 'POST', url: '/api/site-channels/links', payload: { siteChannelId: 'x' } });
-    expect(badPayload.statusCode).toBe(400);
-
-    const badPatch = await app.inject({ method: 'PATCH', url: '/api/site-channels/links/' + String(link.id), payload: { status: 'suggested' } });
-    expect(badPatch.statusCode).toBe(400);
-
-    const missingLink = await app.inject({ method: 'PATCH', url: '/api/site-channels/links/999999', payload: { status: 'rejected' } });
-    expect(missingLink.statusCode).toBe(404);
+    expect(registered.statusCode).toBe(200);
+    const result = await app.inject({ method: 'GET', url });
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toMatchObject([{ id: channelId, sources: [{ tokenId, source: 'manual' }] }]);
+    expect(result.body).not.toContain('fake-route-inventory-value');
+    const inventory = await app.inject({
+      method: 'GET', url: `/api/site-listings/inventory?siteId=${ownSiteId}&tokenId=${tokenId}`,
+    });
+    expect(inventory.json()).toMatchObject({ total: 1, items: [{ tokenId, evidence: 'manual' }] });
+    expect(inventory.body).not.toContain('fake-route-inventory-value');
+    const summary = await app.inject({
+      method: 'POST', url: '/api/site-listings/summaries', payload: { scopes: [{ tokenId }] },
+    });
+    expect(summary.json()).toMatchObject([{ ownSites: [{ siteId: ownSiteId, recorded: 1 }] }]);
+    const listUrl = `/api/site-channels/sites/${ownSiteId}/channels?source=manual&q=gpt`;
+    expect((await app.inject({ method: 'GET', url: listUrl })).json().total).toBe(1);
+    const registrationId = result.json()[0].sources[0].id;
+    const released = await app.inject({
+      method: 'DELETE', url: `/api/site-listings/registrations/${registrationId}`,
+    });
+    expect(released.statusCode).toBe(200);
+    expect((await app.inject({ method: 'GET', url })).json()).toEqual([]);
+    expect((await app.inject({ method: 'GET', url: listUrl })).json().total).toBe(0);
   });
 
-  it('reconciles links for one site', async () => {
-    const response = await app.inject({ method: 'POST', url: '/api/site-channels/links/reconcile?siteId=' + String(ownSiteId) });
-    expect(response.statusCode).toBe(200);
-    const body = response.json() as Record<string, any>;
-    expect(typeof body.linked).toBe('number');
-    expect(typeof body.suggested).toBe('number');
-    expect(typeof body.orphaned).toBe('number');
+  it('rejects legacy score writes, ambiguous scopes and unpreviewed operations', async () => {
+    const removed = await app.inject({ method: 'POST', url: '/api/site-channels/links/reconcile' });
+    expect(removed.statusCode).toBe(404);
+    for (const [path, payload] of [
+      ['summaries', { scopes: [{ tokenId, groupId: upstreamGroupId }] }],
+      ['registrations', { siteChannelId: channelId, tokenId }],
+      ['preview', { action: 'disable', siteId: ownSiteId, siteChannelId: channelId, url: 'https://foreign.example.com' }],
+      ['execute', { action: 'disable', siteId: ownSiteId, siteChannelId: channelId }],
+    ] as const) {
+      const res = await app.inject({ method: 'POST', url: `/api/site-listings/${path}`, payload });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ code: 'INVALID_PARAMS' });
+    }
   });
 
   it('surfaces SITE_NOT_OWN when the target site is not own', async () => {

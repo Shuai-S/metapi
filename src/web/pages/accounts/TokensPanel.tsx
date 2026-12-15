@@ -19,6 +19,7 @@ import {
 } from '../helpers/accountConnection.js';
 import ModernSelect from '../../components/ModernSelect.js';
 import { MobileCard, MobileField } from '../../components/MobileCard.js';
+import { useListingSites } from '../../components/ListingSites.js';
 import { useIsMobile } from '../../components/useIsMobile.js';
 import DeleteConfirmModal from '../../components/DeleteConfirmModal.js';
 import { clearFocusParams, readFocusTokenId } from '../helpers/navigationFocus.js';
@@ -298,6 +299,10 @@ function renderTokenSyncBadge(token: any): React.ReactNode {
 /** 首屏后补齐模型数的静默重试间隔（毫秒），与后台目录/探测的等待时间对齐。 */
 const MODEL_COUNT_RETRY_DELAYS = [2500, 5000, 8000] as const;
 
+const tokenListingOrigin = (token: { id: number; accountId: number; site?: { id?: number } }) => ({
+  scope: { tokenId: token.id }, accountId: token.accountId, upstreamSiteId: token.site?.id,
+});
+
 export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -369,7 +374,8 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
       ? { ...query, accountId: null, model: '' }
       : query;
   }, [location.search]);
-  const queryKey = tokenListQueryKey(tokenQuery);
+  const exactTokenId = parsePositiveInt(new URLSearchParams(location.search).get('tokenId'));
+  const queryKey = JSON.stringify([tokenListQueryKey(tokenQuery), exactTokenId]);
   const tokenTotal = pageTotal?.queryKey === queryKey ? pageTotal.total : null;
   const pagination = usePagination({ total: tokenTotal });
   const { page, pageSize } = pagination;
@@ -378,8 +384,9 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
   const requestIdRef = useRef(0);
 
   const updateTokenQuery = useCallback((patch: Partial<TokenListQuery>) => {
-    const nextSearch = writeTokenListQuery(location.search, patch);
-    navigate({ search: nextSearch }, { replace: true });
+    const next = new URLSearchParams(writeTokenListQuery(location.search, patch));
+    next.delete('tokenId');
+    navigate({ search: next.toString() }, { replace: true });
   }, [location.search, navigate]);
 
   // 表头点击排序：换列用该列首点方向，同列翻转方向。
@@ -410,7 +417,9 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
     if (!options.silent) void loadCoverage();
     if (!options.silent) setLoading(true);
     try {
-      const result = await api.getAccountTokensPage(buildTokenPageQuery(tokenQuery, { page, pageSize }));
+      const query = buildTokenPageQuery(tokenQuery, { page, pageSize });
+      if (exactTokenId) query.tokenId = exactTokenId;
+      const result = await api.getAccountTokensPage(query);
       if (requestId !== requestIdRef.current) return null;
       // 服务端已返回越界纠正后的实际页数据，URL 收敛时不再重复请求。
       lastRequestRef.current = JSON.stringify([queryKey, result.page, result.pageSize]);
@@ -432,7 +441,7 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
     } finally {
       if (requestId === requestIdRef.current) setLoading(false);
     }
-  }, [loadCoverage, page, pageSize, queryKey, requestKey, toast, tokenQuery]);
+  }, [exactTokenId, loadCoverage, page, pageSize, queryKey, requestKey, toast, tokenQuery]);
 
   useEffect(() => {
     if (lastRequestRef.current === requestKey) return;
@@ -592,6 +601,7 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
 
   // 服务端已按排序规则分页返回当前页数据，这里保持服务端顺序，只对当前页做全选。
   const visibleTokens = tokens;
+  const listingSites = useListingSites(visibleTokens, isMobile, tokenListingOrigin);
   const allVisibleTokensSelected = visibleTokens.length > 0
     && visibleTokens.every((token) => selectedTokenIds.includes(token.id));
 
@@ -655,12 +665,12 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
 
     const row = rowRefs.current.get(focusTokenId);
     const cleanedSearch = clearFocusParams(location.search);
-    if (!row) {
+    if (!tokens.some((token) => token.id === focusTokenId)) {
       navigate({ pathname: location.pathname, search: cleanedSearch }, { replace: true });
       return;
     }
 
-    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     setHighlightTokenId(focusTokenId);
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = setTimeout(() => {
@@ -1437,6 +1447,11 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
       </CenteredModal>
 
       <TokenCoverageCard summary={coverage} />
+      {exactTokenId > 0 && (
+        <button type="button" className="btn btn-link" onClick={() => updateTokenQuery({})}>
+          令牌 #{exactTokenId} · 清除定位
+        </button>
+      )}
 
       <div className="card" style={{ overflowX: 'auto' }}>
         {loading ? (
@@ -1473,6 +1488,7 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                 return (
                   <MobileCard
                     key={token.id}
+                    className={highlightTokenId === token.id ? 'row-focus-highlight' : undefined}
                     title={token.name || '-'}
                     headerActions={(
                       <input
@@ -1511,6 +1527,7 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                     )}
                   >
                     <MobileField label="账号" value={token.account?.username || `account-${token.accountId}`} />
+                    {listingSites(token)}
                     <MobileField
                       label="分组"
                       value={(
@@ -1666,6 +1683,7 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                 <th>令牌值</th>
                 <th className="token-site-cell">来源站点</th>
                 <th>账号</th>
+                <th>自营站点</th>
                 <SortableHeader
                   label="分组"
                   field="tokenGroup"
@@ -1745,6 +1763,7 @@ export function TokensPanel({ onEmbeddedToolbarChange }: TokensPanelProps) {
                       )}
                     </td>
                     <td>{token.account?.username || `account-${token.accountId}`}</td>
+                    {listingSites(token)}
                     <td>
                       <div style={{ fontWeight: 600 }}>{groupLabel}</div>
                       {groupValue && groupValue !== groupLabel ? (

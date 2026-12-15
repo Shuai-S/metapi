@@ -132,6 +132,55 @@ describe('sqlite migrate bootstrap', () => {
     }
   });
 
+  it('keeps legacy group links separate and preserves unique listing reservations and token history', () => {
+    const sqlite = new Database(':memory:');
+    const journal = readMigrationJournalEntries();
+    const listingIndex = journal.findIndex((entry) => entry.tag === '0045_site_token_listings');
+    expect(listingIndex).toBeGreaterThan(0);
+    try {
+      for (const entry of journal.slice(0, listingIndex)) {
+        applyMigrationSql(sqlite, readFileSync(join(migrationsDir, `${entry.tag}.sql`), 'utf8'));
+      }
+      sqlite.exec(`
+        PRAGMA foreign_keys = ON;
+        INSERT INTO sites (id, name, url, platform, role) VALUES
+          (1, 'source', 'https://upstream.test', 'new-api', 'upstream'),
+          (2, 'target', 'https://own.test', 'new-api', 'own');
+        INSERT INTO accounts (id, site_id, access_token) VALUES (3, 1, 'test');
+        INSERT INTO account_token_groups (id, site_id, account_id, group_value, name) VALUES (4, 1, 3, 'vip', 'VIP');
+        INSERT INTO account_tokens (id, account_id, group_ref_id, name, token) VALUES (5, 3, 4, 'example', 'test');
+        INSERT INTO site_channels (id, site_id, entity_kind, external_id, name, status)
+          VALUES (6, 2, 'channel', '22', 'old', 'enabled');
+        INSERT INTO site_channel_group_links (site_channel_id, token_group_id, match_source) VALUES (6, 4, 'auto');
+      `);
+      applyMigrationSql(sqlite, readFileSync(join(migrationsDir, `${journal[listingIndex].tag}.sql`), 'utf8'));
+      expect(sqlite.prepare('SELECT token_group_id FROM site_channel_group_links').pluck().all()).toEqual([4]);
+      expect(sqlite.prepare('SELECT count(*) FROM site_token_listings').pluck().get()).toBe(0);
+      expect(sqlite.prepare('SELECT count(*) FROM site_listing_operations').pluck().get()).toBe(0);
+
+      const reserve = sqlite.prepare(`INSERT INTO site_token_listings
+        (operation_id, reservation_key, site_id, site_url, entity_kind, token_id, token_revision, account_identity_revision, source, state)
+        VALUES (?, ?, 2, 'https://own.test', 'channel', 5, 1, 1, 'receipt', 'pending')`);
+      const audit = sqlite.prepare(`INSERT INTO site_listing_operations (operation_id, site_id, entity_kind, token_id, action, status)
+        VALUES (?, 2, 'channel', 5, 'create', 'pending')`);
+      reserve.run('op-1', '2:5:1');
+      audit.run('op-1');
+      expect(() => reserve.run('op-2', '2:5:1')).toThrow(/UNIQUE constraint failed: site_token_listings.reservation_key/);
+      expect(() => reserve.run('op-1', null)).toThrow(/UNIQUE constraint failed: site_token_listings.operation_id/);
+      expect(() => audit.run('op-1')).toThrow(/UNIQUE constraint failed: site_listing_operations.operation_id/);
+
+      sqlite.exec("UPDATE site_token_listings SET state = 'released', reservation_key = NULL WHERE operation_id = 'op-1'");
+      reserve.run('op-2', '2:5:1');
+      sqlite.exec("UPDATE site_token_listings SET state = 'failed', reservation_key = NULL WHERE operation_id = 'op-2'");
+      sqlite.exec('DELETE FROM account_tokens WHERE id = 5');
+      expect(sqlite.prepare('SELECT token_id FROM site_token_listings').pluck().all()).toEqual([5, 5]);
+      expect(sqlite.prepare('SELECT token_id FROM site_listing_operations').pluck().all()).toEqual([5]);
+      expect(sqlite.pragma('foreign_key_check')).toEqual([]);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('accepts an already-synced sqlite schema with an empty drizzle journal', async () => {
     const dataDir = createTempDir('metapi-migrate-');
     const dbPath = join(dataDir, 'hub.db');
@@ -586,15 +635,9 @@ describe('sqlite migrate bootstrap', () => {
     const dbPath = join(dataDir, 'hub.db');
     const sqlite = new Database(dbPath);
     const journalEntries = readMigrationJournalEntries();
-    // 设计稿 D11：老库停在 0041 的状态——既没有 sites_platform_url_unique（0013 未应用），
-    // 也没有 role 列与 sites_role_platform_url_unique（0042 未应用）。0043 会 DROP 0042 才创建的
-    // site_channels 旧唯一索引，所以同样必须留给迁移器按序应用；0044 依赖 0042 建的表与列，
-    // 也必须排除。重复站点只能插进这种旧库。
+    // 仅回放至 0041 并跳过 0013，使旧库允许重复站点；0042 起的迁移留给迁移器按序应用。
     const appliedEntries = journalEntries.filter(
-      (entry) => entry.tag !== '0013_oauth_multi_provider'
-        && entry.tag !== '0042_purple_wildside'
-        && entry.tag !== '0043_organic_iron_lad'
-        && entry.tag !== '0044_furry_the_hood',
+      (entry) => entry.tag < '0042_' && entry.tag !== '0013_oauth_multi_provider',
     );
 
     for (const entry of appliedEntries) {

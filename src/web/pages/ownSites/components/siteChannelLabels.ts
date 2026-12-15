@@ -1,4 +1,5 @@
-import type { SiteChannelLink } from '../../../api.js';
+import type { SiteChannelRow, SiteChannelSite, SiteChannelSyncResult } from '../../../api.js';
+import type { ListingSource } from '../../../../shared/siteListings.js';
 import { tr } from '../../../i18n.js';
 
 export function formatSyncTime(value?: string | null): string {
@@ -23,19 +24,6 @@ export function channelStatusLabel(status: string): string {
   return status || '-';
 }
 
-export function linkMatchLabel(link: SiteChannelLink): string {
-  if (link.status === 'suggested') return tr('建议');
-  if (link.status === 'orphan') return tr('孤立');
-  return link.matchSource === 'auto' ? tr('自动') : tr('手工');
-}
-
-export function linkBadgeClass(link: SiteChannelLink): string {
-  if (link.status === 'suggested') return 'badge badge-warning';
-  if (link.status === 'orphan') return 'badge badge-error';
-  if (link.status === 'rejected') return 'badge badge-muted';
-  return link.matchSource === 'auto' ? 'badge badge-info' : 'badge badge-success';
-}
-
 /** 账号冷却到期：有到期时间就展示绝对时间，避免「冷却中」无法判断多久恢复。 */
 export function cooldownLabel(value?: string | null): string {
   if (!value) return '';
@@ -44,9 +32,30 @@ export function cooldownLabel(value?: string | null): string {
   return tr('冷却至') + ' ' + parsed.toLocaleString();
 }
 
-export function linkStatusLabel(link: SiteChannelLink): string {
-  if (link.status === 'suggested') return tr('待确认');
-  if (link.status === 'orphan') return tr('孤立');
-  if (link.status === 'rejected') return tr('已撤销');
-  return tr('已生效');
+export function syncSummary(result: SiteChannelSyncResult): string {
+  const { created, updated, missing, modelsFetched = 0, modelsFailed = 0 } = result;
+  const models = modelsFetched + modelsFailed > 0
+    ? ` · ${tr('模型')} ${modelsFetched} / ${tr('失败')} ${modelsFailed}` : '';
+  return `${tr('同步完成')}：${tr('新增')} ${created} · ${tr('更新')} ${updated} · ${tr('缺失')} ${missing}${models}`;
+}
+
+export function sourceCoverage({ channelCount, missingCount, linkCount }: SiteChannelSite): string {
+  return `${tr('来源有记录')} ${linkCount} · ${tr('待核对')} ${Math.max(0, channelCount - missingCount - linkCount)}`;
+}
+
+export function sourceLabel(source: ListingSource): string {
+  return source === 'receipt' ? tr('Metapi 已投放 · 当前值未复核') : tr('人工登记 · 未核验');
+}
+
+export function modelCountLabel(row: SiteChannelRow): string {
+  const label = row.entityKind === 'account' ? tr('账号目录') : tr('本站');
+  return label + ' ' + (row.modelsError ? tr('待刷新') : row.modelCount);
+}
+
+/** 仅展示可识别的公开 API 路径。提示、复制、外链统一使用这个值。 */
+export { safeSiteResourceUrl as safeUpstreamUrl } from '../../../../shared/urlNormalization.js';
+
+/** 不把误粘贴的凭据发往搜索接口或放入页面链接。 */
+export function sensitiveSearch(query: string): boolean {
+  return /(?:^|\s)(?:bearer\s|sk-|sess-|AIza|[a-z0-9_-]{36,})|(?:token|key|secret|authorization)\s*[:=]/i.test(query);
 }

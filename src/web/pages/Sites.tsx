@@ -21,6 +21,7 @@ import ResponsiveBatchActionBar from '../components/ResponsiveBatchActionBar.js'
 import { useToast } from '../components/Toast.js';
 import ModernSelect from '../components/ModernSelect.js';
 import { MobileCard, MobileField } from '../components/MobileCard.js';
+import { useListingSites } from '../components/ListingSites.js';
 import ResponsiveFormGrid from '../components/ResponsiveFormGrid.js';
 import { useIsMobile } from '../components/useIsMobile.js';
 import DeleteConfirmModal from '../components/DeleteConfirmModal.js';
@@ -296,13 +297,26 @@ type SiteCheckinCatalogue =
   | { status: 'loading' | 'error' }
   | { status: 'ready'; presets: SiteCheckinPreset[] };
 
+const siteListingOrigin = (site: SiteRow) => ({ scope: { upstreamSiteId: site.id } });
+
 export default function Sites() {
   const location = useLocation();
   const navigate = useNavigate();
   const [sites, setSites] = useState<SiteRow[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [sortMode, setSortMode] = useState<SortMode>('custom');
-  const [enabledOnly, setEnabledOnly] = useStoredBoolean(SITES_ENABLED_ONLY_STORAGE_KEY);
+  const params = new URLSearchParams(location.search);
+  const sort = params.get('sort');
+  const sortMode: SortMode = sort === 'balance-asc' || sort === 'balance-desc' ? sort : 'custom';
+  const [storedEnabledOnly, setStoredEnabledOnly] = useStoredBoolean(SITES_ENABLED_ONLY_STORAGE_KEY);
+  const enabledOnly = storedEnabledOnly && params.get('hideDisabled') !== '0';
+  const setEnabledOnly = (value: boolean) => {
+    setStoredEnabledOnly(value);
+    if (params.has('hideDisabled')) {
+      const next = new URLSearchParams(params);
+      next.delete('hideDisabled');
+      navigate({ search: next.toString() }, { replace: true });
+    }
+  };
   const [highlightSiteId, setHighlightSiteId] = useState<number | null>(null);
   const [editor, setEditor] = useState<SiteEditorState | null>(null);
   const apiEndpointDraftIdRef = useRef(0);
@@ -494,6 +508,7 @@ export default function Sites() {
     () => sortItemsForDisplay(sites.filter((site) => !enabledOnly || site.status !== 'disabled'), sortMode, (site) => site.totalBalance || 0),
     [sites, sortMode, enabledOnly],
   );
+  const listingSites = useListingSites(sortedSites, isMobile, siteListingOrigin);
   useEffect(() => {
     setSelectedSiteIds((current) => current.filter((id) => sortedSites.some((site) => site.id === id)));
   }, [sortedSites]);
@@ -538,12 +553,19 @@ export default function Sites() {
 
     const row = rowRefs.current.get(focusSiteId);
     const cleanedSearch = clearFocusParams(location.search);
-    if (!row) {
+    if (!sortedSites.some((site) => site.id === focusSiteId)) {
+      // 反查停用站点时仅对当前路由放开隐藏条件，不改用户的持久偏好。
+      if (enabledOnly && sites.some((site) => site.id === focusSiteId && site.status === 'disabled')) {
+        const next = new URLSearchParams(location.search);
+        next.set('hideDisabled', '0');
+        navigate({ search: next.toString() }, { replace: true });
+        return;
+      }
       navigate({ pathname: location.pathname, search: cleanedSearch }, { replace: true });
       return;
     }
 
-    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     setHighlightSiteId(focusSiteId);
     if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = window.setTimeout(() => {
@@ -551,7 +573,7 @@ export default function Sites() {
     }, 2200);
 
     navigate({ pathname: location.pathname, search: cleanedSearch }, { replace: true });
-  }, [loaded, location.pathname, location.search, navigate, sortedSites]);
+  }, [loaded, location.pathname, location.search, navigate, sortedSites, enabledOnly, sites]);
 
   const closeEditor = () => {
     setEditor(null);
@@ -1232,7 +1254,12 @@ export default function Sites() {
     <ModernSelect
       size={isMobile ? undefined : 'sm'}
       value={sortMode}
-      onChange={(nextValue) => setSortMode(nextValue as SortMode)}
+      onChange={(nextValue) => {
+        const next = new URLSearchParams(location.search);
+        if (nextValue === 'custom') next.delete('sort');
+        else next.set('sort', nextValue);
+        navigate({ search: next.toString() }, { replace: true });
+      }}
       options={[
         { value: 'custom', label: '自定义排序' },
         { value: 'balance-desc', label: '余额高到低' },
@@ -2129,6 +2156,7 @@ export default function Sites() {
                 return (
                   <MobileCard
                     key={site.id}
+                    className={highlightSiteId === site.id ? 'row-focus-highlight' : undefined}
                     title={(
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                         <span>{site.name || '-'}</span>
@@ -2216,6 +2244,7 @@ export default function Sites() {
                         />
                       )}
                     />
+                    {listingSites(site)}
                     <MobileField label="权重" value={(site.globalWeight || 1).toFixed(2)} />
                     <MobileField
                       label="最大并发"
@@ -2365,6 +2394,7 @@ export default function Sites() {
                   <th>外部签到站URL</th>
                   <th>总余额</th>
                   <th>状态</th>
+                  <th>自营站点</th>
                   <th>系统代理</th>
                   <th>权重</th>
                   <th>最大并发</th>
@@ -2449,6 +2479,7 @@ export default function Sites() {
                         {site.status === 'disabled' ? '禁用' : '启用'}
                       </span>
                     </td>
+                    {listingSites(site)}
                     <td>
                       <span className={`badge ${site.useSystemProxy ? 'badge-info' : 'badge-muted'}`} style={{ fontSize: 11 }}>
                         {site.useSystemProxy ? '已开启' : '未开启'}

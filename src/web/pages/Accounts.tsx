@@ -7,13 +7,15 @@ import ListToolbar, {
   type ToolbarMoreItem,
 } from "./accounts/ListToolbar.js";
 import SortableHeader, { resolveSortClick } from "../components/SortableHeader.js";
-import AccountGroupsPanel, { type GroupSortField } from "./accounts/AccountGroupsPanel.js";
+import AccountGroupsPanel from "./accounts/AccountGroupsPanel.js";
+import { useGroupListQuery } from "./accounts/useGroupListQuery.js";
 import type { AccountTokenGroupPageRow, AccountTokenGroupPageStats } from "../../shared/accountTokenGroups.js";
 import { useStoredBoolean } from "../components/useStoredBoolean.js";
 import { ACCOUNTS_ENABLED_ONLY_STORAGE_KEY } from "../appLocalState.js";
 import ResponsiveBatchActionBar from "../components/ResponsiveBatchActionBar.js";
 import { useToast } from "../components/Toast.js";
 import { MobileCard, MobileField } from "../components/MobileCard.js";
+import { useListingSites } from "../components/ListingSites.js";
 import { useIsMobile } from "../components/useIsMobile.js";
 import DeleteConfirmModal from "../components/DeleteConfirmModal.js";
 import SiteBadgeLink from "../components/SiteBadgeLink.js";
@@ -82,6 +84,10 @@ import { formatMonthDayTimeLocal } from "./helpers/checkinLogTime.js";
 
 const ACCOUNT_SEARCH_PLACEHOLDER = "搜索账号 / 站点 / 状态 / ID";
 
+const accountListingOrigin = (account: { id: number; siteId?: number; site?: { id: number } }) => ({
+  scope: { accountId: account.id }, upstreamSiteId: account.site?.id ?? account.siteId,
+});
+
 export default function Accounts() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -101,14 +107,7 @@ export default function Accounts() {
   const [pageLoading, setPageLoading] = useState(true);
   const pageRequestSeqRef = useRef(0);
   const snapshotSeq = useRef(0);
-  const [groupSearch, setGroupSearch] = useState("");
-  const [groupModelSearch, setGroupModelSearch] = useState("");
-  const [groupStatusFilter, setGroupStatusFilter] = useState("all");
-  const [groupSiteFilter, setGroupSiteFilter] = useState("all");
-  const [groupSort, setGroupSort] = useState<{
-    field: GroupSortField;
-    order: "asc" | "desc";
-  }>({ field: "account", order: "asc" });
+  const { groupSearch, groupModelSearch, groupStatusFilter, groupSiteFilter, groupSort, focusGroup, updateGroupQuery } = useGroupListQuery();
   const [groupPageItems, setGroupPageItems] = useState<AccountTokenGroupPageRow[]>([]);
   const [groupPageTotal, setGroupPageTotal] = useState<number | null>(null);
   const [groupStats, setGroupStats] = useState<AccountTokenGroupPageStats | null>(null);
@@ -116,7 +115,6 @@ export default function Accounts() {
     total: groupPageTotal,
     defaultPageSize: 20,
     urlSync: activeSegment === "groups",
-    resetKey: `${groupSearch}|${groupModelSearch}|${groupStatusFilter}|${groupSiteFilter}|${groupSort.field}|${groupSort.order}`,
   });
   const [accountGroupsLoading, setAccountGroupsLoading] = useState(false);
   const [accountGroupsRefreshing, setAccountGroupsRefreshing] = useState(false);
@@ -224,14 +222,8 @@ export default function Accounts() {
     updateConnectionQuery({ sort: field as ConnectionPageSort, order: firstOrder });
   };
   const handleGroupHeaderSort = (field: string, firstOrder: "asc" | "desc") => {
-    setGroupSort((prev) => {
-      const next = resolveSortClick(
-        { field: prev.field, direction: prev.order },
-        field,
-        firstOrder,
-      );
-      return { field: next.field as GroupSortField, order: next.direction };
-    });
+    const next = resolveSortClick({ field: groupSort.field, direction: groupSort.order }, field, firstOrder);
+    updateGroupQuery({ sort: next.field, order: next.direction });
   };
   const handleCredentialModeFilterChange = (nextValue: string) => {
     updateConnectionQuery({
@@ -341,6 +333,7 @@ export default function Accounts() {
     if (!isConnectionListSegment) return [];
     return pageItems;
   }, [isConnectionListSegment, pageItems]);
+  const listingSites = useListingSites(visibleAccounts, isMobile, accountListingOrigin);
 
   const loadAccountGroupPage = async () => {
     if (activeSegment !== "groups") return;
@@ -353,6 +346,8 @@ export default function Accounts() {
         q: groupSearch.trim() || undefined,
         model: groupModelSearch.trim() || undefined,
         siteId: groupSiteFilter === "all" ? undefined : Number(groupSiteFilter),
+        accountId: focusGroup?.accountId || undefined,
+        groupId: focusGroup?.groupId || undefined,
         status: groupStatusFilter === "all" ? undefined : groupStatusFilter,
         sort: groupSort.field,
         order: groupSort.order,
@@ -418,6 +413,8 @@ export default function Accounts() {
     groupModelSearch,
     groupStatusFilter,
     groupSiteFilter,
+    focusGroup?.accountId,
+    focusGroup?.groupId,
     groupSort.field,
     groupSort.order,
   ]);
@@ -1078,7 +1075,7 @@ export default function Accounts() {
     }
     focusMissAccountRef.current = null;
 
-    row?.scrollIntoView({ behavior: "smooth", block: "center" });
+    row?.scrollIntoView?.({ behavior: "smooth", block: "center" });
     setHighlightAccountId(accountId);
     if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = setTimeout(() => {
@@ -1279,7 +1276,7 @@ export default function Accounts() {
       : activeSegment === "groups"
         ? {
             value: groupSearch,
-            onChange: setGroupSearch,
+            onChange: (q: string) => updateGroupQuery({ q }),
             placeholder: "搜索账号 / 站点 / 分组",
             testId: "account-groups-search-input",
           }
@@ -1298,7 +1295,7 @@ export default function Accounts() {
       : activeSegment === "groups"
         ? {
             value: groupModelSearch,
-            onChange: setGroupModelSearch,
+            onChange: (model: string) => updateGroupQuery({ model }),
             placeholder: "搜索模型名称",
             testId: "account-groups-model-search-input",
             mobileTestId: "account-groups-mobile-model-search-input",
@@ -1316,7 +1313,7 @@ export default function Accounts() {
               width: 150,
               value: groupSiteFilter,
               options: groupSiteOptions,
-              onChange: setGroupSiteFilter,
+              onChange: (siteId) => updateGroupQuery({ siteId }),
             },
             {
               key: "status",
@@ -1330,7 +1327,7 @@ export default function Accounts() {
                 { value: "failed", label: "失败" },
                 { value: "missing", label: "未查询" },
               ],
-              onChange: setGroupStatusFilter,
+              onChange: (status) => updateGroupQuery({ status }),
             },
           ]
         : connectionFilters;
@@ -1363,15 +1360,12 @@ export default function Accounts() {
         ? groupSearch.trim() !== "" ||
           groupModelSearch.trim() !== "" ||
           groupSiteFilter !== "all" ||
-          groupStatusFilter !== "all"
+          groupStatusFilter !== "all" || !!focusGroup || groupSort.field !== "account" || groupSort.order !== "asc"
         : false;
 
   const handleToolbarReset = () => {
     if (activeSegment === "groups") {
-      setGroupSearch("");
-      setGroupModelSearch("");
-      setGroupSiteFilter("all");
-      setGroupStatusFilter("all");
+      updateGroupQuery({ q: "", model: "", siteId: "all", status: "all", sort: "", order: "" });
       return;
     }
     if (activeSegment !== "connection") return;
@@ -1634,6 +1628,7 @@ export default function Accounts() {
           groupStats={groupStats}
           groupPageTotal={groupPageTotal}
           groupPagination={groupPagination}
+          focusGroup={focusGroup}
           groupSort={groupSort}
           handleGroupHeaderSort={handleGroupHeaderSort}
           accountGroupsLoading={accountGroupsLoading}
@@ -1699,6 +1694,7 @@ export default function Accounts() {
                     return (
                       <MobileCard
                         key={a.id}
+                        className={highlightAccountId === a.id ? "row-focus-highlight" : undefined}
                         title={resolveAccountDisplayName(a)}
                         headerActions={
                           <div
@@ -1760,6 +1756,7 @@ export default function Accounts() {
                             value={<AuthRecoveryNotice recovery={authRecovery} siteOrigin={siteOrigin} />}
                           />
                         )}
+                        {listingSites(a)}
                         <MobileField
                           label="连通性"
                           value={
@@ -2058,6 +2055,7 @@ export default function Accounts() {
                         }
                         testId="accounts-sort-balance"
                       />
+                      <th>自营站点</th>
                       <SortableHeader
                         label="已用"
                         field="balanceUsed"
@@ -2253,6 +2251,7 @@ export default function Accounts() {
                               {balanceRefresh.text}
                             </div>
                           </td>
+                          {listingSites(a)}
                           <td
                             style={{
                               fontVariantNumeric: "tabular-nums",

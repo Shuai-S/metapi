@@ -548,6 +548,8 @@ export function filterAccountsForPage(
   >,
 ): AccountOverviewRow[] {
   const query = typeof options.q === 'string' ? options.q.trim().toLowerCase() : '';
+  // 资源反查使用 #ID 定位；普通数字仍按关键词匹配。
+  const exactId = /^#[1-9]\d*$/.test(query) ? Number(query.slice(1)) : null;
   const siteId = options.siteId === undefined ? null : Number(options.siteId);
   const credentialMode = options.credentialMode === 'apikey' || options.credentialMode === 'session'
     ? options.credentialMode
@@ -567,6 +569,7 @@ export function filterAccountsForPage(
     // checkinEnabled 是 accounts 表原始列，缺省即未开启；不支持签到的连接也会落进 disabled 桶。
     if (checkin !== null && (account.checkinEnabled === true) !== (checkin === 'enabled')) return false;
     if (!query) return true;
+    if (exactId !== null) return account.id === exactId;
     const fields = [
       account.id,
       `#${account.id}`,

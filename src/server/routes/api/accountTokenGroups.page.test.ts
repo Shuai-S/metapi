@@ -65,6 +65,25 @@ describe('account token group page endpoint', { timeout: 20_000 }, () => {
     }).returning().get();
   }
 
+  it('resolves a group by id within its account before paginating same-name groups', async () => {
+    const site = await seedSite();
+    const groups = [{ value: 'shared', name: 'Shared' }];
+    const owners = await Promise.all(['owner-a', 'owner-b'].map((username) => db.insert(schema.accounts).values({
+      siteId: site.id, username, accessToken: 'test-only', extraConfig: storedGroups(groups),
+    }).returning().get()));
+    for (const owner of owners) await seedCatalog(owner.id, site.id, groups);
+    const url = '/api/account-token-groups/page';
+    const page = (await app.inject({ method: 'GET', url })).json() as GroupPageBody;
+    const selected = page.items.find((row) => row.accountId === owners[1].id)!;
+    expect(selected.groupId).toBeGreaterThan(0);
+    const target = `${url}?page=99&groupId=${selected.groupId}`;
+    const match = (await app.inject({ method: 'GET', url: target })).json() as GroupPageBody;
+    expect(match.total).toBe(1);
+    expect(match.items.map((row) => row.accountId)).toEqual([owners[1].id]);
+    const mismatch = await app.inject({ method: 'GET', url: `${target}&accountId=${owners[0].id}` });
+    expect(mismatch.json().total).toBe(0);
+  });
+
   it('flattens one row per account and group without aggregating equal group names', async () => {
     const site = await seedSite();
     const first = await db.insert(schema.accounts).values({

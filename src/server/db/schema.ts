@@ -825,7 +825,7 @@ export const siteChannels = sqliteTable('site_channels', {
   modelsAttemptedAt: text('models_attempted_at'), // 轮转游标：最小的优先拉
   modelsError: text('models_error'),
   modelsFailedRounds: integer('models_failed_rounds').notNull().default(0),
-  raw: text('raw'), // 上游原文 JSON，排障用
+  raw: text('raw'), // 仅保留适配器白名单内的非敏感配置，禁止保存原始响应。
   upstreamUpdatedAt: text('upstream_updated_at'),
   syncState: text('sync_state').notNull().default('present'), // 'present' | 'missing'
   missingRounds: integer('missing_rounds').notNull().default(0),
@@ -842,7 +842,7 @@ export const siteChannels = sqliteTable('site_channels', {
   nameIdx: index('site_channels_name_idx').on(table.name),
 }));
 
-// 本站渠道 ↔ 上游分组关联（本地关系，不随同步覆盖；自动关联只影响展示与归因）。
+// 历史兼容：旧渠道与分组关联仅保留原表，不作为令牌投放依据。
 export const siteChannelGroupLinks = sqliteTable('site_channel_group_links', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   siteChannelId: integer('site_channel_id').notNull().references(() => siteChannels.id, { onDelete: 'cascade' }),
@@ -860,4 +860,46 @@ export const siteChannelGroupLinks = sqliteTable('site_channel_group_links', {
   pairUnique: uniqueIndex('site_channel_group_links_pair_unique').on(table.siteChannelId, table.tokenGroupId),
   groupIdx: index('site_channel_group_links_group_idx').on(table.tokenGroupId),
   stateIdx: index('site_channel_group_links_state_idx').on(table.status, table.matchSource),
+}));
+
+// 令牌与版本是历史快照，删除上游令牌不能抹掉投放记录或操作记录。
+export const siteTokenListings = sqliteTable('site_token_listings', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  siteId: integer('site_id').notNull().references(() => sites.id, { onDelete: 'cascade' }),
+  siteUrl: text('site_url').notNull(),
+  entityKind: text('entity_kind').notNull(), // 'channel' | 'account'
+  externalId: text('external_id'),
+  tokenId: integer('token_id').notNull(),
+  tokenRevision: integer('token_revision').notNull(),
+  accountIdentityRevision: integer('account_identity_revision').notNull(),
+  source: text('source', { enum: ['manual', 'receipt'] }).notNull(),
+  state: text('state', { enum: ['pending', 'bound', 'failed', 'released'] }).notNull(),
+  reservationKey: text('reservation_key'), // 未决操作保留占位；确认释放后置空，历史记录可共存。
+  operationId: text('operation_id').notNull(),
+  createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at').notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  operationUnique: uniqueIndex('site_token_listings_operation_unique').on(table.operationId),
+  reservationUnique: uniqueIndex('site_token_listings_reservation_unique').on(table.reservationKey),
+  resourceIdx: index('site_token_listings_resource_idx').on(table.siteId, table.entityKind, table.externalId),
+  tokenSiteIdx: index('site_token_listings_token_site_idx').on(table.tokenId, table.siteId),
+}));
+
+// 审计记录独立于站点和资源的生命周期，只存内部标识与脱敏结果。
+export const siteListingOperations = sqliteTable('site_listing_operations', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  operationId: text('operation_id').notNull(),
+  siteId: integer('site_id').notNull(),
+  entityKind: text('entity_kind').notNull(), // 'channel' | 'account'
+  externalId: text('external_id'),
+  tokenId: integer('token_id'),
+  action: text('action').notNull(),
+  status: text('status', { enum: ['pending', 'succeeded', 'failed'] }).notNull(),
+  message: text('message'),
+  createdAt: text('created_at').notNull().default(sql`(datetime('now'))`),
+  updatedAt: text('updated_at').notNull().default(sql`(datetime('now'))`),
+}, (table) => ({
+  operationUnique: uniqueIndex('site_listing_operations_operation_unique').on(table.operationId),
+  resourceIdx: index('site_listing_operations_resource_idx').on(table.siteId, table.entityKind, table.externalId),
+  tokenIdx: index('site_listing_operations_token_idx').on(table.tokenId),
 }));

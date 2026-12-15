@@ -39,7 +39,6 @@ const sites = [
     },
     channelCount: 12,
     linkCount: 9,
-    suggestedCount: 2,
     missingCount: 1,
     lastSyncedAt: '2026-12-15T09:00:00Z',
   },
@@ -59,7 +58,6 @@ const sites = [
     },
     channelCount: 3,
     linkCount: 1,
-    suggestedCount: 0,
     missingCount: 2,
     lastSyncedAt: null,
   },
@@ -71,7 +69,6 @@ const sites = [
     credential: null,
     channelCount: 0,
     linkCount: 0,
-    suggestedCount: 0,
     missingCount: 0,
     lastSyncedAt: null,
   },
@@ -100,7 +97,7 @@ beforeEach(() => {
     created: 3,
     updated: 1,
     missing: 2,
-    links: { linked: 4, suggested: 2, orphaned: 1 },
+    modelsFetched: 0, modelsFailed: 0,
   });
   verifyCredential.mockResolvedValue({});
 });
@@ -116,6 +113,7 @@ it('桌面表格展示凭据状态与实测权限徽章', async () => {
   expect(text).toContain('权限充足');
   expect(text).toContain('权限受限');
   expect(text).not.toContain('全文权限');
+  expect(text).toContain('来源有记录 9 · 待核对 2');
   // 权限长句与错误信息进 title，避免把表格列撑宽。
   const hint = page.querySelector('[title*="账号读取"]');
   expect(hint).not.toBeNull();

@@ -3174,6 +3174,164 @@
         }
       }
     },
+    "site_listing_operations": {
+      "columns": {
+        "id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": true
+        },
+        "operation_id": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "site_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "entity_kind": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "external_id": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "token_id": {
+          "logicalType": "integer",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "action": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "status": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "message": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "created_at": {
+          "logicalType": "datetime",
+          "notNull": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        },
+        "updated_at": {
+          "logicalType": "datetime",
+          "notNull": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        }
+      }
+    },
+    "site_token_listings": {
+      "columns": {
+        "id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": true
+        },
+        "site_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "site_url": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "entity_kind": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "external_id": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "token_id": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "token_revision": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "account_identity_revision": {
+          "logicalType": "integer",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "source": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "state": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "reservation_key": {
+          "logicalType": "text",
+          "notNull": false,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "operation_id": {
+          "logicalType": "text",
+          "notNull": true,
+          "defaultValue": null,
+          "primaryKey": false
+        },
+        "created_at": {
+          "logicalType": "datetime",
+          "notNull": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        },
+        "updated_at": {
+          "logicalType": "datetime",
+          "notNull": true,
+          "defaultValue": "datetime('now')",
+          "primaryKey": false
+        }
+      }
+    },
     "sites": {
       "columns": {
         "id": {
@@ -4388,6 +4546,67 @@
       "unique": false
     },
     {
+      "name": "site_listing_operations_operation_unique",
+      "table": "site_listing_operations",
+      "columns": [
+        "operation_id"
+      ],
+      "unique": true
+    },
+    {
+      "name": "site_listing_operations_resource_idx",
+      "table": "site_listing_operations",
+      "columns": [
+        "site_id",
+        "entity_kind",
+        "external_id"
+      ],
+      "unique": false
+    },
+    {
+      "name": "site_listing_operations_token_idx",
+      "table": "site_listing_operations",
+      "columns": [
+        "token_id"
+      ],
+      "unique": false
+    },
+    {
+      "name": "site_token_listings_operation_unique",
+      "table": "site_token_listings",
+      "columns": [
+        "operation_id"
+      ],
+      "unique": true
+    },
+    {
+      "name": "site_token_listings_reservation_unique",
+      "table": "site_token_listings",
+      "columns": [
+        "reservation_key"
+      ],
+      "unique": true
+    },
+    {
+      "name": "site_token_listings_resource_idx",
+      "table": "site_token_listings",
+      "columns": [
+        "site_id",
+        "entity_kind",
+        "external_id"
+      ],
+      "unique": false
+    },
+    {
+      "name": "site_token_listings_token_site_idx",
+      "table": "site_token_listings",
+      "columns": [
+        "token_id",
+        "site_id"
+      ],
+      "unique": false
+    },
+    {
       "name": "sites_role_platform_url_unique",
       "table": "sites",
       "columns": [
@@ -4652,6 +4871,27 @@
       "columns": [
         "bucket_start_utc",
         "site_id"
+      ]
+    },
+    {
+      "name": "site_listing_operations_operation_unique",
+      "table": "site_listing_operations",
+      "columns": [
+        "operation_id"
+      ]
+    },
+    {
+      "name": "site_token_listings_operation_unique",
+      "table": "site_token_listings",
+      "columns": [
+        "operation_id"
+      ]
+    },
+    {
+      "name": "site_token_listings_reservation_unique",
+      "table": "site_token_listings",
+      "columns": [
+        "reservation_key"
       ]
     },
     {
@@ -5016,6 +5256,17 @@
     },
     {
       "table": "site_hour_usage",
+      "columns": [
+        "site_id"
+      ],
+      "referencedTable": "sites",
+      "referencedColumns": [
+        "id"
+      ],
+      "onDelete": "CASCADE"
+    },
+    {
+      "table": "site_token_listings",
       "columns": [
         "site_id"
       ],

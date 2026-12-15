@@ -91,6 +91,19 @@ describe('accounts page derived columns', () => {
     return getAccountsPage({ ...options, forceRefresh: true, pageSize: options?.pageSize ?? 50 });
   }
 
+  it('resolves #ID before paginating even when many other names contain that ID', async () => {
+    await seedConnections([{ label: 'target' }]);
+    const [target] = (await pageOf({})).items;
+    const others = Array.from({ length: 22 }, (_, i) => ({
+      siteId: target.siteId, username: `duplicate #${target.id} ${i}`, accessToken: `test-${i}`,
+    }));
+    await db.insert(schema.accounts).values(others).run();
+    const exact = await pageOf({ q: `#${target.id}`, pageSize: 10 });
+    expect(exact.total).toBe(1);
+    expect(exact.items[0].id).toBe(target.id);
+    expect((await pageOf({ q: String(target.id) })).total).toBe(23);
+  });
+
   it('filters on recovery state before pagination, independently of account and model health', async () => {
     const now = Date.now();
     await seedConnections([

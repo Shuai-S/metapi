@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { MobileCard, MobileField } from "../../components/MobileCard.js";
+import { useListingSites } from "../../components/ListingSites.js";
 import { useIsMobile } from "../../components/useIsMobile.js";
 import { PaginationBar } from "../../components/PaginationBar.js";
 import type { PaginationControls } from "../../components/usePagination.js";
@@ -79,6 +80,7 @@ function resolveProvisionState(row: AccountTokenGroupPageRow): {
 type Props = {
   groupPageItems: AccountTokenGroupPageRow[];
   groupStats: AccountTokenGroupPageStats | null;
+  focusGroup: { accountId: number; groupId: number; groupValue: string | null } | null;
   groupPageTotal: number | null;
   groupPagination: PaginationControls;
   groupSort: { field: GroupSortField; order: "asc" | "desc" };
@@ -89,11 +91,21 @@ type Props = {
   onReset: () => void;
 };
 
+const groupListingOrigin = (row: AccountTokenGroupPageRow) => {
+  if (!row.groupId && !row.group) return null;
+  return {
+    scope: row.groupId ? { groupId: row.groupId } : { accountId: row.accountId, groupValue: row.group },
+    accountId: row.accountId,
+    upstreamSiteId: row.siteId,
+  };
+};
+
 export default function AccountGroupsPanel({
   groupPageItems, groupStats, groupPageTotal, groupPagination, groupSort, handleGroupHeaderSort,
-  accountGroupsLoading, accountGroupsRefreshing, hasGroupSearch, onReset,
+  accountGroupsLoading, accountGroupsRefreshing, hasGroupSearch, onReset, focusGroup,
 }: Props) {
   const isMobile = useIsMobile();
+  const listingSites = useListingSites(groupPageItems, isMobile, groupListingOrigin);
   const [groupModelsTarget, setGroupModelsTarget] = useState<GroupModelsTarget | null>(null);
   const visibleGroupRows = useMemo(
     () =>
@@ -104,6 +116,8 @@ export default function AccountGroupsPanel({
         return {
           ...row,
           key: `${row.accountId}:${row.group || "__status"}`,
+          focused: focusGroup?.groupId ? focusGroup.groupId === row.groupId
+            : focusGroup?.accountId === row.accountId && focusGroup.groupValue === row.group,
           accountStatus: row.accountStatus ?? "",
           groupValue: row.group || "-",
           groupName: row.group
@@ -127,13 +141,18 @@ export default function AccountGroupsPanel({
           provisionTooltip: provision?.tooltip,
         };
       }),
-    [groupPageItems],
+    [groupPageItems, focusGroup],
   );
 
   return (
     <div className="card account-groups-panel" aria-busy={accountGroupsLoading || accountGroupsRefreshing}>
       <div className="account-groups-status" role="status">
         <span className="badge badge-info">服务端定时刷新</span>
+        {focusGroup && (
+          <button type="button" className="btn btn-link" onClick={onReset}>
+            {focusGroup.groupId ? `分组 #${focusGroup.groupId}` : `账号 #${focusGroup.accountId}`} · 清除定位
+          </button>
+        )}
         {accountGroupsLoading || accountGroupsRefreshing ? (
           <span>{accountGroupsLoading ? "加载分组快照..." : "服务端刷新上游分组中..."}</span>
         ) : !groupStats?.lastRefreshAt ? <span>等待首次刷新</span> : null}
@@ -156,6 +175,7 @@ export default function AccountGroupsPanel({
             {visibleGroupRows.map((row) => (
               <MobileCard
                 key={row.key}
+                className={row.focused ? "row-focus-highlight" : undefined}
                 title={row.group ? <span translate="no">{row.groupName}</span> : row.groupName}
                 headerActions={(
                   <span
@@ -222,6 +242,7 @@ export default function AccountGroupsPanel({
                     </span>
                   )}
                 />
+                {listingSites(row)}
                 {row.provisionLabel ? (
                   <MobileField
                     label="补齐状态"
@@ -255,7 +276,7 @@ export default function AccountGroupsPanel({
           </div>
         ) : (
           <div className="group-table-scroll">
-          <table className="data-table group-results-table">
+          <table className="data-table group-results-table" style={{ tableLayout: "auto" }}>
             <thead>
               <tr>
                 <SortableHeader
@@ -301,6 +322,7 @@ export default function AccountGroupsPanel({
                   testId="account-groups-sort-modelCount"
                 />
                 <th title="绑定到该分组的令牌数与其中可用数">令牌数</th>
+                <th>自营站点</th>
                 <th title="该分组的令牌补齐进度">补齐状态</th>
                 <SortableHeader
                   label="状态"
@@ -316,7 +338,7 @@ export default function AccountGroupsPanel({
               {visibleGroupRows.map((row, index) => (
                 <tr
                   key={row.key}
-                  className={`animate-slide-up stagger-${Math.min(index + 1, 5)}`}
+                  className={`animate-slide-up stagger-${Math.min(index + 1, 5)}${row.focused ? " row-focus-highlight" : ""}`}
                 >
                   <td>
                     <div style={{ fontWeight: 600 }}>
@@ -423,6 +445,7 @@ export default function AccountGroupsPanel({
                       </div>
                     ) : null}
                   </td>
+                  {listingSites(row)}
                   <td>
                     {row.provisionLabel ? (
                       <span

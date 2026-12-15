@@ -44,6 +44,8 @@ export type AccountTokenGroupPageOptions = {
   sort?: string;
   order?: string;
   siteId?: number;
+  accountId?: number;
+  groupId?: number;
   /** 行状态筛选：ready|stale|failed|missing；'all'/空/非法值不筛。 */
   status?: string;
 };
@@ -135,6 +137,7 @@ export async function getAccountTokenGroupPage(
           : failure && stale ? 'failed' : stale ? 'stale' : 'ready';
       items.push({
         accountId: account.id,
+        groupId: catalogRow.id,
         accountName,
         accountStatus: account.status,
         siteId: site.id,
@@ -184,8 +187,10 @@ export async function getAccountTokenGroupPage(
     : null;
   // 通用关键词只搜账号/站点/分组元信息；模型名走独立的 model 参数，
   // 这样页面上「搜索」与「搜索模型」是两个输入框，互不干扰。
+  const scopedItems = items.filter((item) => (options.groupId === undefined || item.groupId === options.groupId)
+    && (options.accountId === undefined || item.accountId === options.accountId));
   const keywordMatched = query
-    ? items.filter((item) => [
+    ? scopedItems.filter((item) => [
         item.accountName,
         item.siteName,
         item.group,
@@ -194,7 +199,7 @@ export async function getAccountTokenGroupPage(
         item.platform,
         String(item.accountId),
       ].some((value) => value.toLowerCase().includes(query)))
-    : items;
+    : scopedItems;
   const matched = modelQuery
     ? keywordMatched.filter((item) => (modelsByRowKey.get(`${item.accountId}:${item.group}`) ?? [])
         .some((model) => model.toLowerCase().includes(modelQuery)))

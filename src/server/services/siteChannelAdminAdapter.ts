@@ -1,8 +1,14 @@
 import { fetch as undiciFetch, type RequestInit as UndiciRequestInit } from 'undici';
+import type { ListingCreate } from '../../shared/siteListings.js';
 import { stripTrailingSlashes } from '../../shared/urlNormalization.js';
-import { errorMessage } from '../shared/errors.js';
-import { asNonEmptyString, isRecord, parseJsonSafe } from '../shared/values.js';
+import { parseFiniteNumber } from '../shared/numbers.js';
+import { asNonEmptyString, asRecordOrEmpty, isRecord, parseJsonSafe } from '../shared/values.js';
+import {
+  modelMapping, resourceAddress, resourceLabel, resourceProtocolUrls, resourceTimestamp, safeSiteResourceUrl, type SiteResourceConfig,
+} from './siteChannelRemote/resourceConfig.js';
 import { withSiteRecordProxyRequestInit, type SiteProxyConfigLike } from './siteProxy.js';
+
+export { safeSiteResourceUrl };
 
 /** 本站资源实体类型：new-api 是「渠道」，sub2api 是「账号」。 */
 export type SiteChannelEntityKind = 'channel' | 'account';
@@ -28,7 +34,7 @@ export type SiteChannelSnapshot = {
   rateMultiplier: number | null;
   cooldownUntil: string | null;
   lastUsedAt: string | null;
-  raw: unknown;
+  raw: SiteResourceConfig;
   upstreamUpdatedAt: string | null;
 };
 
@@ -134,6 +140,8 @@ export class SiteChannelError extends Error {
   }
 }
 
+type SiteResourceCreate = ListingCreate & { baseUrl: string; token: string; operationId: string };
+
 export type SiteChannelAdminAdapter = {
   readonly platform: string;
   readonly entityKind: SiteChannelEntityKind;
@@ -145,6 +153,10 @@ export type SiteChannelAdminAdapter = {
   probeCapabilities?(context: SiteChannelAdminContext): Promise<SiteCredentialCapabilities>;
   /** 只读：逐实体拉模型清单；只有平台支持时才实现（new-api 列表已自带 models）。 */
   fetchEntityModels?(context: SiteChannelAdminContext, externalId: string): Promise<string[]>;
+  /** 读回指定对象的公开配置；创建和启停只供确认后的投放服务调用。 */
+  getResource?(context: SiteChannelAdminContext, externalId: string): Promise<SiteChannelSnapshot>;
+  setResourceEnabled?(context: SiteChannelAdminContext, externalId: string, enabled: boolean): Promise<void>;
+  createResource?(context: SiteChannelAdminContext, input: SiteResourceCreate): Promise<{ externalId: string }>;
 };
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -153,8 +165,10 @@ const MAX_PAGES = 50;
 
 const defaultFetchImpl = undiciFetch as unknown as SiteChannelFetchLike;
 
-function trimBaseUrl(url: string): string {
-  return stripTrailingSlashes(String(url || '').trim());
+function adminBaseUrl(raw: string): string {
+  const url = stripTrailingSlashes(raw.trim());
+  if (safeSiteResourceUrl(url) && !/[?#]/.test(url) && !new URL(url).username && !new URL(url).password) return url;
+  throw new SiteChannelError('CAPABILITY_UNSUPPORTED', '站点管理地址无效');
 }
 
 function authHeaders(context: SiteChannelAdminContext): Record<string, string> {
@@ -164,37 +178,33 @@ function authHeaders(context: SiteChannelAdminContext): Record<string, string> {
   if (context.authKind === 'sub2api-admin-key') {
     return { 'x-api-key': context.secret };
   }
-  throw new SiteChannelError('CAPABILITY_UNSUPPORTED', '暂不支持的凭据类型：' + context.authKind);
+  throw new SiteChannelError('CAPABILITY_UNSUPPORTED', '暂不支持的管理凭据类型');
 }
 
 async function fetchUpstreamJson(
   context: SiteChannelAdminContext,
   path: string,
   extraHeaders: Record<string, string> = {},
+  body?: Record<string, unknown>,
 ): Promise<unknown> {
-  const baseUrl = trimBaseUrl(context.site.url);
-  if (!baseUrl) {
-    throw new SiteChannelError('CAPABILITY_UNSUPPORTED', '站点地址为空，无法访问上游');
-  }
+  const baseUrl = adminBaseUrl(context.site.url);
   const fetchImpl = context.fetchImpl ?? defaultFetchImpl;
   const timeoutMs = Math.max(1_000, Math.trunc(context.timeoutMs ?? REQUEST_TIMEOUT_MS));
   const options: UndiciRequestInit = {
-    method: 'GET',
+    method: body ? 'POST' : 'GET',
+    redirect: 'error',
     headers: { accept: 'application/json', ...authHeaders(context), ...extraHeaders },
+    ...(body && { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(timeoutMs),
   };
-  const requestInit = withSiteRecordProxyRequestInit(context.site, options);
   let response: SiteChannelFetchResponse;
   try {
+    const requestInit = withSiteRecordProxyRequestInit(
+      { ...context.site, customHeadersOverrideRequestHeaders: false }, options,
+    );
     response = await fetchImpl(baseUrl + path, requestInit);
-  } catch (error) {
-    throw new SiteChannelUpstreamError('unreachable', '无法访问上游站点：' + errorMessage(error, '网络错误'));
-  }
-  let text = '';
-  try {
-    text = await response.text();
-  } catch (error) {
-    throw new SiteChannelUpstreamError('unreachable', '读取上游响应失败：' + errorMessage(error, '网络错误'));
+  } catch {
+    throw new SiteChannelUpstreamError('unreachable', '无法访问上游站点');
   }
   if (response.status === 401) {
     throw new SiteChannelUpstreamError(
@@ -210,13 +220,14 @@ async function fetchUpstreamJson(
       response.status,
     );
   }
-  if (!response.ok) {
-    const detail = text.trim().slice(0, 300);
-    throw new SiteChannelUpstreamError(
-      'http',
-      '上游返回 HTTP ' + response.status + (detail ? ('：' + detail) : ''),
-      response.status,
-    );
+  if (!response.ok || response.status < 200 || response.status >= 300) {
+    throw new SiteChannelUpstreamError('http', '上游返回 HTTP ' + response.status, response.status);
+  }
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new SiteChannelUpstreamError('unreachable', '读取上游响应失败');
   }
   if (!text.trim()) {
     throw new SiteChannelUpstreamError('malformed', '上游返回空响应体');
@@ -232,7 +243,7 @@ function splitList(value: unknown): string[] {
   const list: string[] = [];
   const seen = new Set<string>();
   const push = (raw: unknown) => {
-    const text = String(raw ?? '').trim();
+    const text = resourceLabel(raw);
     if (!text || seen.has(text)) return;
     seen.add(text);
     list.push(text);
@@ -255,27 +266,15 @@ function normalizedModels(models: string[]): string[] {
   return [...new Set(models)].sort((left, right) => left.localeCompare(right));
 }
 
-function sortJsonValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortJsonValue);
-  if (!isRecord(value)) return value;
-  const sorted: Record<string, unknown> = {};
-  for (const key of Object.keys(value).sort()) sorted[key] = sortJsonValue(value[key]);
-  return sorted;
-}
-
 function parseEnvelopeData(payload: unknown, label: string): unknown {
-  if (!isRecord(payload)) {
-    throw new SiteChannelUpstreamError('malformed', label + '响应不是对象');
+  if (!isRecord(payload) || (payload.success === undefined && payload.code === undefined)) {
+    throw new SiteChannelUpstreamError('malformed', label + '响应缺少操作结果');
   }
-  if (payload.success === false) {
-    const message = asNonEmptyString(payload.message) || label + '拒绝了本次请求';
-    throw new SiteChannelUpstreamError('http', message);
+  if ((payload.success !== undefined && payload.success !== true)
+      || (payload.code !== undefined && payload.code !== 0)) {
+    throw new SiteChannelUpstreamError('http', label + '拒绝了本次请求');
   }
-  if (payload.code !== undefined && Number(payload.code) !== 0) {
-    const message = asNonEmptyString(payload.message) || label + '返回错误码 ' + String(payload.code);
-    throw new SiteChannelUpstreamError('http', message);
-  }
-  return payload.data ?? payload;
+  return payload.data;
 }
 
 /** 单个只读探针：403 与明确的「路径/方法不存在」算 false，401 与网络错误继续向上抛。 */
@@ -285,7 +284,7 @@ async function probeRead(
   extraHeaders: Record<string, string> = {},
 ): Promise<boolean> {
   try {
-    await fetchUpstreamJson(context, path, extraHeaders);
+    parseEnvelopeData(await fetchUpstreamJson(context, path, extraHeaders), '管理端');
     return true;
   } catch (error) {
     if (error instanceof SiteChannelUpstreamError) {
@@ -310,40 +309,80 @@ function newApiUserHeaders(adminUserId: string | null): Record<string, string> {
   };
 }
 
-function extractItems(payload: unknown, label: string): { items: unknown[]; total: number | null } {
+function resourceId(value: unknown): string {
+  const id = typeof value === 'number' ? String(value) : value;
+  if (typeof id !== 'string' || !/^[1-9][0-9]*$/.test(id) || !Number.isSafeInteger(Number(id))) {
+    throw new SiteChannelUpstreamError('malformed', '远端资源 ID 无效');
+  }
+  return id;
+}
+
+function incompleteSnapshot(): never {
+  throw new SiteChannelUpstreamError('malformed', '远端资源分页不完整或数据发生变化，请重新同步');
+}
+
+function extractItems(payload: unknown, label: string, page?: number): { items: unknown[]; total: number } {
   const data = parseEnvelopeData(payload, label);
-  if (Array.isArray(data)) return { items: data, total: data.length };
-  if (!isRecord(data)) {
-    throw new SiteChannelUpstreamError('malformed', label + '响应缺少渠道列表');
+  if (!isRecord(data) || !Array.isArray(data.items)) return incompleteSnapshot();
+  const { items, total } = data;
+  if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0 || data.truncated === true
+      || items.length > total || items.length > PAGE_SIZE) return incompleteSnapshot();
+  if (page !== undefined) {
+    const expected = Math.min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE);
+    if (total > MAX_PAGES * PAGE_SIZE || items.length !== expected
+        || (data.page !== undefined && data.page !== page)
+        || (data.page_size !== undefined && data.page_size !== PAGE_SIZE)
+        || (data.pages !== undefined && data.pages !== Math.max(1, Math.ceil(total / PAGE_SIZE)))
+        || (data.has_more !== undefined && data.has_more !== (page * PAGE_SIZE < total))) {
+      return incompleteSnapshot();
+    }
   }
-  const candidates = [data.items, data.channels, data.list, data.records];
-  const items = candidates.find((candidate) => Array.isArray(candidate)) as unknown[] | undefined;
-  if (!items) {
-    throw new SiteChannelUpstreamError('malformed', label + '响应缺少渠道列表');
+  return { items, total };
+}
+
+/** 只有总数稳定且逐页完整的清单，才能用于判定本地记录缺失。 */
+async function listResources(
+  context: SiteChannelAdminContext,
+  entityKind: SiteChannelEntityKind,
+  path: (page: number) => string,
+  normalize: (item: unknown) => SiteChannelSnapshot,
+): Promise<SiteChannelListResult> {
+  const channels: SiteChannelSnapshot[] = [];
+  const ids = new Set<string>();
+  let total: number | undefined;
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const data = extractItems(await fetchUpstreamJson(context, path(page)), entityKind, page);
+    if (total !== undefined && data.total !== total) return incompleteSnapshot();
+    total = data.total;
+    for (const item of data.items) {
+      const snapshot = normalize(item);
+      if (ids.has(snapshot.externalId)) return incompleteSnapshot();
+      ids.add(snapshot.externalId);
+      channels.push(snapshot);
+    }
+    if (channels.length === total) return { entityKind, channels, total };
   }
-  const total = Number(data.total ?? data.count ?? NaN);
-  return { items, total: Number.isFinite(total) ? Math.trunc(total) : null };
+  return incompleteSnapshot();
 }
 
 function newApiStatus(raw: unknown): SiteChannelSnapshotStatus {
-  const parsed = Number(raw);
+  const parsed = parseFiniteNumber(raw);
   if (parsed === 1) return 'enabled';
+  if (parsed === 2) return 'disabled';
   if (parsed === 3) return 'auto-disabled';
-  return 'disabled';
+  return 'error';
 }
 
 export function normalizeNewApiChannel(item: unknown): SiteChannelSnapshot {
   if (!isRecord(item)) {
     throw new SiteChannelUpstreamError('malformed', 'new-api 渠道条目不是对象');
   }
-  const externalId = String(item.id ?? '').trim();
-  if (!externalId) {
-    throw new SiteChannelUpstreamError('malformed', 'new-api 渠道条目缺少 id');
-  }
+  const externalId = resourceId(item.id);
+  const info = asRecordOrEmpty(item.channel_info);
   return {
     externalId,
     entityKind: 'channel',
-    name: asNonEmptyString(item.name) || '渠道 ' + externalId,
+    name: resourceLabel(item.name) || '渠道 ' + externalId,
     status: newApiStatus(item.status),
     groups: splitList(item.group),
     models: normalizedModels(splitList(item.models)),
@@ -354,11 +393,19 @@ export function normalizeNewApiChannel(item: unknown): SiteChannelSnapshot {
     accountType: null,
     schedulable: null,
     concurrency: null,
-    priority: null,
+    priority: parseFiniteNumber(item.priority) ?? null,
     rateMultiplier: null,
     cooldownUntil: null,
     lastUsedAt: null,
-    raw: sortJsonValue(item),
+    raw: {
+      ...resourceAddress(item.base_url),
+      model_mapping: modelMapping(item.model_mapping),
+      is_multi_key: info.is_multi_key === true || item.is_multi_key === true
+        || (parseFiniteNumber(info.multi_key_size ?? item.multi_key_size) ?? 0) > 1,
+      ...(typeof item.type === 'number' && { type: item.type }),
+      ...(typeof item.weight === 'number' && { weight: item.weight }),
+      ...(typeof item.created_time === 'number' && { created_time: item.created_time }),
+    },
     upstreamUpdatedAt: null,
   };
 }
@@ -368,59 +415,64 @@ export function parseNewApiChannelPage(payload: unknown): { items: unknown[]; to
 }
 
 function sub2ApiAccountStatus(raw: unknown): SiteChannelSnapshotStatus {
-  const text = String(raw ?? '').trim().toLowerCase();
+  const text = asNonEmptyString(raw)?.toLowerCase();
   if (text === 'active' || text === 'enabled') return 'enabled';
   if (text === 'auto-disabled' || text === 'auto_disabled') return 'auto-disabled';
-  if (text === 'error') return 'error';
+  if (text === 'disabled' || text === 'inactive') return 'disabled';
   if (text === 'expired') return 'expired';
-  return 'disabled';
-}
-
-function nullableNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
+  return 'error';
 }
 
 function nullableBoolean(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null;
 }
 
-/** 冷却到期时间：优先临时不可调度，其次过载保护；rate_limited_at 只是起点，不能当到期时间。 */
+/** 各保护状态可重叠，保留最晚到期时间，避免较早到期的记录遮蔽仍生效的保护。 */
 function sub2ApiCooldownUntil(item: Record<string, unknown>): string | null {
-  return asNonEmptyString(item.temp_unschedulable_until)
-    || asNonEmptyString(item.overload_until)
-    || null;
+  const ends = [item.temp_unschedulable_until, item.overload_until, item.rate_limit_reset_at];
+  return ends.map(resourceTimestamp).reduce<string | null>((latest, next) => {
+    if (!next || (latest && Date.parse(latest) >= Date.parse(next))) return latest;
+    return next;
+  }, null);
 }
 
 export function normalizeSub2ApiAccount(item: unknown): SiteChannelSnapshot {
   if (!isRecord(item)) {
     throw new SiteChannelUpstreamError('malformed', 'sub2api 账号条目不是对象');
   }
-  const externalId = String(item.id ?? '').trim();
-  if (!externalId) {
-    throw new SiteChannelUpstreamError('malformed', 'sub2api 账号条目缺少 id');
-  }
+  const externalId = resourceId(item.id);
+  const credentials = asRecordOrEmpty(item.credentials);
+  const groupIds = Array.isArray(item.group_ids)
+    ? item.group_ids.map((id) => Number(resourceId(id))) : [];
+  const createdAt = resourceTimestamp(item.created_at);
+  const apiBaseUrls = resourceProtocolUrls(credentials.api_base_urls);
   return {
     externalId,
     entityKind: 'account',
-    name: asNonEmptyString(item.name) || '账号 ' + externalId,
+    name: resourceLabel(item.name) || '账号 ' + externalId,
     status: sub2ApiAccountStatus(item.status),
-    groups: splitList(item.group_ids),
+    groups: groupIds.map(String),
     models: null,
     keyMasked: null,
     billingMode: null,
     pricing: null,
-    platform: asNonEmptyString(item.platform) || null,
-    accountType: asNonEmptyString(item.type) || null,
+    platform: resourceLabel(item.platform),
+    accountType: resourceLabel(item.type),
     schedulable: nullableBoolean(item.schedulable),
-    concurrency: nullableNumber(item.concurrency),
-    priority: nullableNumber(item.priority),
-    rateMultiplier: nullableNumber(item.rate_multiplier),
+    concurrency: parseFiniteNumber(item.concurrency) ?? null,
+    priority: parseFiniteNumber(item.priority) ?? null,
+    rateMultiplier: parseFiniteNumber(item.rate_multiplier) ?? null,
     cooldownUntil: sub2ApiCooldownUntil(item),
-    lastUsedAt: asNonEmptyString(item.last_used_at) || null,
-    raw: sortJsonValue(item),
-    upstreamUpdatedAt: asNonEmptyString(item.updated_at) || null,
+    lastUsedAt: resourceTimestamp(item.last_used_at),
+    raw: {
+      ...resourceAddress(credentials.base_url ?? item.base_url),
+      ...(Object.keys(apiBaseUrls).length > 0 && { api_base_urls: apiBaseUrls }),
+      model_mapping: modelMapping(credentials.model_mapping ?? item.model_mapping),
+      is_multi_key: false,
+      group_ids: groupIds,
+      ...(createdAt && { created_at: createdAt }),
+    },
+    upstreamUpdatedAt: resourceTimestamp(item.updated_at),
   };
 }
 
@@ -433,39 +485,122 @@ export function parseSub2ApiAccountModels(payload: unknown): string[] {
   const data = parseEnvelopeData(payload, 'sub2api 账号模型');
   const items = Array.isArray(data)
     ? data
-    : (isRecord(data) && Array.isArray(data.models) ? data.models as unknown[] : []);
-  const models: string[] = [];
-  for (const item of items) {
-    if (typeof item === 'string') {
-      models.push(item);
-      continue;
-    }
-    if (!isRecord(item)) continue;
-    const id = asNonEmptyString(item.id) || asNonEmptyString(item.model) || asNonEmptyString(item.name);
-    if (id) models.push(id);
-  }
+    : (isRecord(data) && Array.isArray(data.models) ? data.models : null);
+  if (!items) throw new SiteChannelUpstreamError('malformed', '账号模型列表不完整');
+  const models = items.map((item) => {
+    const id = resourceLabel(isRecord(item) ? item.id ?? item.model ?? item.name : item);
+    if (!id) throw new SiteChannelUpstreamError('malformed', '账号模型标识无效');
+    return id;
+  });
   return normalizedModels(models);
+}
+
+function invalidResourceInput(): never {
+  throw new SiteChannelError('INVALID_LISTING', '资源目标、投放配置或上游地址无效');
+}
+
+function checkAdminTarget(context: SiteChannelAdminContext, platform: 'new-api' | 'sub2api') {
+  const expected = platform === 'new-api' ? 'new-api-pat' : 'sub2api-admin-key';
+  if (context.site.platform?.trim().toLowerCase() !== platform || context.authKind !== expected || !context.secret) {
+    invalidResourceInput();
+  }
+}
+
+function validateCreate(context: SiteChannelAdminContext, input: SiteResourceCreate) {
+  const invalidList = (values: string[]) => !Array.isArray(values) || !values.length
+    || values.some((value) => !value || resourceLabel(value) !== value || value.includes(','))
+    || new Set(values).size !== values.length;
+  const mapping = modelMapping(input.mapping);
+  const address = resourceAddress(input.baseUrl);
+  if (input.action !== 'create' || input.siteId !== context.site.id || !input.name || resourceLabel(input.name) !== input.name
+      || typeof input.token !== 'string' || !input.token || /\s/.test(input.token)
+      || !input.operationId || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(input.operationId)
+      || !address.base_url || address.base_url_redacted
+      || invalidList(input.groups) || invalidList(input.models) || !Number.isSafeInteger(input.priority ?? 0)
+      || Object.keys(mapping).length !== Object.keys(input.mapping ?? {}).length
+      || Object.keys(mapping).some((alias) => !input.models.includes(alias))
+      || input.models.some((model) => ['__proto__', 'prototype', 'constructor'].includes(model) || model.includes('*'))) {
+    invalidResourceInput();
+  }
+  return mapping;
+}
+
+function invalidReceipt(): never {
+  throw new SiteChannelUpstreamError('malformed', '远端操作回执无法唯一确认，请先核对操作结果');
+}
+
+function readChannelReceipt(data: unknown): string {
+  if (!isRecord(data)) return invalidReceipt();
+  const ids = new Set<string>();
+  if (data.id !== undefined) ids.add(resourceId(data.id));
+  if (data.ids !== undefined) {
+    if (!Array.isArray(data.ids) || data.ids.length !== 1) return invalidReceipt();
+    ids.add(resourceId(data.ids[0]));
+  }
+  if (data.results !== undefined) {
+    if (!Array.isArray(data.results) || data.results.length !== 1
+        || !isRecord(data.results[0]) || data.results[0].input_index !== 0) return invalidReceipt();
+    ids.add(resourceId(data.results[0].channel_id));
+  }
+  if (ids.size !== 1) return invalidReceipt();
+  return [...ids][0]!;
+}
+
+async function postResource(
+  context: SiteChannelAdminContext, path: string, body: Record<string, unknown>, operationId?: string,
+): Promise<unknown> {
+  const payload = await fetchUpstreamJson(context, path, {
+    'content-type': 'application/json',
+    ...(operationId && { 'Idempotency-Key': operationId }),
+  }, body);
+  return parseEnvelopeData(payload, '管理端');
+}
+
+async function readResource(
+  context: SiteChannelAdminContext, path: string, externalId: string, normalize: (item: unknown) => SiteChannelSnapshot,
+): Promise<SiteChannelSnapshot> {
+  const payload = await fetchUpstreamJson(context, path + resourceId(externalId));
+  const snapshot = normalize(parseEnvelopeData(payload, '管理端'));
+  if (snapshot.externalId !== externalId) return invalidReceipt();
+  return snapshot;
 }
 
 function createNewApiAdapter(): SiteChannelAdminAdapter {
   return {
     platform: 'new-api',
     entityKind: 'channel',
+    async getResource(context, externalId) {
+      checkAdminTarget(context, 'new-api');
+      return readResource(context, '/api/channel/', externalId, normalizeNewApiChannel);
+    },
+    async createResource(context, input) {
+      checkAdminTarget(context, 'new-api');
+      const mapping = validateCreate(context, input);
+      const type = input.channelType ?? 1;
+      const weight = input.weight ?? 0;
+      if (![1, 14, 24].includes(type) || !Number.isSafeInteger(weight) || weight < 0
+          || input.platform !== undefined || input.concurrency !== undefined) invalidResourceInput();
+      const data = await postResource(context, '/api/channel/', {
+        mode: 'single',
+        channel: {
+          name: input.name, type, key: input.token, base_url: input.baseUrl, status: 2,
+          group: input.groups.join(','), models: input.models.join(','), model_mapping: JSON.stringify(mapping),
+          priority: input.priority ?? 0, weight,
+        },
+      });
+      return { externalId: readChannelReceipt(data) };
+    },
+    async setResourceEnabled(context, externalId, enabled) {
+      checkAdminTarget(context, 'new-api');
+      if (typeof enabled !== 'boolean') invalidResourceInput();
+      const changed = await postResource(context, '/api/channel/' + resourceId(externalId) + '/status', {
+        status: enabled ? 1 : 2,
+      });
+      if (changed !== true) invalidReceipt();
+    },
     async listChannels(context) {
-      const channels: SiteChannelSnapshot[] = [];
-      let total: number | null = null;
-      for (let page = 1; page <= MAX_PAGES; page += 1) {
-        const payload = await fetchUpstreamJson(
-          context,
-          '/api/channel/?p=' + page + '&page_size=' + PAGE_SIZE,
-        );
-        const parsed = parseNewApiChannelPage(payload);
-        if (parsed.total !== null) total = parsed.total;
-        for (const item of parsed.items) channels.push(normalizeNewApiChannel(item));
-        if (parsed.items.length < PAGE_SIZE) break;
-        if (total !== null && channels.length >= total) break;
-      }
-      return { entityKind: 'channel', channels, total: total ?? channels.length };
+      return listResources(context, 'channel',
+        (page) => '/api/channel/?p=' + page + '&page_size=' + PAGE_SIZE, normalizeNewApiChannel);
     },
     async verifyCredential(context) {
       const payload = await fetchUpstreamJson(context, '/api/channel/?p=1&page_size=1');
@@ -505,21 +640,43 @@ function createSub2ApiAdapter(): SiteChannelAdminAdapter {
   return {
     platform: 'sub2api',
     entityKind: 'account',
+    async getResource(context, externalId) {
+      checkAdminTarget(context, 'sub2api');
+      return readResource(context, '/api/v1/admin/accounts/', externalId, normalizeSub2ApiAccount);
+    },
+    async createResource(context, input) {
+      checkAdminTarget(context, 'sub2api');
+      const mapping = validateCreate(context, input);
+      const platform = input.platform ?? 'openai';
+      const concurrency = input.concurrency ?? 1;
+      if (!['openai', 'anthropic', 'gemini'].includes(platform) || !Number.isSafeInteger(concurrency)
+          || concurrency < 1 || input.channelType !== undefined || input.weight !== undefined) invalidResourceInput();
+      // 静态账号用 model_mapping 作为允许清单；未改名的模型也要有显式条目。
+      const model_mapping = Object.fromEntries(input.models.map((name) => [name,
+        Object.hasOwn(mapping, name) ? mapping[name] : name,
+      ]));
+      const data = await postResource(context, '/api/v1/admin/accounts', {
+        name: input.name, platform, type: 'apikey', concurrency, priority: input.priority ?? 0,
+        group_ids: input.groups.map((id) => Number(resourceId(id))),
+        credentials: { api_key: input.token, base_url: input.baseUrl, model_mapping },
+      }, input.operationId);
+      if (!isRecord(data)) return invalidReceipt();
+      return { externalId: resourceId(data.id) };
+    },
+    async setResourceEnabled(context, externalId, enabled) {
+      checkAdminTarget(context, 'sub2api');
+      if (typeof enabled !== 'boolean') invalidResourceInput();
+      const data = await postResource(context, '/api/v1/admin/accounts/' + resourceId(externalId) + '/schedulable', {
+        schedulable: enabled,
+      });
+      // 受限管理员回执只有 id/status，投放服务会再读取详情确认调度开关。
+      if (!isRecord(data) || resourceId(data.id) !== externalId
+          || (data.schedulable !== undefined && data.schedulable !== enabled)) invalidReceipt();
+    },
     async listChannels(context) {
-      const channels: SiteChannelSnapshot[] = [];
-      let total: number | null = null;
-      for (let page = 1; page <= MAX_PAGES; page += 1) {
-        const payload = await fetchUpstreamJson(
-          context,
-          '/api/v1/admin/accounts?page=' + page + '&page_size=' + PAGE_SIZE + '&lite=1',
-        );
-        const parsed = parseSub2ApiAccountPage(payload);
-        if (parsed.total !== null) total = parsed.total;
-        for (const item of parsed.items) channels.push(normalizeSub2ApiAccount(item));
-        if (parsed.items.length < PAGE_SIZE) break;
-        if (total !== null && channels.length >= total) break;
-      }
-      return { entityKind: 'account', channels, total: total ?? channels.length };
+      return listResources(context, 'account',
+        (page) => '/api/v1/admin/accounts?page=' + page + '&page_size=' + PAGE_SIZE + '&lite=1',
+        normalizeSub2ApiAccount);
     },
     async verifyCredential(context) {
       const payload = await fetchUpstreamJson(context, '/api/v1/admin/accounts?page=1&page_size=1&lite=1');
@@ -537,7 +694,7 @@ function createSub2ApiAdapter(): SiteChannelAdminAdapter {
     async fetchEntityModels(context, externalId) {
       const payload = await fetchUpstreamJson(
         { ...context, timeoutMs: Math.min(context.timeoutMs ?? 10_000, 10_000) },
-        '/api/v1/admin/accounts/' + encodeURIComponent(externalId) + '/models',
+        '/api/v1/admin/accounts/' + resourceId(externalId) + '/models',
       );
       return parseSub2ApiAccountModels(payload);
     },
@@ -547,7 +704,7 @@ function createSub2ApiAdapter(): SiteChannelAdminAdapter {
 const newApiAdapter = createNewApiAdapter();
 const sub2ApiAdapter = createSub2ApiAdapter();
 
-/** 平台 → 只读适配器；未覆盖的平台返回 null（路由给 CAPABILITY_UNSUPPORTED）。 */
+/** 仅显式声明的平台提供管理动作，其他平台返回 null。 */
 export function resolveSiteChannelAdminAdapter(
   platform: string | null | undefined,
 ): SiteChannelAdminAdapter | null {

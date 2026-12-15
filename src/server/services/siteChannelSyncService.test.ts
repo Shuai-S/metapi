@@ -57,12 +57,46 @@ function jsonResponse(payload: unknown, status = 200) {
   return { ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(payload) };
 }
 
-function pageBody(items: Json[], total: number) {
-  return { success: true, message: '', data: { items, total, page: 1, page_size: 100 } };
+function pageBody(items: Json[], total: number, page = 1) {
+  return { success: true, message: '', data: { items, total, page, page_size: 100 } };
 }
 
 describe('site channel sync', () => {
-  it('creates rows on first sync and keeps reconcile zero when no candidates exist', async () => {
+  it('keeps a newer resource readback when an older full sync is still in flight', async () => {
+    const site = await seedOwnSite();
+    const channel = newApiChannel(4, 'previous', ['alpha']);
+    let unblock!: () => void;
+    let ready!: () => void;
+    const pending = new Promise<void>((resolve) => { unblock = resolve; });
+    const started = new Promise<void>((resolve) => { ready = resolve; });
+    const sync = syncService.syncSiteChannels(site.id, { fetchImpl: async () => {
+      ready();
+      await pending;
+      return jsonResponse(pageBody([channel], 1));
+    } });
+    await started;
+    const newer = syncService.persistSiteChannelResource(site.id, adapterModule.normalizeNewApiChannel({ ...channel, status: 2 }));
+    unblock();
+    await Promise.all([sync, newer]);
+    const rows = await database.db.select().from(database.schema.siteChannels).all();
+    expect(rows).toMatchObject([{ externalId: '4', syncState: 'present', status: 'disabled' }]);
+  });
+
+  it('keeps other channels present on an individual readback', async () => {
+    const { db, schema } = database;
+    const site = await seedOwnSite();
+    const channels = [newApiChannel(1, 'alpha', ['a']), newApiChannel(2, 'beta', ['b'])];
+    await syncService.syncSiteChannels(site.id, { fetchImpl: async () => jsonResponse(pageBody(channels, 2)) });
+    const update = adapterModule.normalizeNewApiChannel({ ...channels[0], status: 2 });
+    await syncService.persistSiteChannelResource(site.id, update);
+    const rows = await db.select().from(schema.siteChannels).orderBy(schema.siteChannels.externalId).all();
+    expect(rows.map(({ externalId, status, syncState }) => [externalId, status, syncState])).toEqual([
+      ['1', 'disabled', 'present'],
+      ['2', 'enabled', 'present'],
+    ]);
+  });
+
+  it('creates rows without generating score-based links', async () => {
     const site = await seedOwnSite();
     const fetchImpl = async () => jsonResponse(pageBody([newApiChannel(1, 'alpha', ['gpt-4o']), newApiChannel(2, 'beta', ['claude-3-5-sonnet'])], 2));
 
@@ -70,7 +104,7 @@ describe('site channel sync', () => {
     expect(result.created).toBe(2);
     expect(result.updated).toBe(0);
     expect(result.missing).toBe(0);
-    expect(result.links).toEqual({ linked: 0, suggested: 0, orphaned: 0 });
+    expect(result).not.toHaveProperty('links');
 
     const rows = await database.db.select().from(database.schema.siteChannels).all();
     expect(rows).toHaveLength(2);
@@ -82,7 +116,7 @@ describe('site channel sync', () => {
     expect(alpha.modelCount).toBe(1);
     expect(alpha.syncState).toBe('present');
     expect(alpha.keyMasked).toBeNull();
-    expect(JSON.parse(String(alpha.raw))).toMatchObject({ id: 1, name: 'alpha' });
+    expect(JSON.parse(String(alpha.raw))).toMatchObject({ base_url: null, model_mapping: {}, is_multi_key: false });
   });
 
   it('is idempotent when the upstream payload does not change', async () => {
@@ -149,7 +183,7 @@ describe('site channel sync', () => {
     const fetchImpl = async (url: string) => {
       requested.push(String(url));
       if (requested.length === 1) return jsonResponse(pageBody(firstPage, 101));
-      return jsonResponse(pageBody([newApiChannel(101, 'ch-101', ['gpt-4o'])], 101));
+      return jsonResponse(pageBody([newApiChannel(101, 'ch-101', ['gpt-4o'])], 101, 2));
     };
 
     const result = await syncService.syncSiteChannels(Number(site.id), { fetchImpl });

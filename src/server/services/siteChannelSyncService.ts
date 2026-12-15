@@ -11,15 +11,11 @@ import {
   type SiteChannelFetchLike,
 } from './siteChannelAdminAdapter.js';
 import {
+  getOwnSiteOrThrow,
   markSiteCredentialInvalid,
   markSiteCredentialVerified,
   requireSiteChannelAdminSession,
 } from './siteChannelCredentialService.js';
-import {
-  reconcileChannelLinks,
-  type SiteChannelLinkReconcileResult,
-} from './siteChannelLinkService.js';
-
 export type SiteChannelSyncResult = {
   siteId: number;
   created: number;
@@ -29,7 +25,6 @@ export type SiteChannelSyncResult = {
   modelsFetched: number;
   /** 本轮模型刷新失败的账号数。 */
   modelsFailed: number;
-  links: SiteChannelLinkReconcileResult;
   syncedAt: string;
 };
 
@@ -170,6 +165,7 @@ async function enrichSub2ApiGroupLabels(
 async function persistSnapshot(
   siteId: number,
   snapshots: SiteChannelSnapshot[],
+  complete = true,
 ): Promise<{ created: number; updated: number; missing: number }> {
   const existing = await db
     .select()
@@ -271,6 +267,7 @@ async function persistSnapshot(
   }
 
   let missing = 0;
+  if (!complete) return { created, updated, missing };
   for (const row of existing) {
     if (seen.has(snapshotKey(String(row.entityKind), String(row.externalId)))) continue;
     missing += 1;
@@ -285,6 +282,17 @@ async function persistSnapshot(
       .run();
   }
   return { created, updated, missing };
+}
+
+/** 单对象回读不构成全站盘点，不能据此把兄弟资源标为缺失。 */
+export async function persistSiteChannelResource(siteId: number, snapshot: SiteChannelSnapshot): Promise<void> {
+  await serializeSiteSync(siteId, async () => {
+    await getOwnSiteOrThrow(siteId);
+    const rows = snapshot.entityKind === 'account'
+      ? await enrichSub2ApiGroupLabels(siteId, [snapshot])
+      : [snapshot];
+    await persistSnapshot(siteId, rows, false);
+  });
 }
 
 type SiteChannelAdminSession = Awaited<ReturnType<typeof requireSiteChannelAdminSession>>;
@@ -430,28 +438,21 @@ async function syncSiteChannelsInternal(
     : list.channels;
   const counts = await persistSnapshot(siteId, channels);
   const models = await refreshAccountModels(siteId, session, options.fetchImpl);
-  const links = await reconcileChannelLinks(siteId);
   return {
     siteId,
     ...counts,
     modelsFetched: models.fetched,
     modelsFailed: models.failed,
-    links,
     syncedAt: nowIso(),
   };
 }
 
 const siteSyncChains = new Map<number, Promise<unknown>>();
 
-/** 单站点串行：手动同步与定时同步共用，避免同一站点并发写同一批行。 */
-export async function syncSiteChannels(
-  siteId: number,
-  options: SyncSiteChannelsOptions = {},
-): Promise<SiteChannelSyncResult> {
+/** 共享写入队列，避免在途的旧全量快照覆盖单个资源的新回执。 */
+async function serializeSiteSync<T>(siteId: number, work: () => Promise<T>): Promise<T> {
   const previous = siteSyncChains.get(siteId) ?? Promise.resolve();
-  const run = previous
-    .catch(() => undefined)
-    .then(() => syncSiteChannelsInternal(siteId, options));
+  const run = previous.catch(() => undefined).then(work);
   const guarded = run.catch(() => undefined);
   siteSyncChains.set(siteId, guarded);
   try {
@@ -459,6 +460,13 @@ export async function syncSiteChannels(
   } finally {
     if (siteSyncChains.get(siteId) === guarded) siteSyncChains.delete(siteId);
   }
+}
+
+export function syncSiteChannels(
+  siteId: number,
+  options: SyncSiteChannelsOptions = {},
+): Promise<SiteChannelSyncResult> {
+  return serializeSiteSync(siteId, () => syncSiteChannelsInternal(siteId, options));
 }
 
 let syncAllInFlight: Promise<SiteChannelSyncAllSummary> | null = null;
