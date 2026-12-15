@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, type SiteChannelCredentialInput, type SiteChannelSite } from '../../api.js';
 import { BrandGlyph } from '../../components/BrandIcon.js';
 import DeleteConfirmModal from '../../components/DeleteConfirmModal.js';
@@ -9,6 +9,7 @@ import { useToast } from '../../components/Toast.js';
 import { isAbortError } from '../../components/useAsyncResource.js';
 import { useIsMobile } from '../../components/useIsMobile.js';
 import { tr } from '../../i18n.js';
+import RowActionMenu from '../../components/RowActionMenu.js';
 import CredentialModal from './components/CredentialModal.js';
 import OwnSiteCreateModal, { type OwnSiteCreateInput } from './components/OwnSiteCreateModal.js';
 
@@ -35,29 +36,53 @@ function CredentialBadge({ site }: { site: SiteChannelSite }) {
     statusText = tr('待验证');
   }
   const fullAccess = site.platform === 'sub2api' && credential.authKind === 'sub2api-admin-key';
+  // 权限说明进 title：表格列宽有限，长句会把整行撑开；P2 之后这里换成本地实测的能力徽章。
+  const fullAccessHint = fullAccess ? tr('上游未提供细粒度渠道权限，只能用 full-access admin key。') : undefined;
   return (
-    <div style={{ display: 'grid', gap: 4 }}>
+    <div style={{ display: 'grid', gap: 2 }}>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-        <span className={statusClass}>{statusText}</span>
-        {fullAccess ? <span className="badge badge-error">{tr('全文权限 key')}</span> : null}
+        <span className={statusClass} title={fullAccessHint}>{statusText}</span>
+        {credential.secretMasked ? (
+          <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--font-size-meta)', color: 'var(--color-text-muted)' }}>
+            {credential.secretMasked}
+          </span>
+        ) : null}
+        {fullAccess ? (
+          <span className="badge badge-muted" title={fullAccessHint}>{tr('全文权限')}</span>
+        ) : null}
       </div>
-      {credential.secretMasked ? (
-        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--font-size-meta)', color: 'var(--color-text-muted)' }}>
-          {credential.secretMasked}
-        </span>
-      ) : null}
-      {fullAccess ? (
-        <span style={{ fontSize: 'var(--font-size-meta)', color: 'var(--color-danger)' }}>
-          {tr('上游未提供细粒度渠道权限，只能用 full-access admin key。')}
-        </span>
-      ) : null}
       {credential.lastError ? (
-        <span style={{ fontSize: 'var(--font-size-meta)', color: 'var(--color-danger)' }} title={credential.lastError}>
+        <span
+          title={credential.lastError}
+          style={{
+            maxWidth: 200,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            fontSize: 'var(--font-size-meta)',
+            color: 'var(--color-danger)',
+          }}
+        >
           {credential.lastError}
         </span>
       ) : null}
     </div>
   );
+}
+
+/** 表格里只显示主机名：完整 URL 放 title，避免一整列被长域名撑爆。 */
+function siteHost(url?: string | null): string {
+  if (!url) return '—';
+  try {
+    return new URL(url).host;
+  } catch {
+    return String(url);
+  }
+}
+
+/** 平台术语：sub2api 的资源单位是账号，new-api 是渠道。 */
+function resourceNoun(platform: string): string {
+  return platform === 'sub2api' ? tr('账号') : tr('渠道');
 }
 
 function PlatformBadge({ platform }: { platform: string }) {
@@ -72,6 +97,7 @@ function PlatformBadge({ platform }: { platform: string }) {
 export default function OwnSites() {
   const isMobile = useIsMobile();
   const toast = useToast();
+  const navigate = useNavigate();
   const [sites, setSites] = useState<SiteChannelSite[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -168,16 +194,9 @@ export default function OwnSites() {
     }
   };
 
+  /** 主操作留在行内，其余动作收进「更多」菜单：4 个按钮平铺会把操作列撑出视口。 */
   const renderActions = (site: SiteChannelSite) => (
-    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-      <button type="button" className="btn btn-ghost btn-compact" onClick={() => setCredentialSite(site)}>
-        {site.credential ? tr('更新凭据') : tr('配置凭据')}
-      </button>
-      {site.credential ? (
-        <button type="button" className="btn btn-link-danger btn-compact" onClick={() => setDeleteTarget(site)}>
-          {tr('删除凭据')}
-        </button>
-      ) : null}
+    <div style={{ display: 'flex', gap: 6, alignItems: 'center', justifyContent: 'flex-end' }}>
       <button
         type="button"
         className="btn btn-soft-primary btn-compact"
@@ -186,9 +205,31 @@ export default function OwnSites() {
       >
         {syncingSiteId === site.siteId ? tr('同步中…') : tr('立即同步')}
       </button>
-      <Link className="btn btn-ghost btn-compact" to={'/own-sites/channels?siteId=' + site.siteId}>
-        {tr('本站渠道')}
-      </Link>
+      <RowActionMenu
+        data-testid={'own-site-row-menu-' + site.siteId}
+        actions={[
+          {
+            key: 'credential',
+            label: site.credential ? tr('更新凭据') : tr('配置凭据'),
+            onSelect: () => setCredentialSite(site),
+          },
+          ...(site.credential
+            ? [
+                {
+                  key: 'delete-credential',
+                  label: tr('删除凭据'),
+                  tone: 'danger' as const,
+                  onSelect: () => setDeleteTarget(site),
+                },
+              ]
+            : []),
+          {
+            key: 'resources',
+            label: tr('本站资源'),
+            onSelect: () => navigate('/own-sites/channels?siteId=' + site.siteId),
+          },
+        ]}
+      />
     </div>
   );
 
@@ -244,10 +285,13 @@ export default function OwnSites() {
             >
               <MobileField label={tr('平台')} value={<PlatformBadge platform={site.platform} />} />
               <MobileField label={tr('凭据')} value={<CredentialBadge site={site} />} stacked />
-              <MobileField label={tr('渠道数')} value={site.channelCount} />
-              <MobileField label={tr('已关联')} value={site.linkCount} />
-              <MobileField label={tr('待确认')} value={site.suggestedCount} />
-              <MobileField label={tr('缺失')} value={site.missingCount} />
+              <MobileField
+                label={tr('快照')}
+                value={
+                  site.channelCount + ' ' + resourceNoun(site.platform) + ' · ' + site.linkCount + ' ' + tr('关联') + ' · ' + site.suggestedCount + ' ' + tr('待确认') +
+                  (site.missingCount > 0 ? ' · ' + site.missingCount + ' ' + tr('缺失') : '')
+                }
+              />
               <MobileField label={tr('最近同步')} value={formatTime(site.lastSyncedAt)} />
             </MobileCard>
           ))}
@@ -259,40 +303,48 @@ export default function OwnSites() {
             <thead>
               <tr>
                 <th>{tr('站点')}</th>
-                <th>{tr('URL')}</th>
                 <th>{tr('平台')}</th>
                 <th>{tr('凭据')}</th>
-                <th style={{ textAlign: 'right' }}>{tr('渠道数')}</th>
-                <th style={{ textAlign: 'right' }}>{tr('已关联')}</th>
-                <th style={{ textAlign: 'right' }}>{tr('待确认')}</th>
-                <th style={{ textAlign: 'right' }}>{tr('缺失')}</th>
+                <th>{tr('快照')}</th>
                 <th>{tr('最近同步')}</th>
-                <th>{tr('操作')}</th>
+                <th className="col-actions" style={{ textAlign: 'right' }}>{tr('操作')}</th>
               </tr>
             </thead>
             <tbody>
               {sites.map((site) => (
                 <tr key={site.siteId}>
                   <td>
-                    <Link to={'/own-sites/channels?siteId=' + site.siteId} style={{ color: 'var(--color-primary)', fontWeight: 600 }}>
-                      {site.name}
-                    </Link>
-                  </td>
-                  <td>
-                    {site.url ? (
-                      <a href={site.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-primary)' }}>
-                        {site.url}
-                      </a>
-                    ) : '-'}
+                    <div style={{ display: 'grid', gap: 2 }}>
+                      <Link to={'/own-sites/channels?siteId=' + site.siteId} style={{ color: 'var(--color-primary)', fontWeight: 600 }}>
+                        {site.name}
+                      </Link>
+                      {site.url ? (
+                        <a
+                          href={site.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={site.url}
+                          style={{ fontSize: 'var(--font-size-meta)', color: 'var(--color-text-muted)' }}
+                        >
+                          {siteHost(site.url)}
+                        </a>
+                      ) : null}
+                    </div>
                   </td>
                   <td><PlatformBadge platform={site.platform} /></td>
                   <td><CredentialBadge site={site} /></td>
-                  <td style={{ textAlign: 'right' }}>{site.channelCount}</td>
-                  <td style={{ textAlign: 'right' }}>{site.linkCount}</td>
-                  <td style={{ textAlign: 'right' }}>{site.suggestedCount}</td>
-                  <td style={{ textAlign: 'right' }}>{site.missingCount}</td>
+                  <td>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                      <span style={{ color: 'var(--color-text-secondary)' }}>
+                        {site.channelCount} {resourceNoun(site.platform)} · {site.linkCount} {tr('关联')} · {site.suggestedCount} {tr('待确认')}
+                      </span>
+                      {site.missingCount > 0 ? (
+                        <span className="badge badge-error">{site.missingCount} {tr('缺失')}</span>
+                      ) : null}
+                    </div>
+                  </td>
                   <td>{formatTime(site.lastSyncedAt)}</td>
-                  <td>{renderActions(site)}</td>
+                  <td className="col-actions">{renderActions(site)}</td>
                 </tr>
               ))}
             </tbody>

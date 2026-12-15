@@ -2041,6 +2041,25 @@ body {
   table-layout: auto;
 }
 
+/* 超宽表格的横向滚动契约：自营站点、本站资源、客户余额都依赖 .table-container。
+   历史上这个类名没有任何规则，导致超宽表格被容器直接裁掉、连滚动条都没有。 */
+.table-container {
+  width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+/* 操作列右贴：横向滚动时按钮始终留在视口内，不被推到看不见的位置。 */
+.data-table th.col-actions,
+.data-table td.col-actions {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--color-bg-card);
+  box-shadow: -8px 0 10px -10px rgba(0, 0, 0, 0.35);
+}
+
 .data-table thead {
   background: rgba(0, 0, 0, 0.02);
 }

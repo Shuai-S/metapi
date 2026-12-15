@@ -202,9 +202,17 @@ export default function OwnSiteChannels() {
     { value: 'missing', label: tr('缺失') },
   ];
 
-  const filterContent = (
-    <div style={{ display: 'grid', gap: 'var(--space-3)' }}>
-      <div>
+  /** 桌面端横排、移动抽屉竖排：筛选只有两个字段，竖排会把表格挤到首屏之外。 */
+  const renderFilters = (inline: boolean) => (
+    <div
+      style={{
+        display: inline ? 'flex' : 'grid',
+        flexWrap: inline ? 'wrap' : undefined,
+        gap: 'var(--space-3)',
+        alignItems: inline ? 'flex-end' : undefined,
+      }}
+    >
+      <div style={inline ? { flex: '1 1 220px', minWidth: 200 } : undefined}>
         <label htmlFor="site-channel-search" style={formFieldLabelStyle}>{tr('搜索')}</label>
         <div className="toolbar-search">
           <input
@@ -220,7 +228,7 @@ export default function OwnSiteChannels() {
           />
         </div>
       </div>
-      <div>
+      <div style={inline ? { flex: '0 0 160px' } : undefined}>
         <label style={formFieldLabelStyle}>{tr('状态')}</label>
         <ModernSelect
           value={statusFilter}
@@ -305,8 +313,8 @@ export default function OwnSiteChannels() {
             onMobileOpen={() => setMobileFilterOpen(true)}
             onMobileClose={() => setMobileFilterOpen(false)}
             mobileTitle={tr('筛选渠道')}
-            mobileContent={filterContent}
-            desktopContent={<div className="toolbar">{filterContent}</div>}
+            mobileContent={renderFilters(false)}
+            desktopContent={<div className="toolbar">{renderFilters(true)}</div>}
           />
 
           {listError ? (
@@ -337,7 +345,7 @@ export default function OwnSiteChannels() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>{tr('渠道名')}</th>
+                    <th style={{ minWidth: 220 }}>{tr('渠道名')}</th>
                     <th>{tr('类型')}</th>
                     <th>{tr('状态')}</th>
                     <th style={{ textAlign: 'right' }}>{tr('分组数')}</th>

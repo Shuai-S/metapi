@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ConnectionActionTone } from "./connectionActions.js";
+/** 行内菜单色调：与 Accounts 页 connectionActions 的 RowActionMenuTone 同构，不跨域 import。 */
+export type RowActionMenuTone = "primary" | "info" | "warning" | "danger";
 
 export interface RowActionMenuAction {
   key: string;
   label: string;
-  tone?: ConnectionActionTone;
+  tone?: RowActionMenuTone;
   loading?: boolean;
   trailing?: React.ReactNode;
   onSelect: () => void;
@@ -16,7 +17,7 @@ interface RowActionMenuProps {
   "data-testid"?: string;
 }
 
-const TONE_CLASS: Record<ConnectionActionTone, string> = {
+const TONE_CLASS: Record<RowActionMenuTone, string> = {
   primary: "btn-link-primary",
   info: "btn-link-info",
   warning: "btn-link-warning",

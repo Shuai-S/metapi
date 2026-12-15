@@ -106,15 +106,20 @@ it('桌面表格展示凭据状态与 sub2api 全文权限标记', async () => {
   expect(text).toContain('子站');
   expect(text).toContain('已验证');
   expect(text).toContain('未配置');
-  expect(text).toContain('全文权限 key');
-  expect(text).toContain('上游未提供细粒度渠道权限，只能用 full-access admin key。');
+  expect(text).toContain('全文权限');
+  // 权限长句与错误信息进 title，避免把表格列撑宽。
+  const hint = page.querySelector('[title*="full-access admin key"]');
+  expect(hint).not.toBeNull();
   expect(text).toContain('—');
 });
 
 it('配置凭据弹窗提交凭据类型与密钥', async () => {
   const page = await renderPage(<OwnSites />, '/own-sites');
   await act(async () => {
-    buttonByText(page, '配置凭据').click();
+    (page.querySelector('[data-testid="own-site-row-menu-3"] button') as HTMLButtonElement).click();
+  });
+  await act(async () => {
+    buttonByText(document.body, '配置凭据').click();
   });
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
   expect(dialog).not.toBeNull();
@@ -154,11 +159,11 @@ it('立即同步展示结果并刷新站点列表', async () => {
 
 it('删除凭据需要二次确认', async () => {
   const page = await renderPage(<OwnSites />, '/own-sites');
-  const deleteButtons = Array.from(page.querySelectorAll('button'))
-    .filter((button) => button.textContent?.trim() === '删除凭据');
-  expect(deleteButtons).toHaveLength(2);
   await act(async () => {
-    deleteButtons[0].click();
+    (page.querySelector('[data-testid="own-site-row-menu-1"] button') as HTMLButtonElement).click();
+  });
+  await act(async () => {
+    buttonByText(document.body, '删除凭据').click();
   });
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
   expect(dialog?.textContent).toContain('删除后该站点将无法同步渠道');
@@ -184,5 +189,5 @@ it('手机端使用卡片展示站点', async () => {
   const page = await renderPage(<OwnSites />, '/own-sites');
   expect(page.querySelector('table')).toBeNull();
   expect(page.querySelectorAll('.mobile-card')).toHaveLength(3);
-  expect(page.textContent).toContain('全文权限 key');
+  expect(page.textContent).toContain('全文权限');
 });

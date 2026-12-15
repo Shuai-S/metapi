@@ -25,7 +25,7 @@ import AuthRecoveryNotice, {
   authRecoveryBadges,
   resolveAuthRecovery,
 } from "./accounts/AuthRecoveryNotice.js";
-import RowActionMenu from "./accounts/RowActionMenu.js";
+import RowActionMenu from "../components/RowActionMenu.js";
 import ConnectionEditorPanel, {
   type ConnectionEditorIntent,
 } from "./accounts/ConnectionEditorPanel.js";
