@@ -102,7 +102,7 @@ describe('Tokens panel pagination', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens');
+        root = buildRoot('/accounts/tokens');
       });
       await flushMicrotasks();
 
@@ -124,7 +124,7 @@ describe('Tokens panel pagination', () => {
     try {
       await act(async () => {
         root = buildRoot(
-          '/accounts?tab=tokens&q=alpha&accountId=2&group=vip&enabled=disabled&sort=name&order=asc&page=2&pageSize=10',
+          '/accounts/tokens?q=alpha&accountId=2&group=vip&enabled=disabled&sort=name&order=asc&page=2&pageSize=10',
         );
       });
       await flushMicrotasks();
@@ -151,7 +151,7 @@ describe('Tokens panel pagination', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens&page=2&pageSize=10');
+        root = buildRoot('/accounts/tokens?page=2&pageSize=10');
       });
       await flushMicrotasks();
 
@@ -176,7 +176,7 @@ describe('Tokens panel pagination', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens&page=99');
+        root = buildRoot('/accounts/tokens?page=99');
       });
       await flushMicrotasks();
 
@@ -194,7 +194,7 @@ describe('Tokens panel pagination', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens&page=7&pageSize=50&q=none');
+        root = buildRoot('/accounts/tokens?page=7&pageSize=50&q=none');
       });
       expect(locationState.search).toContain('page=7');
       expect(root.root.findAllByProps({ className: 'empty-state' })).toHaveLength(0);
@@ -202,7 +202,7 @@ describe('Tokens panel pagination', () => {
       await act(async () => { resolvePage(buildPageResult([], 0, 1, 50)); });
       await flushMicrotasks();
       expect(apiMock.getAccountTokensPage).toHaveBeenCalledExactlyOnceWith({ page: 7, pageSize: 50, q: 'none' });
-      expect(Object.fromEntries(new URLSearchParams(locationState.search))).toEqual({ tab: 'tokens', pageSize: '50', q: 'none' });
+      expect(Object.fromEntries(new URLSearchParams(locationState.search))).toEqual({ pageSize: '50', q: 'none' });
       expect(root.root.findAllByProps({ className: 'empty-state' })).toHaveLength(1);
       expect(root.root.findAllByProps({ className: 'pagination-info' })).toHaveLength(0);
     } finally {
@@ -216,7 +216,7 @@ describe('Tokens panel pagination', () => {
       .mockResolvedValueOnce(buildPageResult([21], 25, 3, 10));
     let root!: WebTestRenderer;
     try {
-      await act(async () => { root = buildRoot('/accounts?tab=tokens&page=3&pageSize=10'); });
+      await act(async () => { root = buildRoot('/accounts/tokens?page=3&pageSize=10'); });
       expect(locationState.search).toContain('page=3');
       expect(JSON.stringify(root.toJSON())).not.toContain('暂无令牌');
       await act(async () => {
@@ -239,7 +239,7 @@ describe('Tokens panel pagination', () => {
       await act(async () => {
         root = create(
           <ToastProvider>
-            <MemoryRouter initialEntries={['/accounts?tab=tokens&q=before&page=3&pageSize=10', '/accounts?tab=tokens&q=empty&pageSize=10']}>
+            <MemoryRouter initialEntries={['/accounts/tokens?q=before&page=3&pageSize=10', '/accounts/tokens?q=empty&pageSize=10']}>
               <LocationProbe />
               <TokensPanel />
             </MemoryRouter>
@@ -266,7 +266,7 @@ describe('Tokens panel pagination', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens');
+        root = buildRoot('/accounts/tokens');
       });
       await flushMicrotasks();
 

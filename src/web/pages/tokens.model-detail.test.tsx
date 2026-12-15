@@ -36,7 +36,7 @@ function buildRow(id: number, overrides: Record<string, unknown> = {}) {
 function buildRoot() {
   return create(
     <ToastProvider>
-      <MemoryRouter initialEntries={['/accounts?tab=tokens']}>
+      <MemoryRouter initialEntries={['/accounts/tokens']}>
         <TokensPanel />
       </MemoryRouter>
     </ToastProvider>,

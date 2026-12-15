@@ -1019,13 +1019,12 @@ export default function TokenRoutes() {
   const handleCreateTokenForMissingAccount = (accountId: number, modelName: string) => {
     if (!Number.isFinite(accountId) || accountId <= 0) return;
     const params = new URLSearchParams({
-      tab: 'tokens',
       create: '1',
       accountId: String(accountId),
       model: modelName,
       from: 'routes',
     });
-    navigate(`/accounts?${params}`);
+    navigate(`/accounts/tokens?${params}`);
   };
 
   const handleDeleteChannel = async (channelId: number, routeId: number) => {

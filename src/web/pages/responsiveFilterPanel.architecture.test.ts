@@ -33,7 +33,7 @@ it.each([
   ['筛选程序日志', ProgramLogs, '筛选'],
   ['站点排序与操作', Sites, '排序与操作'],
   ['筛选路由', TokenRoutes, '筛选'],
-  ['令牌查询', Accounts, '筛选', '/accounts?tab=tokens'],
+  ['令牌查询', Accounts, '筛选', '/accounts/tokens'],
 ] as const)('手机页面可打开「%s」面板', async (title, Page, trigger, initialEntry?: string) => {
   vi.stubGlobal('innerWidth', 390);
   const page = await renderPage(createElement(Page), initialEntry);

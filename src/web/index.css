@@ -3153,6 +3153,29 @@ body[data-tooltip-portal="true"] [data-tooltip]::before {
   font-weight: 600;
 }
 
+/* 分段切换条（SegmentTabLinks）：纯链接，视觉复用上面的 .tabs/.tab。 */
+.segment-tab-links a.tab {
+  text-decoration: none;
+  display: inline-block;
+}
+
+@media (max-width: 640px) {
+  .segment-tab-links {
+    overflow-x: auto;
+    white-space: nowrap;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .segment-tab-links::-webkit-scrollbar {
+    display: none;
+  }
+
+  .segment-tab-links a.tab {
+    white-space: nowrap;
+  }
+}
+
 /* ===== Toast System ===== */
 .toast-container {
   position: fixed;

@@ -13,7 +13,6 @@ import {
   USER_PROFILE_STORAGE_KEY,
 } from './appLocalState.js';
 import { I18nProvider, useI18n } from './i18n.js';
-import { DEFAULT_CONNECTION_TAB, readConnectionTab, type ConnectionTab } from './pages/helpers/connectionListQuery.js';
 import { resolveLoginErrorMessage } from './loginError.js';
 import { SITE_DOCS_URL, SITE_GITHUB_URL } from './docsLink.js';
 import { useAnimatedVisibility } from './components/useAnimatedVisibility.js';
@@ -39,6 +38,8 @@ const OAuthManagement = lazy(() => import('./pages/OAuthManagement.js'));
 const SiteAnnouncements = lazy(() => import('./pages/SiteAnnouncements.js'));
 const CustomerBalances = lazy(() => import('./pages/CustomerBalances.js'));
 const Features = lazy(() => import('./pages/Features.js'));
+const OwnSites = lazy(() => import('./pages/ownSites/OwnSites.js'));
+const OwnSiteChannels = lazy(() => import('./pages/ownSites/OwnSiteChannels.js'));
 
 type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -402,31 +403,30 @@ function UserProfileModal({
 export type SidebarChild = {
   to: string;
   label: string;
-  /** 与连接管理 ?tab= 深链对应的分区，用于在没有独立路径时计算高亮。 */
-  tab: ConnectionTab;
 };
 
-/** 连接管理把三块内容合进一个页面，侧栏用子菜单直达，页面头不再挂一排行内页签。 */
-export const ACCOUNT_SIDEBAR_CHILDREN: SidebarChild[] = [
-  { to: '/accounts', label: '连接', tab: DEFAULT_CONNECTION_TAB },
-  { to: '/accounts?tab=tokens', label: '账号令牌管理', tab: 'tokens' },
-  { to: '/accounts?tab=groups', label: '分组查询', tab: 'groups' },
-];
+export type SidebarEntry = {
+  to: string;
+  label: string;
+  icon: React.ReactNode;
+  /** 有子菜单的父项；父项自身也可点击，路径与其首个子项相同。 */
+  children?: SidebarChild[];
+};
 
-/** 当前页面有子菜单时返回其子项，没有则返回 undefined。 */
-export function resolveSidebarChildren(to: string): SidebarChild[] | undefined {
-  return to === '/accounts' ? ACCOUNT_SIDEBAR_CHILDREN : undefined;
-}
+export type SidebarGroup = {
+  label: string;
+  items: SidebarEntry[];
+};
 
 /** 桌面侧栏和移动抽屉共用一套子菜单渲染，只是容器与字号不同。 */
 function SidebarSubNav({
   items,
-  tab,
+  pathname,
   variant,
   onNavigate,
 }: {
   items: SidebarChild[];
-  tab: ConnectionTab;
+  pathname: string;
   variant: 'sidebar' | 'mobile';
   onNavigate?: () => void;
 }) {
@@ -436,14 +436,14 @@ function SidebarSubNav({
   return (
     <div className={containerClass}>
       {items.map((child) => {
-        const active = child.tab === tab;
+        const active = isSidebarChildActive(child, pathname);
         return (
           <Link
             key={child.to}
             to={child.to}
             onClick={onNavigate}
             aria-current={active ? 'page' : undefined}
-            className={`${itemClass}${active ? ' active' : ''}`}
+            className={itemClass + (active ? ' active' : '')}
           >
             {t(child.label)}
           </Link>
@@ -453,7 +453,8 @@ function SidebarSubNav({
   );
 }
 
-export const sidebarGroups = [
+/** 侧栏单一真源：桌面侧栏、移动抽屉、子菜单与 i18n 断言都从这里派生，不另建第二份列表。 */
+export const SIDEBAR_GROUPS: SidebarGroup[] = [
   {
     label: '功能',
     items: [
@@ -464,10 +465,28 @@ export const sidebarGroups = [
     label: '控制台',
     items: [
       { to: '/', label: '仪表盘', icon: <svg className="sidebar-item-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M4 5a1 1 0 011-1h4a1 1 0 011 1v5a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM14 5a1 1 0 011-1h4a1 1 0 011 1v2a1 1 0 01-1 1h-4a1 1 0 01-1-1V5zM4 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4zM14 12a1 1 0 011-1h4a1 1 0 011 1v7a1 1 0 01-1 1h-4a1 1 0 01-1-1v-7z" /></svg> },
-      { to: '/sites', label: '站点管理', icon: <svg className="sidebar-item-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9m-9 9a9 9 0 019-9" /></svg> },
+      {
+        to: '/accounts',
+        label: '上游连接管理',
+        icon: <svg className="sidebar-item-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" /></svg>,
+        children: [
+          { to: '/accounts', label: '账号连接管理' },
+          { to: '/accounts/tokens', label: '上游令牌管理' },
+          { to: '/accounts/groups', label: '上游分组查询' },
+          { to: '/sites', label: '上游站点管理' },
+        ],
+      },
+      {
+        to: '/own-sites',
+        label: '站点管理',
+        icon: <svg className="sidebar-item-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M3 21h18M5 21V8l7-4 7 4v13M9 21v-6h6v6" /></svg>,
+        children: [
+          { to: '/own-sites', label: '自营站点' },
+          { to: '/own-sites/channels', label: '本站渠道' },
+          { to: '/own-sites/balances', label: '客户余额' },
+        ],
+      },
       { to: '/site-announcements', label: '站点公告', icon: <svg className="sidebar-item-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M7 8h10M7 12h10M7 16h6M5 4h14a2 2 0 012 2v12a2 2 0 01-2 2H5a2 2 0 01-2-2V6a2 2 0 012-2z" /></svg> },
-      { to: '/customer-balances', label: '客户余额', icon: <svg className="sidebar-item-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M12 6c-3.314 0-6 1.12-6 2.5S8.686 11 12 11s6-1.12 6-2.5S15.314 6 12 6z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M6 8.5v7c0 1.38 2.686 2.5 6 2.5s6-1.12 6-2.5v-7M6 12c0 1.38 2.686 2.5 6 2.5s6-1.12 6-2.5" /></svg> },
-      { to: '/accounts', label: '连接管理', icon: <svg className="sidebar-item-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" /></svg> },
       { to: '/oauth', label: 'OAuth 管理', icon: <svg className="sidebar-item-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M15 7a3 3 0 106 0 3 3 0 00-6 0zM3 17a3 3 0 106 0 3 3 0 00-6 0zM15 17a3 3 0 106 0 3 3 0 00-6 0zM6 14V10m0 0a3 3 0 113-3m-3 3a3 3 0 003 3h6" /></svg> },
       { to: '/downstream-keys', label: '下游密钥', icon: <svg className="sidebar-item-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M15 7a4 4 0 11-8 0 4 4 0 018 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M7 21a6 6 0 0110.8-3.6M15.5 18.5l2-2m0 0l2 2m-2-2V21" /></svg> },
       { to: '/checkin', label: '签到记录', icon: <svg className="sidebar-item-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.75} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" /></svg> },
@@ -486,6 +505,28 @@ export const sidebarGroups = [
     ],
   },
 ];
+
+/** 兼容旧引用（站点公告等测试）：与 SIDEBAR_GROUPS 是同一份数据。 */
+export const sidebarGroups = SIDEBAR_GROUPS;
+
+/** 侧栏叶子项高亮：路径精确匹配，「/accounts」不会匹配「/accounts/tokens」。 */
+export function isSidebarChildActive(child: SidebarChild, pathname: string): boolean {
+  return pathname === child.to;
+}
+
+/** 父项高亮：命中自身、其子路径，或挂在它下面的独立子项路径（如「/sites」）。 */
+export function isSidebarParentActive(item: SidebarEntry, pathname: string): boolean {
+  if (pathname === item.to || pathname.startsWith(item.to + '/')) return true;
+  return Boolean(item.children?.some((child) => child.to === pathname));
+}
+
+/** 当前路径属于哪个父项域：命中时返回该父项的子项列表，否则返回 undefined。 */
+export function resolveSidebarChildren(pathname: string): SidebarChild[] | undefined {
+  const parent = SIDEBAR_GROUPS
+    .flatMap((group) => group.items)
+    .find((item) => item.children && isSidebarParentActive(item, pathname));
+  return parent?.children;
+}
 
 const topNavItems = [
   { label: '控制台', to: '/' },
@@ -511,7 +552,7 @@ function RouteLoadingFallback() {
 function AppShell({ session }: { session: AuthSession }) {
   const { language, toggleLanguage, t } = useI18n();
   const location = useLocation();
-  const activeConnectionTab = readConnectionTab(location.search);
+  const activeSidebarChildren = resolveSidebarChildren(location.pathname);
   const authed = !!session.token;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -841,26 +882,25 @@ function AppShell({ session }: { session: AuthSession }) {
               <span>Metapi</span>
             </div>
             <nav className="mobile-nav">
-              {sidebarGroups.map((group) => (
+              {SIDEBAR_GROUPS.map((group) => (
                 <div key={group.label} className="mobile-nav-group">
                   <div className="mobile-nav-label">{t(group.label)}</div>
                   {group.items.map((item) => {
-                    const children = resolveSidebarChildren(item.to);
-                    const hasActiveChild = Boolean(children?.some((child) => child.tab === activeConnectionTab))
-                      && item.to === location.pathname;
+                    const children = item.children === activeSidebarChildren ? item.children : undefined;
+                    const parentActive = isSidebarParentActive(item, location.pathname);
                     return (
                       <div key={item.to} className="mobile-nav-entry">
                         <NavLink
                           to={item.to}
                           end={item.to === '/' || item.to === '/settings'}
-                          className={({ isActive }) => `mobile-nav-item ${isActive ? 'active' : ''}${isActive && hasActiveChild ? ' has-active-child' : ''}`}
+                          className={'mobile-nav-item' + (parentActive ? ' active' : '') + (children ? ' has-active-child' : '')}
                           onClick={() => setDrawerOpen(false)}
                         >
                           {item.icon}
                           <span>{t(item.label)}</span>
                         </NavLink>
                         {children && (
-                          <SidebarSubNav items={children} tab={activeConnectionTab} variant="mobile" onNavigate={() => setDrawerOpen(false)} />
+                          <SidebarSubNav items={children} pathname={location.pathname} variant="mobile" onNavigate={() => setDrawerOpen(false)} />
                         )}
                       </div>
                     );
@@ -884,27 +924,26 @@ function AppShell({ session }: { session: AuthSession }) {
           </MobileDrawer>
         ) : (
           <aside className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
-            {sidebarGroups.map((group) => (
+            {SIDEBAR_GROUPS.map((group) => (
               <div key={group.label} className="sidebar-group">
                 {!sidebarCollapsed && <div className="sidebar-group-label">{t(group.label)}</div>}
                 {group.items.map((item) => {
-                  const children = resolveSidebarChildren(item.to);
-                  const hasActiveChild = Boolean(children?.some((child) => child.tab === activeConnectionTab))
-                    && item.to === location.pathname;
+                  const children = item.children === activeSidebarChildren ? item.children : undefined;
+                  const parentActive = isSidebarParentActive(item, location.pathname);
                   return (
                     <div key={item.to} className="sidebar-entry">
                       <NavLink
                         to={item.to}
                         end={item.to === '/' || item.to === '/settings'}
-                        className={({ isActive }) => `sidebar-item ${isActive ? 'active' : ''}${isActive && hasActiveChild ? ' has-active-child' : ''}`}
+                        className={'sidebar-item' + (parentActive ? ' active' : '') + (children ? ' has-active-child' : '')}
                         data-tooltip={sidebarCollapsed ? t(item.label) : undefined}
                         aria-label={sidebarCollapsed ? t(item.label) : undefined}
                       >
                         {item.icon}
                         {!sidebarCollapsed && <span>{t(item.label)}</span>}
                       </NavLink>
-                      {!sidebarCollapsed && children && item.to === location.pathname && (
-                        <SidebarSubNav items={children} tab={activeConnectionTab} variant="sidebar" />
+                      {!sidebarCollapsed && children && (
+                        <SidebarSubNav items={children} pathname={location.pathname} variant="sidebar" />
                       )}
                     </div>
                   );
@@ -927,8 +966,12 @@ function AppShell({ session }: { session: AuthSession }) {
                 <Route path="/" element={<Dashboard adminName={displayName} />} />
                 <Route path="/sites" element={<Sites />} />
                 <Route path="/site-announcements" element={<SiteAnnouncements />} />
-                <Route path="/customer-balances" element={<CustomerBalances />} />
+                <Route path="/own-sites" element={<OwnSites />} />
+                <Route path="/own-sites/channels" element={<OwnSiteChannels />} />
+                <Route path="/own-sites/balances" element={<CustomerBalances />} />
                 <Route path="/accounts" element={<Accounts />} />
+                <Route path="/accounts/tokens" element={<Accounts />} />
+                <Route path="/accounts/groups" element={<Accounts />} />
                 <Route path="/oauth" element={<OAuthManagement />} />
                 <Route path="/checkin" element={<CheckinLog />} />
                 <Route path="/routes" element={<TokenRoutes />} />

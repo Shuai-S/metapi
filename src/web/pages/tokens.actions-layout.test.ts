@@ -24,7 +24,7 @@ vi.mock('../api.js', () => ({
 
 it('连接管理中的令牌工具栏靠右换行，表格行操作也可换行', async () => {
   installStylesheet(stylesheet);
-  const page = await renderPage(createElement(Accounts), '/accounts?tab=tokens');
+  const page = await renderPage(createElement(Accounts), '/accounts/tokens');
   expect(page.querySelectorAll('.page-header')).toHaveLength(1);
   const header = page.querySelector('.page-header')!;
   const actions = buttonByText(header, '+ 新增令牌').parentElement!;

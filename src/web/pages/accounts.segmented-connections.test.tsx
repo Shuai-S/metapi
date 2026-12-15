@@ -144,11 +144,18 @@ describe('Accounts segmented connections view', () => {
       await flushMicrotasks();
 
       const rendered = JSON.stringify(root.toJSON());
-      expect(rendered).toContain('连接管理');
-      // 三个分区已移到侧栏子菜单，页面头不再出现行内页签。
+      expect(rendered).toContain('账号连接管理');
+      // 页内切换条是纯链接；旧的行内页签按钮不再渲染。
       expect(root.root.findAll((node) => node.props['data-testid'] === 'accounts-tabs')).toHaveLength(0);
       expect(rendered).not.toContain('账号令牌管理');
-      expect(rendered).not.toContain('分组查询');
+      expect(rendered).not.toContain('服务端定时刷新');
+      // 纯链接切换条：三条路径都指向真实路由，当前段高亮由 pathname 决定。
+      const tabLinks = root.root.findAll(
+        (node) => node.type === 'a' && typeof node.props.className === 'string'
+          && node.props.className.split(' ').includes('tab'),
+      );
+      expect(tabLinks.map((node) => node.props.href)).toEqual(['/accounts', '/accounts/tokens', '/accounts/groups']);
+      expect(tabLinks[0]?.props.className).toBe('tab active');
       // 连接段不再按 credentialMode 互斥：会话连接与仅 API Key 连接同屏。
       expect(rendered).toContain('session-user');
       expect(rendered).toContain('Key Site');
@@ -175,7 +182,7 @@ describe('Accounts segmented connections view', () => {
     }
   });
 
-  it('renders each section from its own deep link instead of a page-level tab bar', async () => {
+  it('renders each section from its own path and offers plain-link switches', async () => {
     apiMock.getAccounts.mockResolvedValue([
       {
         id: 1,
@@ -232,14 +239,14 @@ describe('Accounts segmented connections view', () => {
       connectionView.unmount();
       connectionView = undefined;
 
-      groups = await renderAt('/accounts?tab=groups');
+      groups = await renderAt('/accounts/groups');
       expect(apiMock.getAccountTokenGroupPage).toHaveBeenCalledTimes(1);
       expect(JSON.stringify(groups.toJSON())).toContain('服务端定时刷新');
       groups.unmount();
       groups = undefined;
 
-      // 令牌分区由 ?tab=tokens 直接进入，不再依赖页面内点击切换。
-      tokens = await renderAt('/accounts?tab=tokens');
+      // 令牌分区由 /accounts/tokens 直接进入，切换条只做链接。
+      tokens = await renderAt('/accounts/tokens');
       expect(apiMock.getAccountTokens).toHaveBeenCalled();
       expect(JSON.stringify(tokens.toJSON())).not.toContain('服务端定时刷新');
     } finally {
@@ -416,7 +423,7 @@ describe('Accounts segmented connections view', () => {
     try {
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts?tab=groups']}>
+          <MemoryRouter initialEntries={['/accounts/groups']}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>
@@ -504,7 +511,7 @@ describe('Accounts segmented connections view', () => {
     try {
       await act(async () => {
         root = create(
-          <MemoryRouter initialEntries={['/accounts?tab=groups']}>
+          <MemoryRouter initialEntries={['/accounts/groups']}>
             <ToastProvider>
               <Accounts />
             </ToastProvider>

@@ -128,7 +128,7 @@ describe('Accounts create intent handling', () => {
   });
 
   it('ignores create intent in the tokens segment', async () => {
-    const root = await renderAccounts('/accounts?tab=tokens&create=1&siteId=10');
+    const root = await renderAccounts('/accounts/tokens?create=1&siteId=10');
     try {
       const rendered = JSON.stringify(root.toJSON());
       expect(rendered).not.toContain('添加 Session 连接');

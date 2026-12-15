@@ -54,6 +54,7 @@ import {
   type TokensEmbeddedToolbar,
 } from "./accounts/TokensPanel.js";
 import { tr } from "../i18n.js";
+import { SegmentTabLinks } from "../components/SegmentTabLinks.js";
 import {
   buildCustomReorderUpdates,
 } from "./helpers/listSorting.js";
@@ -61,9 +62,11 @@ import { shouldIgnoreRowSelectionClick, toggleSelectAllVisible } from "./helpers
 import {
   buildAccountsPageRequest,
   CONNECTION_AUTH_STATES,
+  CONNECTION_SEGMENT_LABELS,
+  CONNECTION_SEGMENTS,
   connectionListQueryKey,
   readConnectionListQuery,
-  readConnectionTab,
+  readConnectionSegment,
   writeConnectionListQuery,
   type ConnectionAuthState,
   type ConnectionBalanceStatusFilter,
@@ -72,7 +75,7 @@ import {
   type ConnectionHealthFilter,
   type ConnectionListQuery,
   type ConnectionPageSort,
-  type ConnectionTab,
+  type ConnectionSegment,
 } from "./helpers/connectionListQuery.js";
 import { getSiteInitializationPreset } from "../../shared/siteInitializationPresets.js";
 import { formatMonthDayTimeLocal } from "./helpers/checkinLogTime.js";
@@ -83,11 +86,11 @@ export default function Accounts() {
   const location = useLocation();
   const navigate = useNavigate();
   const lowBalanceThreshold = useLowBalanceThreshold();
-  const activeSegment = useMemo<ConnectionTab>(() => readConnectionTab(location.search), [location.search]);
+  const activeSegment = useMemo<ConnectionSegment>(() => readConnectionSegment(location.pathname), [location.pathname]);
   const [accounts, setAccounts] = useState<any[]>([]);
   const [sites, setSites] = useState<any[]>([]);
   const [loaded, setLoaded] = useState(false);
-  /** 连接列表筛选/排序全部来自 URL：tab/q/sort/order/siteId/hideDisabled/page/pageSize。 */
+  /** 段由 pathname 决定；连接列表筛选/排序全部来自 URL：q/sort/order/siteId/hideDisabled/page/pageSize。 */
   const connectionsQuery = useMemo(
     () => readConnectionListQuery(location.search),
     [location.search],
@@ -136,7 +139,7 @@ export default function Accounts() {
   );
   const queryKey = connectionListQueryKey(effectiveQuery);
   const total = pageTotal?.key === queryKey ? pageTotal.value : null;
-  const pagination = usePagination({ total, urlSync: activeSegment === "connections" });
+  const pagination = usePagination({ total, urlSync: activeSegment === "connection" });
   const [highlightAccountId, setHighlightAccountId] = useState<number | null>(
     null,
   );
@@ -196,7 +199,7 @@ export default function Accounts() {
   const groupLoadSeqRef = useRef(0);
   const loadConnectionPageRef = useRef<() => void>(() => {});
   const toast = useToast();
-  const isConnectionListSegment = activeSegment === "connections";
+  const isConnectionListSegment = activeSegment === "connection";
 
   const updateConnectionQuery = (
     patch: Partial<ConnectionListQuery>,
@@ -1347,7 +1350,7 @@ export default function Accounts() {
         : connectionSummary;
 
   const toolbarDirty =
-    activeSegment === "connections"
+    activeSegment === "connection"
       ? accountSearch.trim() !== "" ||
         connectionsQuery.health !== null ||
         connectionsQuery.authState !== null ||
@@ -1371,7 +1374,7 @@ export default function Accounts() {
       setGroupStatusFilter("all");
       return;
     }
-    if (activeSegment !== "connections") return;
+    if (activeSegment !== "connection") return;
     updateConnectionQuery({
       q: "",
       health: null,
@@ -1385,7 +1388,7 @@ export default function Accounts() {
   };
 
   const toolbarPrimary =
-    activeSegment === "connections" ? (
+    activeSegment === "connection" ? (
       <button
         type="button"
         data-testid="accounts-add-connection"
@@ -1473,8 +1476,15 @@ export default function Accounts() {
   };
   return (
     <div className="animate-fade-in">
+      <SegmentTabLinks
+        items={CONNECTION_SEGMENTS.map((segment) => ({
+          to: CONNECTION_SEGMENT_LABELS[segment].path,
+          label: tr(CONNECTION_SEGMENT_LABELS[segment].label),
+        }))}
+        label={tr("账号连接视图切换")}
+      />
       <ListToolbar
-        title={tr("连接管理")}
+        title={tr(CONNECTION_SEGMENT_LABELS[activeSegment].label)}
         summary={toolbarSummary}
         primary={toolbarPrimary}
         search={toolbarSearch}
@@ -1486,7 +1496,7 @@ export default function Accounts() {
         isMobile={isMobile}
         mobilePanelTitle={
           activeSegment === "groups"
-            ? "分组查询与刷新"
+            ? "上游分组查询与刷新"
             : activeSegment === "tokens"
               ? "令牌查询"
               : "连接查询与操作"

@@ -2597,4 +2597,157 @@ export const api = {
       body: JSON.stringify(data),
     });
   },
+  // ---- 自营站点 / 本站渠道（/api/site-channels） ----
+  getSiteChannelSites: (requestOptions: ApiRequestOptions = {}) =>
+    request<SiteChannelSite[]>('/api/site-channels/sites', requestOptions),
+  putSiteChannelCredential: (
+    siteId: number,
+    data: SiteChannelCredentialInput,
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request<SiteChannelCredential>(`/api/site-channels/sites/${siteId}/credential`, {
+      ...requestOptions,
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }),
+  deleteSiteChannelCredential: (siteId: number, requestOptions: ApiRequestOptions = {}) =>
+    request<{ success?: boolean }>(`/api/site-channels/sites/${siteId}/credential`, {
+      ...requestOptions,
+      method: 'DELETE',
+    }),
+  syncSiteChannelSite: (siteId: number, requestOptions: ApiRequestOptions = {}) =>
+    request<SiteChannelSyncResult>(`/api/site-channels/sites/${siteId}/sync`, {
+      ...requestOptions,
+      method: 'POST',
+    }),
+  listSiteChannels: (
+    siteId: number,
+    params: SiteChannelListParams = {},
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request<SiteChannelPage>(
+      `/api/site-channels/sites/${siteId}/channels${buildQueryString(params)}`,
+      requestOptions,
+    ),
+  getSiteChannel: (id: number, requestOptions: ApiRequestOptions = {}) =>
+    request<SiteChannelDetail>(`/api/site-channels/channels/${id}`, requestOptions),
+  getSiteChannelGroupChannels: (tokenGroupId: number, requestOptions: ApiRequestOptions = {}) =>
+    request<SiteChannelGroupChannels>(
+      `/api/site-channels/groups/${tokenGroupId}/channels`,
+      requestOptions,
+    ),
+  createSiteChannelLink: (
+    data: { siteChannelId: number; tokenGroupId: number; note?: string },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request<SiteChannelLink>('/api/site-channels/links', {
+      ...requestOptions,
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+  patchSiteChannelLink: (
+    id: number,
+    data: { status: 'active' | 'rejected' },
+    requestOptions: ApiRequestOptions = {},
+  ) =>
+    request<SiteChannelLink>(`/api/site-channels/links/${id}`, {
+      ...requestOptions,
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+  reconcileSiteChannelLinks: (siteId: number, requestOptions: ApiRequestOptions = {}) =>
+    request<SiteChannelReconcileResult>(
+      `/api/site-channels/links/reconcile${buildQueryString({ siteId })}`,
+      { ...requestOptions, method: 'POST' },
+    ),
+};
+
+export type SiteChannelAuthKind = 'new-api-pat' | 'sub2api-admin-key';
+
+export type SiteChannelCredential = {
+  authKind: SiteChannelAuthKind | string;
+  secretMasked: string;
+  status: 'verified' | 'unverified' | 'invalid' | string;
+  lastVerifiedAt?: string | null;
+  lastError?: string | null;
+};
+
+export type SiteChannelCredentialInput = {
+  authKind: SiteChannelAuthKind;
+  secret: string;
+};
+
+export type SiteChannelSite = {
+  siteId: number;
+  name: string;
+  url: string;
+  platform: string;
+  credential: SiteChannelCredential | null;
+  channelCount: number;
+  linkCount: number;
+  suggestedCount: number;
+  missingCount: number;
+  lastSyncedAt?: string | null;
+};
+
+export type SiteChannelLink = {
+  id: number;
+  tokenGroupId: number;
+  groupLabel: string;
+  matchSource: 'manual' | 'auto' | string;
+  status: 'active' | 'suggested' | 'orphan' | 'rejected' | string;
+  confidence: number;
+};
+
+export type SiteChannelEntityKind = 'channel' | 'account-type';
+
+export type SiteChannelRow = {
+  id: number;
+  externalId: string;
+  entityKind: SiteChannelEntityKind | string;
+  name: string;
+  status: string;
+  groups: string[];
+  models: string[];
+  modelCount: number;
+  keyMasked?: string | null;
+  billingMode?: string | null;
+  syncState: 'present' | 'missing' | string;
+  missingRounds: number;
+  lastSeenAt?: string | null;
+  links: SiteChannelLink[];
+};
+
+export type SiteChannelPage = {
+  items: SiteChannelRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+};
+
+export type SiteChannelDetail = SiteChannelRow & {
+  raw?: unknown;
+  pricing?: unknown;
+};
+
+export type SiteChannelGroupChannels = SiteChannelRow[] | { items: SiteChannelRow[] };
+
+export type SiteChannelSyncResult = {
+  created: number;
+  updated: number;
+  missing: number;
+  links: { linked: number; suggested: number; orphaned: number };
+};
+
+export type SiteChannelReconcileResult = {
+  linked: number;
+  suggested: number;
+  orphaned: number;
+};
+
+export type SiteChannelListParams = {
+  status?: string;
+  q?: string;
+  page?: number;
+  pageSize?: number;
 };

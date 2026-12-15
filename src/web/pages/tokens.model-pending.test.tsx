@@ -46,7 +46,7 @@ function pageResult(items: ReturnType<typeof buildRow>[]) {
 function buildRoot() {
   return create(
     <ToastProvider>
-      <MemoryRouter initialEntries={['/accounts?tab=tokens']}>
+      <MemoryRouter initialEntries={['/accounts/tokens']}>
         <TokensPanel />
       </MemoryRouter>
     </ToastProvider>,

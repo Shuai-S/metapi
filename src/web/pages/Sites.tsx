@@ -1245,7 +1245,7 @@ export default function Sites() {
   return (
     <div className="animate-fade-in">
       <PageHeader
-        title={tr('站点管理')}
+        title={tr('上游站点管理')}
         actionsClassName="sites-page-actions"
         actions={(
           <>

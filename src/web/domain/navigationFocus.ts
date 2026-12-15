@@ -54,11 +54,8 @@ export function buildAccountFocusPath(
 
 export function buildTokenFocusPath(tokenId: number): string {
   const normalizedId = normalizePositiveId(tokenId);
-  if (!normalizedId) return '/accounts?tab=tokens';
-  const params = new URLSearchParams();
-  params.set('tab', 'tokens');
-  params.set(FOCUS_TOKEN_ID_KEY, String(normalizedId));
-  return `/accounts?${params.toString()}`;
+  if (!normalizedId) return '/accounts/tokens';
+  return `/accounts/tokens?${FOCUS_TOKEN_ID_KEY}=${normalizedId}`;
 }
 
 export function readFocusSiteId(search: string): number | null {

@@ -134,7 +134,7 @@ describe('Accounts connection list pagination', () => {
 
   it('组列表深链直接请求第 3 页，无需等待账号快照', async () => {
     apiMock.getAccountTokenGroupPage.mockResolvedValue({ items: [], total: 90, page: 3, pageSize: 20 });
-    const root = await renderPage('/accounts?tab=groups&page=3');
+    const root = await renderPage('/accounts/groups?page=3');
     try {
       expect(apiMock.getAccountsSnapshot).not.toHaveBeenCalled();
       expect(apiMock.getAccountTokenGroupPage).toHaveBeenCalledTimes(1);
@@ -154,7 +154,7 @@ describe('Accounts connection list pagination', () => {
 
   it('pushes page, pageSize, q, sort, order, siteId and hideDisabled into the page request', async () => {
     const calls = installPageServer(Array.from({ length: 30 }, (_, index) => sessionAccount(index + 1)));
-    const root = await renderPage('/accounts?tab=connections&page=2&pageSize=10&q=user&sort=balance&order=desc&siteId=10&hideDisabled=1');
+    const root = await renderPage('/accounts?page=2&pageSize=10&q=user&sort=balance&order=desc&siteId=10&hideDisabled=1');
     try {
       expect(calls[0]).toEqual({
         page: 2,

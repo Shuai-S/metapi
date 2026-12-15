@@ -79,7 +79,7 @@ describe('Tokens mobile actions', () => {
       await act(async () => {
         root = create(
           <ToastProvider>
-            <MemoryRouter initialEntries={['/accounts?tab=tokens']}>
+            <MemoryRouter initialEntries={['/accounts/tokens']}>
               <TokensPanel />
             </MemoryRouter>
           </ToastProvider>,

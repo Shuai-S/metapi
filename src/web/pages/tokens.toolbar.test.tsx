@@ -187,7 +187,7 @@ describe('Tokens embedded toolbar', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens');
+        root = buildRoot('/accounts/tokens');
       });
       await flushMicrotasks();
 
@@ -214,7 +214,7 @@ describe('Tokens embedded toolbar', () => {
       .mockResolvedValueOnce(buildPageResult([91], 1, 1, 10));
     let root!: WebTestRenderer;
     try {
-      await act(async () => { root = buildRoot('/accounts?tab=tokens&page=3&pageSize=10'); });
+      await act(async () => { root = buildRoot('/accounts/tokens?page=3&pageSize=10'); });
       await act(async () => {
         findByTestId(root, 'tokens-search-input')[0].props.onChange({ target: { value: 'latest' } });
       });
@@ -241,7 +241,7 @@ describe('Tokens embedded toolbar', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens&page=2&pageSize=10');
+        root = buildRoot('/accounts/tokens?page=2&pageSize=10');
       });
       await flushMicrotasks();
       expect(apiMock.getAccountTokensPage).toHaveBeenCalledWith({ page: 2, pageSize: 10 });
@@ -271,7 +271,7 @@ describe('Tokens embedded toolbar', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens&page=2&pageSize=10');
+        root = buildRoot('/accounts/tokens?page=2&pageSize=10');
       });
       await flushMicrotasks();
 
@@ -298,7 +298,7 @@ describe('Tokens embedded toolbar', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens');
+        root = buildRoot('/accounts/tokens');
       });
       await flushMicrotasks();
 
@@ -352,7 +352,7 @@ describe('Tokens embedded toolbar', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens');
+        root = buildRoot('/accounts/tokens');
       });
       await flushMicrotasks();
 
@@ -380,7 +380,7 @@ describe('Tokens embedded toolbar', () => {
     let root!: WebTestRenderer;
     try {
       await act(async () => {
-        root = buildRoot('/accounts?tab=tokens');
+        root = buildRoot('/accounts/tokens');
       });
       await flushMicrotasks();
 

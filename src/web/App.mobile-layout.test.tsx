@@ -192,10 +192,14 @@ describe('App navigation and responsive layout', () => {
     expect(consoleGroup).toBeDefined();
     const links = consoleGroup!.findAllByType('a').map((link) => [link.props.href, collectText(link)]);
     expect(links).toEqual(expect.arrayContaining([
-      ['/accounts', '连接管理'],
+      ['/accounts', '上游连接管理'],
+      ['/own-sites', '站点管理'],
+      ['/site-announcements', '站点公告'],
       ['/oauth', 'OAuth 管理'],
       ['/downstream-keys', '下游密钥'],
     ]));
+    expect(links.map(([href]) => href)).not.toContain('/sites');
+    expect(links.map(([href]) => href)).not.toContain('/customer-balances');
     expect(sidebar.findAllByType('a').map((link) => link.props.href)).not.toContain('/tokens');
     await vi.waitFor(() => expect(collectText(root)).toContain('OAuth 页面'));
   });
@@ -205,7 +209,7 @@ describe('App navigation and responsive layout', () => {
     const sidebar = root.findByType('aside');
     const links = sidebar.findAllByType('a');
     const labels = links.map(collectText);
-    expect(labels).toContain('连接管理');
+    expect(labels).toContain('上游连接管理');
     expect(links.every((link) => link.props['data-tooltip'] === undefined)).toBe(true);
     await act(async () => { sidebar.findByProps({ className: 'sidebar-collapse-btn' }).props.onClick(); });
     expect(sidebar.findAllByType('a').map((link) => link.props['data-tooltip'])).toEqual(labels);

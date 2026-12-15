@@ -1,6 +1,5 @@
 import type { SortMode } from './listSorting.js';
 
-export const CONNECTION_TAB_PARAM = 'tab';
 export const CONNECTION_SEARCH_PARAM = 'q';
 export const CONNECTION_SORT_PARAM = 'sort';
 export const CONNECTION_ORDER_PARAM = 'order';
@@ -14,14 +13,31 @@ export const CONNECTION_BALANCE_STATUS_PARAM = 'balanceStatus';
 export const CONNECTION_CREDENTIAL_MODE_PARAM = 'credentialMode';
 export const CONNECTION_CHECKIN_PARAM = 'checkin';
 
-export const CONNECTION_TABS = ['connections', 'tokens', 'groups'] as const;
-export type ConnectionTab = (typeof CONNECTION_TABS)[number];
-export const DEFAULT_CONNECTION_TAB: ConnectionTab = 'connections';
+/** 账号页三段：路径即视图（/accounts、/accounts/tokens、/accounts/groups）。 */
+export const CONNECTION_SEGMENTS = ['connection', 'tokens', 'groups'] as const;
+export type ConnectionSegment = (typeof CONNECTION_SEGMENTS)[number];
+export const DEFAULT_CONNECTION_SEGMENT: ConnectionSegment = 'connection';
 
-/** 深链只认 tab=connections|tokens|groups，其余（含旧 segment=）一律回落连接段。 */
-export function readConnectionTab(search: string): ConnectionTab {
-  const raw = new URLSearchParams(search).get(CONNECTION_TAB_PARAM);
-  return raw === 'tokens' || raw === 'groups' ? raw : DEFAULT_CONNECTION_TAB;
+/** 段的中文标题与路径唯一来源：页内切换条、页面标题与侧栏共用，避免两处硬编码漂移。 */
+export const CONNECTION_SEGMENT_LABELS: Record<
+  ConnectionSegment,
+  { label: string; path: string }
+> = {
+  connection: { label: '账号连接管理', path: '/accounts' },
+  tokens: { label: '上游令牌管理', path: '/accounts/tokens' },
+  groups: { label: '上游分组查询', path: '/accounts/groups' },
+};
+
+const SEGMENT_BY_PATH: Record<string, ConnectionSegment> = {
+  '/accounts': 'connection',
+  '/accounts/tokens': 'tokens',
+  '/accounts/groups': 'groups',
+};
+
+/** 路径即视图：只认这三条路径，旧 ?tab= 与未知路径一律回落账号连接段。 */
+export function readConnectionSegment(pathname: string): ConnectionSegment {
+  const normalized = pathname.replace(/\/+$/, '') || '/accounts';
+  return SEGMENT_BY_PATH[normalized] ?? DEFAULT_CONNECTION_SEGMENT;
 }
 
 export type ConnectionPageSort =

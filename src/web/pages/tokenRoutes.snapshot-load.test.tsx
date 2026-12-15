@@ -127,7 +127,7 @@ describe('TokenRoutes cached snapshot load', () => {
               <LocationProbe />
               <Routes>
                 <Route path="/routes" element={<TokenRoutes />} />
-                <Route path="/accounts" element={<TokensPanel />} />
+                <Route path="/accounts/tokens" element={<TokensPanel />} />
               </Routes>
             </ToastProvider>
           </MemoryRouter>,
@@ -138,11 +138,11 @@ describe('TokenRoutes cached snapshot load', () => {
       });
       await flushMicrotasks();
       const target = new URL(visits.find((entry) => !entry.startsWith('/routes'))!, 'https://test.invalid');
-      expect(target.pathname).toBe('/accounts');
+      expect(target.pathname).toBe('/accounts/tokens');
       expect(Object.fromEntries(target.searchParams)).toEqual({
-        tab: 'tokens', create: '1', accountId: '23', model: 'org/model+A&B', from: 'routes',
+        create: '1', accountId: '23', model: 'org/model+A&B', from: 'routes',
       });
-      expect(visits.at(-1)).toBe('/accounts?tab=tokens');
+      expect(visits.at(-1)).toBe('/accounts/tokens');
       expect(collectText(root.root)).toContain('来自路由提醒');
       expect(collectText(root.root)).toContain('org/model+A&B');
       const account = root.root.findAllByType(ModernSelect).find((node) => node.props.placeholder === '选择账号');
